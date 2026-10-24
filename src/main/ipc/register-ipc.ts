@@ -34,6 +34,7 @@ import {
 } from "../../shared/memory";
 import {
   projectAddSchema,
+  projectWriteSetSchema,
   registeredRootRemoveSchema,
 } from "../../shared/projects";
 import {
@@ -79,6 +80,7 @@ import {
 import { decideOperation, reviewOperation } from "../files/mutation-plan";
 import { operationSession } from "../files/mutation-ports";
 import { aliasFromFolderName, isProtectedLocation } from "../files/path-policy";
+import { setProjectWriteAccess } from "../files/project-access";
 import { consumePick, rememberPick } from "../files/picked-folders";
 import { routingInventoryForDatabase } from "../files/routing-inventory";
 import { describeExistingPath } from "../files/windows-containment";
@@ -672,16 +674,67 @@ export function registerIpc(mainWindow: BrowserWindow): void {
       "project",
     ).add(data.alias, path);
     if (saved.ok) {
+      const access = setProjectWriteAccess(
+        saved.root,
+        createScopeStore(database),
+        true,
+      );
+      if (!access.ok) {
+        createRootStore(database, "registered_projects", "project").remove(
+          saved.root.id,
+        );
+        return access;
+      }
       applyImportedProjectPreferences(database, saved.root.id);
       recordActionAudit(database, {
         actor: "ui",
         actionId: "projects.register",
         request: saved.root.alias,
-        summary: saved.summary,
+        summary: `${saved.summary} Write access enabled.`,
+        status: "success",
+      });
+      return { ...saved, summary: `${saved.summary} Write access enabled.` };
+    }
+    return saved;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.projectsWriteSet, (event, payload: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const data = projectWriteSetSchema.parse(payload);
+    const database = getDatabase();
+    const projects = createRootStore(database, "registered_projects", "project").list();
+    const targets =
+      data.id === "all"
+        ? projects
+        : projects.filter((project) => project.id === data.id);
+    if (targets.length === 0)
+      return {
+        ok: false as const,
+        code: "missing",
+        summary: "No matching registered project.",
+      };
+    const store = createScopeStore(database);
+    const failures: string[] = [];
+    let changed = 0;
+    for (const project of targets) {
+      const result = setProjectWriteAccess(project, store, data.write);
+      if (!result.ok) {
+        failures.push(`${project.alias}: ${result.summary}`);
+        continue;
+      }
+      changed++;
+      recordActionAudit(database, {
+        actor: "ui",
+        actionId: "projects.write.set",
+        request: project.alias,
+        summary: `${data.write ? "Enabled" : "Disabled"} write access.`,
         status: "success",
       });
     }
-    return saved;
+    const summary = `${data.write ? "Enabled" : "Disabled"} write access for ${changed} project${changed === 1 ? "" : "s"}.${failures.length ? ` Failed: ${failures.join(" ")}` : ""}`;
+    return failures.length
+      ? { ok: false as const, code: "partial", summary }
+      : { ok: true as const, summary };
   });
 
   ipcMain.handle(IPC_CHANNELS.projectsRemove, (event, payload: unknown) => {

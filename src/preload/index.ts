@@ -297,6 +297,13 @@ const verbo = {
       ipcRenderer.invoke(IPC_CHANNELS.actionsOverview),
   },
   projects: {
+    setWrite: (input: {
+      id: string;
+      write: boolean;
+    }): Promise<
+      | { ok: true; summary: string }
+      | { ok: false; code: string; summary: string }
+    > => ipcRenderer.invoke(IPC_CHANNELS.projectsWriteSet, input),
     add: (input: {
       pickId: string;
       alias: string;

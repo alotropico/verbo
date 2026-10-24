@@ -35,6 +35,8 @@ export type GlobalDecision = z.infer<typeof globalDecisionSchema>;
 
 export const GLOBAL_DECISION_INSTRUCTIONS = `Choose a listed workflow or pending-execution disposition from compact trusted cards.
 Use conversational for explanation/discussion/standalone writing without external action, commander for generic operations, obsidian for requested note/vault operations.
+Questions about what Verbo knows or can reach locally (registered projects, folders, files, apps, memories, AGS hosts, this machine) need registered read commands: commander, even when phrased as "what ... do you know of/have/see". Only general-knowledge questions are conversational.
+Read chat shorthand as shorthand, not topics or targets: ATM/atm = at the moment, RN = right now, BTW = by the way, IIRC, IMO, FYI, AFAIK, TBH. An all-caps token is a project/folder name only when it matches a listed alias; otherwise do not copy it as targetHint.
 An app mention in an explanatory question is conversational. Configured folder aliases/descriptions identify implicit destinations.
 If the destination is ambiguous, clarify; do not select the first listed vault or substitute a generic default.
 Listed directories are locations inside that folder, not separate destinations. A path or name that matches one listed directory selects that parent folder; copy its alias as targetHint. Do not ask the user to choose between a configured folder and one of its directories.
@@ -51,6 +53,9 @@ Examples with one vault alias garden and project folder work:
 "Move files in Desktop/agent-files, where agent-files is a directory of desktop" -> {"kind":"new","workflowId":"commander","targetHint":"desktop"}
 "Search the web for documentation" -> {"kind":"new","workflowId":"commander"}
 "Open the registered project Verbo" -> {"kind":"new","workflowId":"commander"}
+"What projects do you know of ATM?" -> {"kind":"new","workflowId":"commander"}
+"What local projects do you know of" -> {"kind":"new","workflowId":"commander"}
+"Which folders can you access?" -> {"kind":"new","workflowId":"commander"}
 "Use the registered environment.platform command" -> {"kind":"new","workflowId":"commander"}
 "Create fixture:/note.md" in a normal folder -> {"kind":"new","workflowId":"commander","targetHint":"fixture"}
 "Create work:/summary.txt describing my garden vault" -> {"kind":"new","workflowId":"commander","targetHint":"work"}
@@ -67,28 +72,18 @@ export async function constrainedDecision<T>(input: {
   let last = "Invalid decision output.";
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const raw = await input.invoke(
-        attempt
-          ? `Correct the decision contract only. ${last.slice(0, 500)}`
-          : undefined,
-      );
+      const raw = await input.invoke(attempt ? `Correct the decision contract only. ${last.slice(0, 500)}` : undefined);
       return { value: input.schema.parse(raw), corrections: attempt };
     } catch (error) {
-      last =
-        error instanceof Error ? error.message : "Invalid decision output.";
+      last = error instanceof Error ? error.message : "Invalid decision output.";
     }
   }
-  throw new Error(
-    `Decision could not be classified after one correction: ${last.slice(0, 500)}`,
-  );
+  throw new Error(`Decision could not be classified after one correction: ${last.slice(0, 500)}`);
 }
 
 export function localDecisionSchema(
   choices: readonly (string | boolean)[],
-): z.ZodType<
-  | { kind: "selected"; value: string | boolean }
-  | { kind: "cannot_classify"; question: string }
-> {
+): z.ZodType<{ kind: "selected"; value: string | boolean } | { kind: "cannot_classify"; question: string }> {
   return z.discriminatedUnion("kind", [
     z
       .object({

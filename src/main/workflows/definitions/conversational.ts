@@ -5,7 +5,7 @@ export const conversationalWorkflow = {
   version: 1,
   description: "Direct conversation and explanations without external actions.",
   routing:
-    "Questions, discussion, explanation, brainstorming and standalone prose. A mention of an app alone is not a request to operate it.",
+    "General-knowledge questions, discussion, explanation, brainstorming and standalone prose. A mention of an app alone is not a request to operate it. Questions about the user's local projects, folders or registered items are commander.",
   inputSchemaId: "request.v1",
   outputSchemaId: "conversation.v1",
   steps: [

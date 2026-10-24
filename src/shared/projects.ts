@@ -21,7 +21,19 @@ export const registeredRootRemoveSchema = z
   })
   .strict();
 
-export const projectsListArgsSchema = z.object({}).strict();
+export const projectWriteSetSchema = z
+  .object({
+    id: z.union([z.string().uuid(), z.literal("all")]),
+    write: z.boolean(),
+  })
+  .strict();
+
+export const projectsListArgsSchema = z
+  .object({
+    pageSize: z.number().int().min(1).max(100).default(50),
+    cursor: z.string().regex(/^[0-9]{1,9}$/u).optional(),
+  })
+  .strict();
 
 export const projectsInspectArgsSchema = z
   .object({

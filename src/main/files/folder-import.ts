@@ -14,6 +14,7 @@ import {
 } from "../db/application-registration";
 import { createRootStore } from "../db/registered-roots";
 import { aliasFromFolderName, isProtectedLocation } from "./path-policy";
+import { setProjectWriteAccess } from "./project-access";
 import { describeExistingPath, windowsFileFlags } from "./windows-containment";
 
 const EXCLUDED = new Set([
@@ -185,6 +186,17 @@ export function importFolderProjects(
     if (!result.ok) {
       analysis.complete = false;
       analysis.warnings.push(result.summary);
+      continue;
+    }
+    const access = setProjectWriteAccess(
+      result.root,
+      createScopeStore(database),
+      true,
+    );
+    if (!access.ok) {
+      store.remove(result.root.id);
+      analysis.complete = false;
+      analysis.warnings.push(`${alias}: ${access.summary}`);
       continue;
     }
     applyImportedProjectPreferences(database, result.root.id);

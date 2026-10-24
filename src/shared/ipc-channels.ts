@@ -46,6 +46,7 @@ export const IPC_CHANNELS = {
   actionsOverview: "verbo:actions:overview",
   projectsAdd: "verbo:projects:add",
   projectsRemove: "verbo:projects:remove",
+  projectsWriteSet: "verbo:projects:write:set",
   entitiesSettings: "verbo:entities:settings",
   applicationsSave: "verbo:applications:save",
   applicationsRemove: "verbo:applications:remove",

@@ -154,6 +154,7 @@ describe(
         const first = importFolderProjects(database, root);
         expect(first.imported).toBe(1);
         const original = readEntitySettings(database).projects[0];
+        expect(original.write).toBe(true);
         expect(
           saveProjectPreferences(database, {
             id: original.id,
@@ -197,6 +198,7 @@ describe(
           complete: true,
         });
         const projects = readEntitySettings(database).projects;
+        expect(projects.every((project) => project.write)).toBe(true);
         expect(
           projects.find((project) => project.id === original.id),
         ).toMatchObject({

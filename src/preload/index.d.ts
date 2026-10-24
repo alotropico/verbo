@@ -242,6 +242,13 @@ type VerboApi = {
     overview: () => Promise<ActionsOverview>;
   };
   projects: {
+    setWrite: (input: {
+      id: string;
+      write: boolean;
+    }) => Promise<
+      | { ok: true; summary: string }
+      | { ok: false; code: string; summary: string }
+    >;
     add: (input: {
       pickId: string;
       alias: string;

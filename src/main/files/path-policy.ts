@@ -216,26 +216,32 @@ function resolveScopedReference(input: {
         "unknown_alias",
         `No folder is registered as ${parsed.alias}:.`,
       );
-    if (input.purpose === "read" && !scope.read) {
-      return failure("read_denied", `${scope.alias}: is not readable.`);
-    }
-    if (input.purpose === "write" && !scope.write) {
-      return failure("write_denied", `${scope.alias}: is not writable.`);
-    }
     const candidate =
       parsed.parts.length === 0
         ? scope.path
         : win32.join(scope.path, ...parsed.parts);
     const contained = containedFinal(scope.path, candidate, input.purpose);
     if (!contained.ok) return contained;
+    const effective = input.scopes
+      .filter((item) => isFinalPathInside(item.path, contained.finalPath))
+      .sort(
+        (left, right) =>
+          normalized(right.path).length - normalized(left.path).length,
+      )[0] ?? scope;
+    if (input.purpose === "read" && !effective.read) {
+      return failure("read_denied", `${effective.alias}: is not readable.`);
+    }
+    if (input.purpose === "write" && !effective.write) {
+      return failure("write_denied", `${effective.alias}: is not writable.`);
+    }
     return {
       ok: true,
       path: {
         display: relativeDisplay(parsed.alias, scope.path, contained.finalPath),
         absolute: contained.finalPath,
-        scopeId: scope.id,
-        read: scope.read,
-        write: scope.write,
+        scopeId: effective.id,
+        read: effective.read,
+        write: effective.write,
       },
     };
   }

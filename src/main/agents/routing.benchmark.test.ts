@@ -62,6 +62,22 @@ const cases: {
     expected: "commander",
   })),
   ...[
+    "What projects do you know of ATM?",
+    "What local projects do you know of",
+    "Which folders can you access?",
+    "btw what projects do I have registered rn?",
+    "IIRC I registered some projects, which ones?",
+  ].map((request) => ({
+    group: "local-discovery",
+    request,
+    expected: "commander",
+  })),
+  ...["What is an ATM?", "IMO TypeScript is great, what do you think?"].map((request) => ({
+    group: "shorthand-conversation",
+    request,
+    expected: "conversational",
+  })),
+  ...[
     "Save this as a note in one of my vaults",
     "Create an Obsidian note, I have two vaults",
     "Move a note to my other vault",
@@ -101,14 +117,7 @@ it.skipIf(process.env.VERBO_QWEN_ROUTING_BENCHMARK !== "1")(
   async () => {
     let configured = { ...DEFAULT_CHAT_SETTINGS };
     try {
-      configured = chatSettingsSchema.parse(
-        JSON.parse(
-          readFileSync(
-            join(process.env.APPDATA ?? "", "verbo", "settings.json"),
-            "utf8",
-          ),
-        ),
-      );
+      configured = chatSettingsSchema.parse(JSON.parse(readFileSync(join(process.env.APPDATA ?? "", "verbo", "settings.json"), "utf8")));
     } catch {
       /* Installed default when no configuration is available. */
     }
@@ -137,8 +146,7 @@ it.skipIf(process.env.VERBO_QWEN_ROUTING_BENCHMARK !== "1")(
         signal: AbortSignal.timeout(5000),
       });
       record.installedModels = await response.json();
-      if (!response.ok)
-        throw new Error(`Ollama tags returned ${response.status}`);
+      if (!response.ok) throw new Error(`Ollama tags returned ${response.status}`);
     } catch (error) {
       record.status = "blocked";
       record.error = String(error);
@@ -153,26 +161,22 @@ it.skipIf(process.env.VERBO_QWEN_ROUTING_BENCHMARK !== "1")(
           ...cases,
           {
             group: "contradictions",
-            request:
-              "Do not save anything. Explain how creating notes in Obsidian works.",
+            request: "Do not save anything. Explain how creating notes in Obsidian works.",
             expected: "conversational",
           },
           {
             group: "contradictions",
-            request:
-              "My project mentions Obsidian but I only want a poem, no file changes.",
+            request: "My project mentions Obsidian but I only want a poem, no file changes.",
             expected: "conversational",
           },
           {
             group: "mixed-domains",
-            request:
-              "Create work:/project-summary.txt describing my garden vault",
+            request: "Create work:/project-summary.txt describing my garden vault",
             expected: "commander",
           },
           {
             group: "mixed-domains",
-            request:
-              "Save a note about my software project in garden:/Ideas/Project.md",
+            request: "Save a note about my software project in garden:/Ideas/Project.md",
             expected: "obsidian",
           },
           {
@@ -216,8 +220,7 @@ it.skipIf(process.env.VERBO_QWEN_ROUTING_BENCHMARK !== "1")(
               ? [
                   {
                     messageId: "draft",
-                    excerpt:
-                      "# A retained draft\nUse this actual text when saving.",
+                    excerpt: "# A retained draft\nUse this actual text when saving.",
                   },
                 ]
               : [],
@@ -232,26 +235,17 @@ it.skipIf(process.env.VERBO_QWEN_ROUTING_BENCHMARK !== "1")(
             inferenceStarted ??= performance.now();
           },
         });
-        const effective =
-          result.value.kind === "new"
-            ? result.value.workflowId
-            : result.value.kind;
+        const effective = result.value.kind === "new" ? result.value.workflowId : result.value.kind;
         const needsVaultClarification =
-          sample.multiple &&
-          result.value.kind === "new" &&
-          result.value.workflowId === "obsidian" &&
-          !result.value.targetHint;
+          sample.multiple && result.value.kind === "new" && result.value.workflowId === "obsidian" && !result.value.targetHint;
         results.push({
           ...sample,
           result: result.value,
-          correct:
-            effective === sample.expected ||
-            (sample.expected === "clarify" && needsVaultClarification),
+          correct: effective === sample.expected || (sample.expected === "clarify" && needsVaultClarification),
           clarification: effective === "clarify" || needsVaultClarification,
           corrections: result.corrections,
           latencyMs: performance.now() - started,
-          gateWaitMs:
-            inferenceStarted === undefined ? null : inferenceStarted - started,
+          gateWaitMs: inferenceStarted === undefined ? null : inferenceStarted - started,
           warm: index > 0,
         });
       } catch (error) {

@@ -27,7 +27,7 @@ import {
   type ProjectPreferences,
   type ProjectImportSettings,
   type RegisteredApplication,
-  type RegisteredProject,
+  type ProjectSettings,
 } from "@shared/application-registration";
 import { notify } from "@/lib/notify";
 import { StatusMessage, type StatusFeedback } from "./StatusMessage";
@@ -299,7 +299,7 @@ function ProjectEditor({
   applications,
   reload,
 }: {
-  project: RegisteredProject;
+  project: ProjectSettings;
   applications: RegisteredApplication[];
   reload: () => void;
 }): ReactElement {
@@ -307,6 +307,8 @@ function ProjectEditor({
   const key = `project/${project.id}/`;
   const [error, setError] = useSettingsDraft(key + "error", "");
   const [opened, setOpened] = useSettingsDraft(key + "open", false);
+  const [write, setWrite] = useState(project.write);
+  const [writeBusy, setWriteBusy] = useState(false);
   const [aliasSearch, setAliasSearch] = useSettingsDraft(
     key + "alias-search",
     "",
@@ -410,6 +412,37 @@ function ProjectEditor({
         }
         key={form.key("enabled")}
         {...form.getInputProps("enabled", { type: "checkbox" })}
+      />
+      <Switch
+        label={
+          <SettingsLabel
+            label="Write access"
+            tip="Allow file changes inside this project. This project setting takes precedence over a broader folder setting."
+          />
+        }
+        checked={writeBusy ? write : project.write}
+        disabled={writeBusy}
+        onChange={(event) => {
+          const next = event.currentTarget.checked;
+          setWrite(next);
+          setWriteBusy(true);
+          setError("");
+          void window.verbo.projects
+            .setWrite({ id: project.id, write: next })
+            .then((result) => {
+              if (!result.ok) throw new Error(result.summary);
+              reload();
+            })
+            .catch((cause: unknown) => {
+              setWrite(project.write);
+              setError(
+                cause instanceof Error
+                  ? cause.message
+                  : "Could not change write access.",
+              );
+            })
+            .finally(() => setWriteBusy(false));
+        }}
       />
       <Group>
         <Button
@@ -739,7 +772,7 @@ export function EntityCommandSettings({
       description={
         module === "software"
           ? "Choose installed applications and how they open projects."
-          : "Register project folders and choose their preferred applications."
+          : "Register project folders, configure write access, and choose preferred applications."
       }
     >
       {error ? (
@@ -777,7 +810,7 @@ export function EntityCommandSettings({
               label={
                 <SettingsLabel
                   label="Project alias"
-                  tip="A short lowercase name for the folder. Adding a project does not grant write access."
+                  tip="A short lowercase name for the folder. New projects allow writes; change this in the project settings."
                 />
               }
               value={alias}
@@ -823,6 +856,34 @@ export function EntityCommandSettings({
               Add project folder
             </Button>
           </Group>
+          {data?.projects.length ? (
+            <Button
+              variant="subtle"
+              size="xs"
+              loading={busy}
+              onClick={() => {
+                setBusy(true);
+                setError("");
+                void window.verbo.projects
+                  .setWrite({ id: "all", write: true })
+                  .then((result) => {
+                    changed();
+                    if (!result.ok) throw new Error(result.summary);
+                    notify({ message: result.summary, tone: "success" });
+                  })
+                  .catch((cause: unknown) =>
+                    setError(
+                      cause instanceof Error
+                        ? cause.message
+                        : "Could not enable project writes.",
+                    ),
+                  )
+                  .finally(() => setBusy(false));
+              }}
+            >
+              Allow writing in all projects
+            </Button>
+          ) : null}
           {data?.projects.length === 0 ? (
             <Text size="sm" c="dimmed">
               No projects registered yet.

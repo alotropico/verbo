@@ -1,8 +1,25 @@
 import { describe, expect, it } from "vitest";
+import { PERMANENT_MODEL_TOOLS } from "../../shared/model-tools";
+import { commanderWorkflow } from "../workflows/definitions/commander";
 import { resolveCTS } from "./cts";
 import { withInvocation, permitsCommand } from "./policy";
 
 describe("step CTS", () => {
+  it("assembles the command boundary and workflow-owned project guidance", () => {
+    const step = commanderWorkflow.steps[0];
+    if (step.type !== "agent") throw new Error("Commander step must be an agent.");
+    const cts = resolveCTS({
+      invocationId: "project-inventory",
+      agentId: "commander",
+      ceiling: { modules: ["projects", "files"], actions: [] },
+      step: step.context,
+      sources: [],
+    });
+    expect(cts.instructions).toContain(`The only model tool names are ${PERMANENT_MODEL_TOOLS.join(", ")}`);
+    expect(cts.instructions).toContain('actions.invoke with {"name":"projects.list","args":{}}');
+    expect(cts.instructions).toContain("do not ask whether to inspect or open one");
+  });
+
   it("replaces configurable context without dropping host policy or raising ceilings", () => {
     const cts = resolveCTS({
       invocationId: "invocation",
@@ -23,9 +40,7 @@ describe("step CTS", () => {
       ],
     });
     expect(cts.sourceIds).toEqual(["selected"]);
-    expect(cts.instructions).toContain(
-      "Host permissions and confirmations are immutable",
-    );
+    expect(cts.instructions).toContain("Host permissions and confirmations are immutable");
     withInvocation(cts.policy, () => {
       expect(permitsCommand("files.create")).toBe(true);
       expect(permitsCommand("obsidian.create")).toBe(false);
@@ -55,8 +70,6 @@ describe("step CTS", () => {
       sources: [],
       capabilities: { mode: "replace", modules: ["files"] },
     });
-    withInvocation(cts.policy, () =>
-      expect(permitsCommand("files.create")).toBe(false),
-    );
+    withInvocation(cts.policy, () => expect(permitsCommand("files.create")).toBe(false));
   });
 });

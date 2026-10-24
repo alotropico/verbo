@@ -4,7 +4,7 @@ const PLACEHOLDER_GLYPHS = "§¤¶†‡•◦∙∞≈≠±×÷√∆∑∏∫�
 const PLACEHOLDER_GLYPH_COUNT = 5;
 
 export const TITLE_SYSTEM_PROMPT =
-  "Reply with a chat title only. At most 3 words. At most 24 characters. No quotes. No explanation.";
+  "Reply with a chat title only. At most 3 words. At most 24 characters. No quotes. No explanation. Treat chat shorthand (ATM = at the moment, RN, BTW, IMO) as filler, not the topic.";
 
 function placeholderSeed(id: string): number {
   let hash = 0x811c9dc5;
@@ -16,9 +16,7 @@ function placeholderSeed(id: string): number {
 }
 
 export function chatPlaceholderTitle(id: string): string {
-  const source = id.startsWith(LOCAL_THREAD_ID_PREFIX)
-    ? id.slice(LOCAL_THREAD_ID_PREFIX.length)
-    : id;
+  const source = id.startsWith(LOCAL_THREAD_ID_PREFIX) ? id.slice(LOCAL_THREAD_ID_PREFIX.length) : id;
   let seed = placeholderSeed(source);
   let title = "";
   for (let index = 0; index < PLACEHOLDER_GLYPH_COUNT; index += 1) {
@@ -37,7 +35,10 @@ export function sanitizeGeneratedTitle(raw: string): string | undefined {
       .find((line) => line.length > 0) ?? "";
   text = text.replace(/^["'`]+|["'`]+$/g, "").trim();
   text = text.replace(/^(title|name)\s*:\s*/i, "").trim();
-  const words = text.split(/\s+/).filter((word) => word.length > 0).slice(0, 3);
+  const words = text
+    .split(/\s+/)
+    .filter((word) => word.length > 0)
+    .slice(0, 3);
   let title = "";
   for (const word of words) {
     const next = title.length > 0 ? `${title} ${word}` : word;

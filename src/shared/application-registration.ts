@@ -72,8 +72,9 @@ export const projectPreferencesSchema = z
   .strict();
 export type ProjectPreferences = z.infer<typeof projectPreferencesSchema>;
 export type RegisteredProject = RegisteredRoot & Omit<ProjectPreferences, "id">;
+export type ProjectSettings = RegisteredProject & { write: boolean };
 export type EntitySettings = {
-  projects: RegisteredProject[];
+  projects: ProjectSettings[];
   applications: RegisteredApplication[];
   projectImport?: ProjectImportSettings;
 };

@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  verifiedOutcomeSchema,
-  type VerifiedOutcome,
-} from "../../shared/workflows";
+import { verifiedOutcomeSchema, type VerifiedOutcome } from "../../shared/workflows";
 import {
   commandResultFindings,
   isListingCompletionStatement,
@@ -48,16 +45,8 @@ describe("workflow presentation", () => {
     };
     expect(isListingCompletionStatement(result, "List complete.")).toBe(true);
     const offer = "Do you need a summary of the directory structure?";
-    expect(
-      isListingCompletionStatement(result, offer, "List the folders"),
-    ).toBe(true);
-    expect(
-      isListingCompletionStatement(
-        result,
-        offer,
-        "List the folders and ask whether I want a summary",
-      ),
-    ).toBe(false);
+    expect(isListingCompletionStatement(result, offer, "List the folders")).toBe(true);
+    expect(isListingCompletionStatement(result, offer, "List the folders and ask whether I want a summary")).toBe(false);
     expect(
       isListingCompletionStatement(
         {
@@ -70,25 +59,13 @@ describe("workflow presentation", () => {
         offer,
       ),
     ).toBe(false);
-    expect(
-      isListingCompletionStatement(
-        result,
-        "Do you want to move these folders?",
-      ),
-    ).toBe(false);
+    expect(isListingCompletionStatement(result, "Do you want to move these folders?")).toBe(false);
 
     expect(
-      isListingCompletionStatement(
-        result,
-        "Directory listing complete: 64 directories found. Would you like to explore a subdirectory?",
-      ),
+      isListingCompletionStatement(result, "Directory listing complete: 64 directories found. Would you like to explore a subdirectory?"),
     ).toBe(true);
-    expect(
-      isListingCompletionStatement(result, "Which folder should I open?"),
-    ).toBe(false);
-    expect(isListingCompletionStatement(result, "Is the list complete?")).toBe(
-      false,
-    );
+    expect(isListingCompletionStatement(result, "Which folder should I open?")).toBe(false);
+    expect(isListingCompletionStatement(result, "Is the list complete?")).toBe(false);
     expect(
       isListingCompletionStatement(
         {
@@ -101,12 +78,7 @@ describe("workflow presentation", () => {
         "List complete.",
       ),
     ).toBe(false);
-    expect(
-      isListingCompletionStatement(
-        { ...result, status: "error" },
-        "List complete.",
-      ),
-    ).toBe(false);
+    expect(isListingCompletionStatement({ ...result, status: "error" }, "List complete.")).toBe(false);
   });
   it("retains directory names from verified query results and rejects a reply that drops them", () => {
     const findings = commandResultFindings({
@@ -136,9 +108,7 @@ describe("workflow presentation", () => {
       findings,
       errors: [],
     };
-    expect(
-      validatePresentation(report, { text: "Two directories were listed." }),
-    ).toBeUndefined();
+    expect(validatePresentation(report, { text: "Two directories were listed." })).toBeUndefined();
     expect(
       validatePresentation(report, {
         text: "Directories: nous:/inbox and nous:/work.",
@@ -155,6 +125,37 @@ describe("workflow presentation", () => {
         }),
       }),
     ).toEqual(["Read denied"]);
+  });
+  it("retains registered project and folder names from discovery receipts", () => {
+    const projects = commandResultFindings({
+      action: "projects.list",
+      status: "success",
+      summary: "2 registered projects.",
+      detail: JSON.stringify({
+        projects: [
+          { alias: "verbo", name: "verbo", path: "C:/p/verbo", stack: ["node"] },
+          { alias: "atm", name: "Auto Task Manager", path: "C:/p/atm" },
+        ],
+      }),
+    });
+    expect(projects.join("\n")).toContain("verbo");
+    expect(projects.join("\n")).toContain("atm (Auto Task Manager)");
+    const projectOutcome = {
+      ...outcome(),
+      findings: projects,
+    };
+    expect(validatePresentation(projectOutcome, { text: "There are 2 registered projects." })).toBeUndefined();
+    expect(validatePresentation(projectOutcome, { text: "Registered projects: verbo and atm." })).toBeDefined();
+    expect(
+      commandResultFindings({
+        action: "files.scopes",
+        status: "success",
+        summary: "Listed 1 folder aliases.",
+        detail: JSON.stringify({
+          scopes: [{ root: "work:/", kind: "projects" }],
+        }),
+      }).join("\n"),
+    ).toContain("work:/ (projects)");
   });
   it("keeps a composed reply and rejects an invented receipt id", () => {
     const frozen = outcome();
@@ -183,12 +184,8 @@ describe("workflow presentation", () => {
         binding: "folder",
       },
     };
-    expect(readableReportInput(questioned).question).toBe(
-      "Which folder should be used?",
-    );
-    expect(JSON.stringify(readableReportInput(questioned))).not.toContain(
-      receiptId,
-    );
+    expect(readableReportInput(questioned).question).toBe("Which folder should be used?");
+    expect(JSON.stringify(readableReportInput(questioned))).not.toContain(receiptId);
     expect(
       validatePresentation(questioned, {
         text: "The folder was too large. Which folder should be used?",
