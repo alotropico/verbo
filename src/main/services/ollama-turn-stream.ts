@@ -1,9 +1,6 @@
 import { OLLAMA_BASE_URL } from "../../shared/config";
 import type { ChatSettings } from "../../shared/config";
-import {
-  PERMANENT_OLLAMA_TOOLS,
-  type OllamaWireMessage,
-} from "../runtime/ollama-wire";
+import { PERMANENT_OLLAMA_TOOLS, type OllamaWireMessage } from "../runtime/ollama-wire";
 import { ollamaOptions } from "./ollama-options";
 
 function abortError(): Error {
@@ -53,10 +50,8 @@ export async function streamOllamaTurn(
   invocation: OllamaInvocationOptions = {},
 ): Promise<unknown[]> {
   if (signal.aborted) throw abortError();
-  signal = AbortSignal.any([
-    signal,
-    AbortSignal.timeout(invocation.deadlineMs ?? 120_000),
-  ]);
+  signal = AbortSignal.any([signal, AbortSignal.timeout(invocation.deadlineMs ?? 120_000)]);
+  // One budgeted inference means one generation request, including provider/parser failures.
   const response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -66,9 +61,7 @@ export async function streamOllamaTurn(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    throw new Error(
-      `Ollama chat failed (${response.status}): ${text || response.statusText}`,
-    );
+    throw new Error(`Ollama chat failed (${response.status}): ${text || response.statusText}`);
   }
   if (!response.body) throw new Error("Ollama returned an empty stream.");
 
@@ -96,37 +89,18 @@ export async function streamOllamaTurn(
           continue;
         }
         chunks.push(chunk);
-        if (
-          typeof chunk === "object" &&
-          chunk !== null &&
-          "error" in chunk &&
-          typeof chunk.error === "string"
-        ) {
+        if (typeof chunk === "object" && chunk !== null && "error" in chunk && typeof chunk.error === "string") {
           throw new Error(chunk.error);
         }
         const message =
-          typeof chunk === "object" &&
-          chunk !== null &&
-          "message" in chunk &&
-          typeof chunk.message === "object" &&
-          chunk.message !== null
+          typeof chunk === "object" && chunk !== null && "message" in chunk && typeof chunk.message === "object" && chunk.message !== null
             ? chunk.message
             : undefined;
-        if (
-          message &&
-          "content" in message &&
-          typeof message.content === "string" &&
-          message.content
-        ) {
+        if (message && "content" in message && typeof message.content === "string" && message.content) {
           content += message.content;
           onText(content);
         }
-        if (
-          typeof chunk === "object" &&
-          chunk !== null &&
-          "done" in chunk &&
-          chunk.done === true
-        ) {
+        if (typeof chunk === "object" && chunk !== null && "done" in chunk && chunk.done === true) {
           invocation.onCompletion?.(chunk);
           return chunks;
         }

@@ -21,6 +21,7 @@ import {
 import { BackendNotice, FinalizationNotice } from "@/components/BackendNotice";
 import { CommandNotice } from "@/components/CommandNotice";
 import { ContextMeters } from "@/components/ContextMeters";
+import { SettingsNavigationContext } from "@/components/settings-navigation-context";
 import { QueueRows } from "@/components/QueueSidebar";
 import { StatusMessage } from "@/components/StatusMessage";
 import { useVoiceListening } from "@/components/voice-session-context";
@@ -269,6 +270,8 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   autoFocus,
 }) => {
   const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  // The thread pane stays mounted but hidden while Settings is open.
+  const settingsOpened = useContext(SettingsNavigationContext)?.opened ?? false;
 
   return (
     <ThreadPrimitive.Root
@@ -314,7 +317,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
               <VoiceOrb />
               <Composer autoFocus={autoFocus} />
               <div className={styles.composerMeta}>
-                <ContextMeters />
+                <ContextMeters paused={settingsOpened} />
                 <ComposerChatMenu />
               </div>
             </div>

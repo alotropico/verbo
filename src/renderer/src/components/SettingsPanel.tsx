@@ -16,6 +16,7 @@ import {
   MicIcon,
   SlidersHorizontalIcon,
   TerminalIcon,
+  GlobeIcon,
   Volume2Icon,
 } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
@@ -47,6 +48,7 @@ import { SettingsSection } from "./SettingsSection";
 import { SettingsSlider } from "./SettingsSlider";
 import { ListeningSettings, SpeechSettings } from "./VoiceSettings";
 import { ActionsSettings } from "./ActionsSettings";
+import { WebSettings } from "./WebSettings";
 import { FileSettings } from "./FileSettings";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { StatusMessage } from "./StatusMessage";
@@ -362,6 +364,12 @@ function SettingsWorkspace(): ReactElement {
             >
               Commands
             </Tabs.Tab>
+            <Tabs.Tab
+              value="web"
+              leftSection={<GlobeIcon aria-hidden size={16} />}
+            >
+              Web
+            </Tabs.Tab>
           </Tabs.List>
           {navigation.tab === "model" ? (
             <Tabs.Panel value="model" className={styles.panel}>
@@ -439,6 +447,11 @@ function SettingsWorkspace(): ReactElement {
               className={`${styles.panel} ${styles.commandsPanel}`}
             >
               <ActionsSettings files={<FileSettings />} />
+            </Tabs.Panel>
+          ) : null}
+          {navigation.tab === "web" ? (
+            <Tabs.Panel value="web" className={styles.panel}>
+              <WebSettings />
             </Tabs.Panel>
           ) : null}
         </Tabs>

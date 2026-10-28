@@ -47,6 +47,7 @@ import {
   welcomeLineSchema,
 } from "../../shared/storage-ipc";
 import { registryForDatabase } from "../capabilities/catalog";
+import { readCommandSettingsSnapshot } from "../alo/registry";
 import { buildActionsOverview } from "../capabilities/overview";
 import { recordActionAudit } from "../db/action-audit";
 import { clearAgsCheck, saveAgsCheck } from "../db/ags-check";
@@ -87,6 +88,7 @@ import { describeExistingPath } from "../files/windows-containment";
 import { resolveApproval } from "../runtime/approval-wait";
 import { estimateContextMeters } from "../runtime/context-estimate";
 import { turnController } from "../runtime/controller-service";
+import { settleRecoveredApprovalProjection } from "../runtime/interrupted-turns";
 import { executeLocalCommand } from "../runtime/local-command";
 import { executeMemorySettingsAction } from "../runtime/memory-settings";
 import { refreshModelVision } from "../runtime/model-vision";
@@ -118,6 +120,7 @@ import { registerAssistantStreamIpc } from "./chat-stream";
 import { registerQueueIpc } from "./queue-ipc";
 import { registerServiceIpc } from "./service-ipc";
 import { registerVoiceIpc } from "./voice-ipc";
+import { registerWebIpc } from "./web-ipc";
 import { registerWindowIpc } from "./window-ipc";
 
 function assertTrustedWindow(
@@ -136,6 +139,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   registerWindowIpc(mainWindow);
   registerQueueIpc(mainWindow);
   registerVoiceIpc(mainWindow);
+  registerWebIpc(mainWindow);
   registerServiceIpc(mainWindow);
   registerAttachmentIpc(mainWindow);
   registerAssistantStreamIpc(mainWindow);
@@ -197,6 +201,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.messagesLoad, (event, threadId: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const id = threadIdSchema.parse(threadId);
+    turnController().recoverFinalizations();
     return loadHistory(id);
   });
 
@@ -369,16 +374,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   });
   ipcMain.handle(IPC_CHANNELS.commandsSettings, (event) => {
     assertTrustedWindow(event, mainWindow);
-    const database = getDatabase();
-    const registry = registryForDatabase(database);
-    return {
-      metadata: registry.metadata?.() ?? [],
-      nodes: registry.nodes(),
-      defaults: registryForDatabase(database, true).nodes(),
-      entries: registry
-        .nodes()
-        .flatMap((node) => registry.describe([node.id]).entries),
-    };
+    return readCommandSettingsSnapshot();
   });
   ipcMain.handle(IPC_CHANNELS.entitiesSettings, (event) => {
     assertTrustedWindow(event, mainWindow);
@@ -410,12 +406,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   });
   ipcMain.handle(IPC_CHANNELS.commandsSave, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    const database = getDatabase();
-    return saveCommandOverride(
-      database,
-      registryForDatabase(database, true).nodes(),
-      payload,
-    );
+    return saveCommandOverride(getDatabase(), readCommandSettingsSnapshot().defaults, payload);
   });
   ipcMain.handle(
     IPC_CHANNELS.commandsReset,
@@ -646,7 +637,8 @@ export function registerIpc(mainWindow: BrowserWindow): void {
         sessionId: operationSession(),
         decision: data.decision,
       });
-      if (decision.operationId) resolveApproval(decision.operationId, decision);
+      if (decision.operationId && !resolveApproval(decision.operationId, decision))
+        settleRecoveredApprovalProjection(database, decision.operationId, data.threadId, decision);
       return decision;
     },
   );

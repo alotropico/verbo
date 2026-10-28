@@ -180,10 +180,16 @@ export function validateWorkflow(
         cases.add(key);
         if (domain && !domain.includes(entry.when))
           throw new Error("Branch condition is outside the declared domain.");
-        const target = ids.get(entry.goto);
-        if (target === undefined || target <= index)
-          throw new Error("Missing target or cyclic/backward jump.");
-        edges.push(target);
+        if ("end" in entry && entry.end === true) {
+          // Terminal branch case: execution completes without jumping
+        } else if ("goto" in entry && entry.goto) {
+          const target = ids.get(entry.goto);
+          if (target === undefined || target <= index)
+            throw new Error("Missing target or cyclic/backward jump.");
+          edges.push(target);
+        } else {
+          throw new Error("Branch case must specify goto or end: true.");
+        }
       }
       const exhaustive =
         domain && domain.every((entry) => cases.has(JSON.stringify(entry)));

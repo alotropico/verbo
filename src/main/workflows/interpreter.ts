@@ -89,11 +89,15 @@ export async function interpretWorkflow(input: {
         const value = resolve(step.value.ref, parameters, outputs);
         const match = step.cases.find((entry) => entry.when === value);
         if (match) {
-          nextIndex = definition.steps.findIndex(
-            (entry) => entry.id === match.goto,
-          );
-          if (nextIndex <= index)
-            throw new Error("Invalid workflow transition.");
+          if ("end" in match && match.end === true) {
+            nextIndex = definition.steps.length;
+          } else if ("goto" in match && match.goto) {
+            nextIndex = definition.steps.findIndex(
+              (entry) => entry.id === match.goto,
+            );
+            if (nextIndex <= index)
+              throw new Error("Invalid workflow transition.");
+          }
         }
         result = { status: "succeeded", output: null };
       } else {

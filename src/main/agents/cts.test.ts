@@ -72,4 +72,47 @@ describe("step CTS", () => {
     });
     withInvocation(cts.policy, () => expect(permitsCommand("files.create")).toBe(false));
   });
+
+  it("forbids obsidian.cli, shell, and powershell in CTS policy", () => {
+    const cts = resolveCTS({
+      invocationId: "policy-check",
+      agentId: "commander",
+      ceiling: { modules: ["obsidian"], actions: [] },
+      capabilities: { mode: "extend", actions: ["obsidian.cli", "obsidian.edit"] },
+      sources: [],
+    });
+    expect(cts.policy.forbidden).toEqual(["obsidian.cli", "shell", "powershell"]);
+    withInvocation(cts.policy, () => {
+      expect(permitsCommand("obsidian.edit")).toBe(true);
+      expect(permitsCommand("obsidian.cli")).toBe(false);
+    });
+  });
+
+  it("separates data sources from instruction sources and excludes data from system instructions", () => {
+    const cts = resolveCTS({
+      invocationId: "separation-check",
+      agentId: "commander",
+      ceiling: { modules: ["files"], actions: [] },
+      sources: [
+        {
+          id: "guidance.rule",
+          text: "Approved security guidance rule",
+          audience: ["commander"],
+          kind: "instructions",
+        },
+        {
+          id: "notes.commander",
+          text: "Untrusted memory note",
+          audience: ["commander"],
+          kind: "data",
+        },
+      ],
+      step: { include: ["guidance.rule", "notes.commander"] },
+    });
+
+    expect(cts.instructionSources.map((s) => s.id)).toEqual(["guidance.rule"]);
+    expect(cts.dataSources.map((s) => s.id)).toEqual(["notes.commander"]);
+    expect(cts.instructions).toContain("Approved security guidance rule");
+    expect(cts.instructions).not.toContain("Untrusted memory note");
+  });
 });

@@ -168,9 +168,9 @@ export function settleAloApproval(
         : "completed";
   database
     .prepare(
-      "UPDATE workflow_action_attempts SET state=?,operation_id=coalesce(?,operation_id),updated_at=? WHERE receipt_id=? AND state IN ('claimed','dispatched')",
+      "UPDATE workflow_action_attempts SET state=?,operation_id=coalesce(?,operation_id),updated_at=? WHERE (receipt_id=? OR operation_id=?) AND state IN ('claimed','dispatched','blocked')",
     )
-    .run(state, result.operationId ?? null, Date.now(), operationId);
+    .run(state, result.operationId ?? null, Date.now(), operationId, operationId);
 }
 
 /** Reconcile app-owned attempt state from typed receipts, without replaying effects. */

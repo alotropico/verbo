@@ -7,7 +7,6 @@ import {
   projectChatEvent,
   visibleProjection,
 } from "../../shared/chat-projection";
-import type { QueueSource } from "../../shared/turn-queue";
 import { appendStoredMessage, assertTurnThread } from "../db/history";
 import { recordTurnEvent, type TurnEventKind } from "../db/turn-events";
 import type { TurnDispatcher } from "./turn-dispatcher";
@@ -21,44 +20,13 @@ import {
   subscribeLive,
 } from "./turn-session";
 import { fallbackProse, terminalNotices } from "./turn-report";
-
-export type TurnEnvelope = {
-  turnId: string;
-  threadId: string;
-  branchAnchor?: string;
-  userMessageId: string;
-  assistantMessageId: string;
-  queueItemId?: string;
-  source: QueueSource;
-  admission: "immediate" | "promoted" | "resume";
-  text: string;
-  attachmentIds: string[];
-  headAtAdmission?: string | null;
-  userSentAt?: number;
-  workStartedAt?: number;
-  assistantPublishedAt?: number;
-};
+import { turnEnvelopeSchema, type TurnEnvelope } from "./turn-envelope";
+import { interruptedFinalizations } from "./interrupted-turns";
+export type { TurnEnvelope } from "./turn-envelope";
 
 export const finalizationSchema = z
   .object({
-    envelope: z
-      .object({
-        turnId: z.string(),
-        threadId: z.string(),
-        branchAnchor: z.string().optional(),
-        userMessageId: z.string(),
-        assistantMessageId: z.string(),
-        queueItemId: z.string().optional(),
-        source: z.enum(["typed", "voice"]),
-        admission: z.enum(["immediate", "promoted", "resume"]),
-        text: z.string(),
-        attachmentIds: z.array(z.string()),
-        headAtAdmission: z.string().nullable().optional(),
-        userSentAt: z.number().optional(),
-        workStartedAt: z.number().optional(),
-        assistantPublishedAt: z.number().optional(),
-      })
-      .strict(),
+    envelope: turnEnvelopeSchema,
     content: z.array(z.unknown()),
     stop: z.enum([
       "completed",
@@ -289,6 +257,7 @@ export function createTurnController(input: {
           content: userContent(run.envelope),
         },
       );
+      run.persist("admission", run.envelope);
       const result: { stop: ChatTurnStop; summary?: string } = run.replay
         ? (() => {
             replayFinal(run.replay!, (event) => {
@@ -548,6 +517,21 @@ export function createTurnController(input: {
 
   function recoverFinalizations(): void {
     if (runs.size) return;
+    // Materialize interrupted observations through the same persistence owner as normal replies.
+    // Recovery never runs the worker, replays commands or decides an approval.
+    for (const final of interruptedFinalizations(database)) {
+      recordTurnEvent(database, {
+        id: `${final.envelope.turnId}:interrupted`, threadId: final.envelope.threadId,
+        messageId: final.envelope.assistantMessageId, turnId: final.envelope.turnId,
+        seq: 2_000_000, kind: "finalization", payload: final,
+      });
+      try {
+        save(final);
+        if (final.envelope.queueItemId) dispatcher.acknowledge(final.envelope.queueItemId);
+      } catch {
+        // The normal failed-finalization recovery below retains the snapshot for a persistence-only retry.
+      }
+    }
     const pending = pendingFinalizations();
     const recovered = new Set<string>();
     for (const row of pending) {

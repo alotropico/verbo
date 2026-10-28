@@ -27,6 +27,7 @@ export function aloContext(
       ? { parentReceiptId: context.parentReceiptId }
       : {}),
     ...(context?.attribution ? { attribution: context.attribution } : {}),
+    ...(context?.webBinding ? { webBinding: context.webBinding } : {}),
   };
   const policy = activeInvocation() ?? context?.invocation;
   if (policy)

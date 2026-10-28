@@ -1,6 +1,14 @@
+import type { ProjectRoutingProjection } from "./preparation/project-projector";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import type { RoutingInventory, FolderCard } from "../files/routing-inventory";
-import { bindFolderDecision, bindVaultRouting } from "./routing";
+import {
+  bindFolderDecision,
+  bindVaultRouting,
+  bindWebRouting,
+  determineWebAvailability,
+} from "./routing";
+import { createRegistry, type Capability } from "../test-support/registry";
 const garden: FolderCard = {
   id: "garden-id",
   aliases: ["garden"],
@@ -130,13 +138,130 @@ describe("listed directory destinations", () => {
       ),
     ).toMatchObject({ kind: "clarify" });
   });
-  it("still rejects a hint that names no folder or listed directory", () => {
-    expect(() =>
-      bindFolderDecision(
-        { kind: "new", workflowId: "commander", targetHint: "missing" },
-        "missing",
-        desktopInventory,
-      ),
-    ).toThrow(/target hint/u);
+  describe("registered-project awareness (R-08)", () => {
+    const projection = (overrides: Partial<ProjectRoutingProjection> = {}): ProjectRoutingProjection => ({
+      candidates: [
+        { id: "proj-atlas", alias: "Atlas", aliases: ["Atlas", "atlas-scope"], kind: "project", effectiveRead: true, effectiveWrite: false, registered: true, scopeId: "scope-atlas", scopeAlias: "atlas-scope" },
+        { id: "proj-nolink", alias: "Nolink", aliases: ["Nolink"], kind: "project", effectiveRead: false, effectiveWrite: false, registered: true },
+      ],
+      sourceVersion: "v",
+      totalAvailable: 2,
+      omittedCount: 0,
+      generation: 1,
+      complete: true,
+      ambiguousAliases: [],
+      estimatedTokens: 100,
+      ...overrides,
+    });
+    const decide = (hint: string, projects: Parameters<typeof bindFolderDecision>[3]): ReturnType<typeof bindFolderDecision> =>
+      bindFolderDecision({ kind: "new", workflowId: "commander", targetHint: hint }, "What projects do you know of ATM?", desktopInventory, projects);
+
+    it("drops an invented hint (shorthand such as ATM) when discovery is complete, instead of inventing a folder target", () => {
+      expect(decide("ATM", { projection: projection() })).toEqual({ kind: "new", workflowId: "commander" });
+    });
+    it("positive control: an exact registered alias with read access selects its scope", () => {
+      expect(decide("Atlas", { projection: projection() })).toEqual({ kind: "new", workflowId: "commander", targetHint: "scope-atlas" });
+      expect(decide("proj-atlas", { projection: projection() })).toMatchObject({ targetHint: "scope-atlas" });
+    });
+    it("registration alone never grants a folder target", () => {
+      expect(decide("Nolink", { projection: projection() })).toEqual({ kind: "new", workflowId: "commander" });
+    });
+    it("clarifies truthfully for ambiguous aliases, truncated discovery and unavailable discovery", () => {
+      expect(decide("atlas", { projection: projection({ ambiguousAliases: ["atlas"] }) })).toMatchObject({ kind: "clarify", question: expect.stringContaining("more than one") });
+      expect(decide("Unknown", { projection: projection({ complete: false, omittedCount: 5 }) })).toMatchObject({ kind: "clarify", question: expect.stringContaining("only see part") });
+      expect(decide("Unknown", { unavailable: "stale_state" })).toMatchObject({ kind: "clarify", question: expect.stringContaining("try again") });
+      expect(decide("Unknown", {})).toMatchObject({ kind: "clarify" });
+    });
+    it("still rejects an unknown hint for vault (obsidian) workflows", () => {
+      expect(() =>
+        bindFolderDecision({ kind: "new", workflowId: "obsidian", targetHint: "missing" }, "missing", desktopInventory, { projection: projection() }),
+      ).toThrow(/target hint/u);
+    });
+  });
+});
+
+describe("web availability routing and state qualification", () => {
+  const emptyRegistry = createRegistry([]);
+  const webCapability: Capability = {
+    id: "web.search",
+    description: "Search the web",
+    kind: "read",
+    approval: "none",
+    example: { query: "test" },
+    args: z.object({ query: z.string() }),
+    execute: () => ({ action: "web.search", status: "success", summary: "ok" }),
+  };
+  const webRegistry = createRegistry([webCapability]);
+
+  it("determines absent, disabled, temporarily offline, and ready states accurately", () => {
+    expect(determineWebAvailability(emptyRegistry)).toBe("absent");
+    expect(determineWebAvailability(webRegistry, { enabled: false })).toBe("disabled");
+    expect(determineWebAvailability(webRegistry, { enabled: true, ready: false })).toBe("offline");
+    expect(determineWebAvailability(webRegistry, { enabled: true, ready: true })).toBe("ready");
+    expect(determineWebAvailability(webRegistry)).toBe("ready");
+  });
+
+  it("redirects absent or disabled web search requests to conversational", () => {
+    const absentDecision = bindWebRouting(
+      { kind: "new", workflowId: "commander" },
+      "Search the web for documentation",
+      "absent",
+    );
+    expect(absentDecision).toEqual({ kind: "new", workflowId: "conversational" });
+
+    const disabledDecision = bindWebRouting(
+      { kind: "new", workflowId: "commander" },
+      "Look up online how to build Electron apps",
+      "disabled",
+    );
+    expect(disabledDecision).toEqual({ kind: "new", workflowId: "conversational" });
+  });
+
+  it("preserves commander for temporarily offline and ready states", () => {
+    const offlineDecision = bindWebRouting(
+      { kind: "new", workflowId: "commander" },
+      "Search the web for documentation",
+      "offline",
+    );
+    expect(offlineDecision).toEqual({ kind: "new", workflowId: "commander" });
+
+    const readyDecision = bindWebRouting(
+      { kind: "new", workflowId: "commander" },
+      "Search the web for documentation",
+      "ready",
+    );
+    expect(readyDecision).toEqual({ kind: "new", workflowId: "commander" });
+  });
+
+  it("preserves local inventory and non-web actions as commander across all web states", () => {
+    for (const state of ["absent", "disabled", "offline", "ready"] as const) {
+      expect(
+        bindWebRouting(
+          { kind: "new", workflowId: "commander" },
+          "What local projects do you know of?",
+          state,
+        ),
+      ).toEqual({ kind: "new", workflowId: "commander" });
+
+      expect(
+        bindWebRouting(
+          { kind: "new", workflowId: "commander", targetHint: "work" },
+          "List PDF files in work",
+          state,
+        ),
+      ).toEqual({ kind: "new", workflowId: "commander", targetHint: "work" });
+    }
+  });
+
+  it("preserves general conversation as conversational across all web states", () => {
+    for (const state of ["absent", "disabled", "offline", "ready"] as const) {
+      expect(
+        bindWebRouting(
+          { kind: "new", workflowId: "conversational" },
+          "Hello, explain what Obsidian is",
+          state,
+        ),
+      ).toEqual({ kind: "new", workflowId: "conversational" });
+    }
   });
 });

@@ -49,10 +49,12 @@ import type {
 } from "../shared/voice";
 import type { VoiceDraftResult } from "../shared/voice-draft";
 import type { VoiceSettings } from "../shared/voice-settings";
+import type { WebStatus } from "../shared/web";
+import type { WebSettings } from "../shared/web-settings";
 import type { WindowControlsApi } from "../shared/window-controls";
 
 type ServiceView = {
-  name: "ollama" | "voice";
+  name: "ollama" | "voice" | "web";
   state: "stopped" | "starting" | "ready" | "error";
   owned: boolean;
   reused: boolean;
@@ -356,14 +358,19 @@ type VerboApi = {
     ) => () => void;
   };
   services: {
-    snapshot: () => Promise<{ ollama: ServiceView; voice: ServiceView }>;
-    start: (name: "ollama" | "voice") => Promise<ServiceView>;
+    snapshot: () => Promise<{ ollama: ServiceView; voice: ServiceView; web: ServiceView }>;
+    start: (name: "ollama" | "voice" | "web") => Promise<ServiceView>;
     stop: (
-      name: "ollama" | "voice",
+      name: "ollama" | "voice" | "web",
     ) => Promise<
       | { ok: true; service: ServiceView }
       | { ok: false; summary: string; service: ServiceView }
     >;
+  };
+  web: {
+    settings: () => Promise<WebSettings>;
+    setSettings: (settings: WebSettings) => Promise<WebSettings>;
+    status: () => Promise<WebStatus>;
   };
   voice: {
     settings: () => Promise<VoiceSettings>;

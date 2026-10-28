@@ -12,7 +12,8 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { z } from "zod";
 import { chatSettingsSchema } from "../../shared/storage-ipc";
-import { invokeAgent, createTurnBudget } from "../agents/invoke";
+import { createTurnBudget, invokeAgent } from "../agents/invoke";
+import { invokeFromParts } from "../test-support/prepared";
 import { resolveCTS } from "../agents/cts";
 import { resolveModelProfile } from "../agents/profiles";
 import { createRegistry } from "../test-support/registry";
@@ -170,15 +171,15 @@ it.skipIf(process.env.VERBO_LIVE_CONTEXT_METRICS !== "1")(
                   record({
                     payloadScopeChecked: true,
                     threadId: input.context.threadId,
-                    invocationId: input.cts.policy.id,
-                    agentId: input.agentId,
-                    historyMessageIds: input.history?.map(
+                    invocationId: input.prepared.policy.id,
+                    agentId: input.prepared.agentId,
+                    historyMessageIds: input.prepared.history.map(
                       (message) => message.messageId,
                     ),
                   });
                   return streamOllamaTurn(
                     toOllamaMessages(messages),
-                    resolveModelProfile(input.modelProfileId, settings)
+                    resolveModelProfile(input.prepared.modelProfileId, settings)
                       .settings,
                     hooks.signal!,
                     hooks.onText,
@@ -290,7 +291,7 @@ it.skipIf(process.env.VERBO_LIVE_CONTEXT_METRICS !== "1")(
           ceiling: { modules: [], actions: [] },
           sources: [],
         });
-        await invokeAgent({
+        await invokeFromParts({
           agentId: "writer",
           modelProfileId: "writer",
           configured: settings,

@@ -2,8 +2,28 @@ import { z } from "zod";
 import { actionResultSchema, actorKinds } from "../../shared/action-contract";
 import { attributionSchema } from "../../shared/workflows";
 
-export const BRIDGE_VERSION = 1 as const;
+export const BRIDGE_VERSION = 2 as const;
 export const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+
+export const webServiceBindingSchema = z
+  .object({
+    baseUrl: z.string().url().regex(/^http:\/\/127\.0\.0\.1:\d+$/),
+    apiVersion: z.string().min(1).max(32),
+    /** Verified, unpredictable identity of the running service process (health and search must repeat it). */
+    serviceInstanceId: z.string().min(16).max(128),
+    tokenPath: z.string().min(1).max(1024),
+    /** Content digest of the validated owner settings this binding was built from. */
+    settingsVersion: z.string().regex(/^[0-9a-f]{16,64}$/),
+    settings: z
+      .object({
+        engines: z.array(z.enum(["duckduckgo", "brave", "bing", "google", "wikipedia", "github"])).min(1).max(6),
+        timeoutMs: z.number().int().min(2000).max(20000),
+      })
+      .strict(),
+  })
+  .strict();
+export type WebServiceBinding = z.infer<typeof webServiceBindingSchema>;
+
 const grant = z
   .object({
     modules: z.array(z.string().max(128)).max(64),
@@ -32,6 +52,7 @@ export const wireContextSchema = z
     receiptId: z.string().min(1).max(128).optional(),
     parentReceiptId: z.string().min(1).max(128).optional(),
     attribution: attributionSchema.optional(),
+    webBinding: webServiceBindingSchema.optional(),
   })
   .strict()
   .refine(
@@ -88,6 +109,7 @@ export const bridgeRequestSchema = z
       "operations.abandon",
       "history.read",
       "history.record",
+      "routing.snapshot",
     ]),
     name: z.string().min(1).max(128).optional(),
     args: z.unknown().optional(),

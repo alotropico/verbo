@@ -1,4 +1,1 @@
-import { PERMANENT_MODEL_TOOLS } from "../../shared/model-tools";
-
-/** Shared by the chat tool loop and the commander. Agent-facing, not user copy. */
-export const COMMAND_SELECTION = `The only model tool names are ${PERMANENT_MODEL_TOOLS.join(", ")}. Registered command IDs (for example, projects.list) are values, not model tool names. Discover a command with a capabilities tool, then call actions.invoke with its ID in name and matching args. Fewest calls that finish the goal. Before invoke, compare syntax forms already returned and use the form that covers the whole target in one call. Do not page list or search to assemble paths when a returned form already selects that folder, those formats, or that pattern. If this command cannot cover the target, describe another candidate before invoking.`;
+export { COMMAND_SELECTION } from "./text/commander";

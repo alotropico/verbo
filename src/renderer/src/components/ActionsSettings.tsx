@@ -221,12 +221,25 @@ function RecentActions(): ReactElement {
   const [opened, setOpened] = useSettingsDraft("commands/history-open", false);
   const [overview, setOverview] = useState<ActionsOverview | null>(null);
   const [error, setError] = useState("");
+  // The overview is expensive to build, so load it only while the disclosure is open.
   useEffect(() => {
+    if (!opened) return;
+    let cancelled = false;
     void window.verbo.actions
       .overview()
-      .then(setOverview)
-      .catch(() => setError("Could not load recent actions."));
-  }, []);
+      .then((next) => {
+        if (!cancelled) {
+          setOverview(next);
+          setError("");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError("Could not load recent actions.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [opened]);
   const history = overview?.history.slice(0, 12) ?? [];
   return (
     <SettingsDisclosure

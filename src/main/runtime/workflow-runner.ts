@@ -3,57 +3,44 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { ChatEvent, ChatTurnStop } from "../../shared/chat-ipc";
 import type { ChatSettings } from "../../shared/config";
-import {
-  validQuestionAnswer,
-  type AgentId,
-  type PendingQuestion,
-  type StepResult,
-  type WorkflowAttribution,
-} from "../../shared/workflows";
+import { validQuestionAnswer, type AgentId, type PendingQuestion, type StepResult, type WorkflowAttribution } from "../../shared/workflows";
+import { actionResultSchema, type ActionResult } from "../../shared/action-contract";
 import { createActionLedger } from "../agents/action-ledger";
-import { resolveCTS, type ContextSource } from "../agents/cts";
+import type { ContextSource } from "../agents/cts";
 import { constrainedDecision, localDecisionSchema } from "../agents/decision";
-import {
-  guidanceConfigurationVersion,
-  resolveAssignedGuidance,
-  type GuidanceAssignment,
-} from "../agents/guidance";
+import { guidanceConfigurationVersion, resolveAssignedGuidance, type GuidanceAssignment } from "../agents/guidance";
 import { createTurnBudget, invokeAgent } from "../agents/invoke";
+import { prepareInvocation, type PreparedPackage } from "../agents/preparation";
 import { routeGlobalRequest } from "../agents/routing";
+import { buildProjectProjection, type ProjectSnapshot } from "../agents/preparation/project-projector";
+import { readOwnerProjectSnapshot } from "../files/project-snapshot";
 import { aloExecutionReceipts } from "../alo/data-client";
+import type { ResolveWebBinding, WebBindingFailureCode } from "../web/binding";
 import type { CapabilityRegistry } from "../capabilities/registry";
 import { loadThreadHistory } from "../db/history";
 import { createMemoryStore } from "../db/memory";
 import { createScopeStore } from "../db/scopes";
-import {
-  createWorkflowExecutionStore,
-  type WorkflowExecution,
-} from "../db/workflow-executions";
+import { createWorkflowExecutionStore, type WorkflowExecution } from "../db/workflow-executions";
 import type { AssetStore } from "../files/asset-store";
 import type { RoutingInventory } from "../files/routing-inventory";
 import type { WorkflowStep } from "../workflows/definition";
-import {
-  interpretWorkflow,
-  type WorkflowCheckpoint,
-} from "../workflows/interpreter";
+import { interpretWorkflow, type WorkflowCheckpoint } from "../workflows/interpreter";
 import { createWorkflowRegistry } from "../workflows/registry";
 import { commanderOutputSchema, writerBodySchema } from "../workflows/schemas";
 import type { TurnWork } from "./controller";
 import { refreshModelVision } from "./model-vision";
 import type { RequestGate } from "./request-gate";
 import type { TurnUpdate } from "./turn";
-import {
-  applyExecutionDisposition,
-  executionOnBranch,
-} from "./workflow-continuation";
+import { applyExecutionDisposition, executionOnBranch } from "./workflow-continuation";
 import {
   commandResultFindings,
   isListingCompletionStatement,
+  isOptionalCompletionOffer,
   deterministicPresentation,
   freezeWorkflowOutcome,
-  PRESENTATION_INSTRUCTION,
-  presentationSchema,
+  groundedFallback,
   readableReportInput,
+  validateGroundedReply,
   validatePresentation,
 } from "./workflow-outcome";
 import { resolveWorkflowTarget } from "./workflow-target";
@@ -62,24 +49,34 @@ function plainText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .flatMap((part: unknown) =>
-      part &&
-      typeof part === "object" &&
-      "text" in part &&
-      typeof part.text === "string"
-        ? [part.text]
-        : [],
-    )
+    .flatMap((part: unknown) => (part && typeof part === "object" && "text" in part && typeof part.text === "string" ? [part.text] : []))
     .join("\n");
 }
-function parametersRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const webPrerequisiteCodes: ReadonlySet<string> = new Set([
+  "web_stopped",
+  "web_unavailable",
+  "web_offline",
+  "web_unauthorized",
+  "web_incompatible",
+  "web_not_ready",
+] satisfies Exclude<WebBindingFailureCode, "cancelled">[]);
+
+/** These authoritative blocks cannot be cleared by another model question or tool retry. */
+function invocationBlock(result: ActionResult): { code: string; summary: string } | undefined {
+  if (result.status === "denied" && result.operationId)
+    return {
+      code: "operation_denied",
+      summary: `${result.summary} Execution stopped after the denial; no further commands were dispatched.`.slice(0, 2000),
+    };
+  if (["web.search", "web.next"].includes(result.action) && result.status === "error" && webPrerequisiteCodes.has(result.code ?? ""))
+    return { code: result.code!, summary: result.summary.slice(0, 2000) };
+  return undefined;
 }
-function executionSummary(
-  execution: WorkflowExecution,
-): import("../../shared/workflows").ExecutionSummary {
+
+function parametersRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+function executionSummary(execution: WorkflowExecution): import("../../shared/workflows").ExecutionSummary {
   return {
     id: execution.id,
     workflowId: execution.workflowId,
@@ -105,7 +102,11 @@ export async function runWorkflowTurn(
     awaitDecision: Parameters<typeof invokeAgent>[0]["awaitDecision"];
     invoke?: typeof invokeAgent;
     route?: typeof routeGlobalRequest;
+    /** Request-scoped owner snapshot of registered projects and scopes; defaults to the Alo owner readers. */
+    projectSnapshot?: () => ProjectSnapshot | Promise<ProjectSnapshot>;
     guidance?: GuidanceAssignment[];
+    /** Main-owned lazy web readiness; absent in tests and compatibility chat, so web is unavailable there. */
+    resolveWebBinding?: ResolveWebBinding;
   },
 ): Promise<{ stop: ChatTurnStop; summary?: string }> {
   const { envelope, database, emit, persist } = input;
@@ -148,18 +149,11 @@ export async function runWorkflowTurn(
     .filter(
       (execution) =>
         ["awaiting_input", "suspended"].includes(execution.status) &&
-        executionOnBranch(
-          database,
-          execution.id,
-          envelope.threadId,
-          envelope.branchAnchor,
-        ),
+        executionOnBranch(database, execution.id, envelope.threadId, envelope.branchAnchor),
     );
   const queuedInterruption = envelope.admission === "promoted";
   if (queuedInterruption) {
-    for (const execution of pending.filter(
-      (entry) => entry.status === "awaiting_input",
-    )) {
+    for (const execution of pending.filter((entry) => entry.status === "awaiting_input")) {
       const suspended = store.update(execution.id, execution.revision, {
         status: "suspended",
         checkpoint: execution.checkpoint,
@@ -171,13 +165,7 @@ export async function runWorkflowTurn(
       .list(envelope.threadId)
       .filter(
         (execution) =>
-          execution.status === "suspended" &&
-          executionOnBranch(
-            database,
-            execution.id,
-            envelope.threadId,
-            envelope.branchAnchor,
-          ),
+          execution.status === "suspended" && executionOnBranch(database, execution.id, envelope.threadId, envelope.branchAnchor),
       );
   }
   const routingInvocationId = randomUUID();
@@ -193,9 +181,7 @@ export async function runWorkflowTurn(
       ...(selected
         ? {
             disposition: selected.kind,
-            ...(selected.kind === "new"
-              ? { workflowId: selected.workflowId }
-              : {}),
+            ...(selected.kind === "new" ? { workflowId: selected.workflowId } : {}),
           }
         : {}),
     };
@@ -204,8 +190,25 @@ export async function runWorkflowTurn(
   };
   routingStage("started");
   let routed: Awaited<ReturnType<typeof routeGlobalRequest>>;
+  let projects: ReturnType<typeof buildProjectProjection> | undefined;
+  let projectsUnavailable: "stale_state" | "unavailable" | undefined;
+  try {
+    const snapshot = await (input.projectSnapshot ?? (() => readOwnerProjectSnapshot(input.signal)))();
+    if (snapshot.status === "ok")
+      projects = buildProjectProjection({
+        scopes: snapshot.scopes,
+        projects: snapshot.projects,
+        generation: snapshot.generation,
+        request: envelope.text,
+      });
+    else projectsUnavailable = "stale_state";
+  } catch {
+    projectsUnavailable = "unavailable";
+  }
   try {
     routed = await (input.route ?? routeGlobalRequest)({
+      projects,
+      projectsUnavailable,
       invocationId: routingInvocationId,
       request: envelope.text,
       threadId: envelope.threadId,
@@ -227,30 +230,53 @@ export async function runWorkflowTurn(
   }
   routingStage("succeeded", routed.value);
   const decision = routed.value;
-  const present = async (
-    outcome: ReturnType<typeof freezeWorkflowOutcome>,
-    stop: ChatTurnStop,
-  ): Promise<string> => {
+  const present = async (outcome: ReturnType<typeof freezeWorkflowOutcome>, stop: ChatTurnStop): Promise<string> => {
     const fallback = deterministicPresentation(outcome);
     input.emit({ type: "trace_clock", reporting: true, stop });
     input.checkpointPresentation(fallback, stop);
+    // A terminal failure is a host-owned factual report. Generative phrasing must not override
+    // its blocked/error state, deny retained work, or invent another question after a stalled worker.
+    if (["failed", "blocked", "partial", "cancelled"].includes(outcome.status)) return fallback;
     if (budget.signal.aborted) return fallback;
     try {
-      const cts = resolveCTS({
-        invocationId: randomUUID(),
-        agentId: "writer",
-        ceiling: { modules: [], actions: [] },
+      // The purpose is the execution's stored request, never the continuation ("yes"); it must be an ancestor
+      // of this turn's user message on the same thread/branch, otherwise it is explicitly unavailable.
+      const lineage = new Set<string>();
+      for (let id: string | null | undefined = envelope.userMessageId; id && !lineage.has(id); id = byId.get(id)?.parentId) lineage.add(id);
+      const origMessage = lineage.has(outcome.requestMessageId) ? byId.get(outcome.requestMessageId)?.message : undefined;
+      const originalPurpose = origMessage ? plainText(origMessage.content) : undefined;
+      const priorQuestion =
+        decision.kind === "resume" && decision.executionId === outcome.executionId
+          ? pending.find((entry) => entry.id === decision.executionId)?.question
+          : undefined;
+      const answeredQuestion =
+        priorQuestion && decision.kind === "resume" && validQuestionAnswer(priorQuestion, decision.answer) ? priorQuestion.text : undefined;
+      const reportInput = readableReportInput(outcome, {
+        originalPurpose,
+        purposeUnavailable: originalPurpose === undefined,
+        answeredQuestion,
+      });
+      const branchHistory = branch.flatMap((item) =>
+        item.message.role === "user" || item.message.role === "assistant"
+          ? [
+              {
+                role: item.message.role as "user" | "assistant",
+                content: plainText(item.message.content),
+                messageId: item.message.id,
+              },
+            ]
+          : [],
+      );
+      const prepared = prepareInvocation({
+        purpose: "responder",
+        value: reportInput,
         sources: notes("writer"),
-        trustedInstructions: PRESENTATION_INSTRUCTION,
+        history: branchHistory,
+        invocationId: randomUUID(),
       });
       const response = await invoke({
-        agentId: "writer",
-        modelProfileId: "responder",
+        prepared,
         configured: input.settings,
-        cts,
-        value: readableReportInput(outcome),
-        outputSchema: presentationSchema,
-        outputJsonSchema: z.toJSONSchema(presentationSchema),
         registry: input.registry,
         context: {
           actor: "model",
@@ -261,7 +287,7 @@ export async function runWorkflowTurn(
         budget,
         presentation: true,
       });
-      return validatePresentation(outcome, response.output) ?? fallback;
+      return validatePresentation(outcome, response.output, { answeredQuestion }) ?? fallback;
     } catch {
       /* The frozen result is sufficient; presentation never repeats effects. */
       return fallback;
@@ -269,6 +295,7 @@ export async function runWorkflowTurn(
   };
   let execution: WorkflowExecution;
   let resuming = false;
+  let resumedInput: { stepId: string; question: PendingQuestion } | undefined;
   if (decision.kind === "clarify") {
     emit({ type: "delta", text: decision.question });
     return { stop: "completed" };
@@ -276,10 +303,9 @@ export async function runWorkflowTurn(
   if (decision.kind !== "new") {
     const current = store.read(decision.executionId);
     if (!current) throw new Error("That execution is unavailable.");
-    const definition = workflows.get(
-      current.workflowId,
-      current.definitionVersion,
-    );
+    if (decision.kind === "resume" && current.currentStepId && current.question && validQuestionAnswer(current.question, decision.answer))
+      resumedInput = { stepId: current.currentStepId, question: current.question };
+    const definition = workflows.get(current.workflowId, current.definitionVersion);
     execution = applyExecutionDisposition({
       database,
       threadId: envelope.threadId,
@@ -298,8 +324,7 @@ export async function runWorkflowTurn(
     if (execution.status !== "running") {
       const outcome = freezeWorkflowOutcome(database, execution);
       emit({ type: "execution", execution: executionSummary(execution) });
-      const stop: ChatTurnStop =
-        execution.status === "cancelled" ? "cancelled" : "completed";
+      const stop: ChatTurnStop = execution.status === "cancelled" ? "cancelled" : "completed";
       const text = await present(outcome, stop);
       persist("assistant_text", { content: text });
       emit({ type: "delta", text });
@@ -307,9 +332,7 @@ export async function runWorkflowTurn(
     }
     resuming = true;
   } else {
-    for (const prior of pending.filter(
-      (entry) => entry.status === "awaiting_input",
-    )) {
+    for (const prior of pending.filter((entry) => entry.status === "awaiting_input")) {
       const suspended = store.update(prior.id, prior.revision, {
         status: "suspended",
         checkpoint: prior.checkpoint,
@@ -317,7 +340,7 @@ export async function runWorkflowTurn(
       });
       emit({ type: "execution", execution: executionSummary(suspended) });
     }
-    const definition = workflows.get(decision.workflowId);
+    const definition = workflows.get(decision.workflowId, decision.workflowVersion);
     execution = store.create({
       workflowId: definition.id,
       definitionVersion: definition.version,
@@ -326,13 +349,8 @@ export async function runWorkflowTurn(
       requestMessageId: envelope.userMessageId,
       parameters: {
         target: decision.targetHint
-          ? (scopes
-              .list()
-              .find(
-                (scope) =>
-                  scope.id === decision.targetHint ||
-                  scope.aliases.includes(decision.targetHint!.toLowerCase()),
-              )?.id ?? decision.targetHint)
+          ? (scopes.list().find((scope) => scope.id === decision.targetHint || scope.aliases.includes(decision.targetHint!.toLowerCase()))
+              ?.id ?? decision.targetHint)
           : null,
         contentRefs: contentRefs.map((ref) => ref.messageId),
         attachmentIds: envelope.attachmentIds,
@@ -349,38 +367,18 @@ export async function runWorkflowTurn(
       relation: "start",
     });
   }
-  const definition = workflows.get(
-    execution.workflowId,
-    execution.definitionVersion,
-  );
-  if (execution.stateSchemaVersion !== 1)
-    throw new Error(
-      "The execution state version is incompatible; review is required.",
-    );
+  const definition = workflows.get(execution.workflowId, execution.definitionVersion);
+  if (execution.stateSchemaVersion !== 1) throw new Error("The execution state version is incompatible; review is required.");
   const originalMessage = byId.get(execution.requestMessageId)?.message;
-  if (!originalMessage)
-    throw new Error(
-      "The original request reference is unavailable. It will not be regenerated.",
-    );
+  if (!originalMessage) throw new Error("The original request reference is unavailable. It will not be regenerated.");
   const request = plainText(originalMessage.content);
   const answers = parametersRecord(execution.parameters.answers);
   const attachmentIds = Array.isArray(execution.parameters.attachmentIds)
-    ? execution.parameters.attachmentIds.filter(
-        (id): id is string => typeof id === "string",
-      )
+    ? execution.parameters.attachmentIds.filter((id): id is string => typeof id === "string")
     : [];
-  const imagePayloads = input.assets.imagePayloads(
-    envelope.threadId,
-    attachmentIds,
-  );
-  const images =
-    imagePayloads.length && (await refreshModelVision(input.settings.model))
-      ? imagePayloads
-      : [];
-  let selectedTarget: string | null =
-    typeof execution.parameters.target === "string"
-      ? execution.parameters.target
-      : null;
+  const imagePayloads = input.assets.imagePayloads(envelope.threadId, attachmentIds);
+  const images = imagePayloads.length && (await refreshModelVision(input.settings.model)) ? imagePayloads : [];
+  let selectedTarget: string | null = typeof execution.parameters.target === "string" ? execution.parameters.target : null;
   const saveContent = (text: string, name: string): string => {
     const stored = input.assets.put({
       threadId: envelope.threadId,
@@ -414,10 +412,8 @@ export async function runWorkflowTurn(
     persist("stage", value);
     emit({ type: "stage", stage: value });
   };
-  const guidanceChanged =
-    resuming && execution.targets.guidanceConfiguration !== guidanceVersion;
-  const targetBinding =
-    execution.workflowId === "obsidian" ? "vault" : "target";
+  const guidanceChanged = resuming && execution.targets.guidanceConfiguration !== guidanceVersion;
+  const targetBinding = execution.workflowId === "obsidian" ? "vault" : "target";
   const chosen = resolveWorkflowTarget({
     scopes: scopes.list(),
     target: selectedTarget,
@@ -442,12 +438,7 @@ export async function runWorkflowTurn(
   if (resuming && !guidanceProblem) {
     try {
       const versions: Record<string, string> = {};
-      for (const agentId of [
-        "decision",
-        "conversational",
-        "writer",
-        "commander",
-      ] as const)
+      for (const agentId of ["decision", "conversational", "writer", "commander"] as const)
         Object.assign(
           versions,
           resolveAssignedGuidance({
@@ -459,8 +450,7 @@ export async function runWorkflowTurn(
         );
       const prior = parametersRecord(execution.targets.guidanceVersions);
       if (Object.keys(prior).some((id) => versions[id] !== prior[id]))
-        guidanceProblem =
-          "Previously used guidance is no longer approved for this target. Review it and start a new execution.";
+        guidanceProblem = "Previously used guidance is no longer approved for this target. Review it and start a new execution.";
     } catch {
       guidanceProblem =
         "Assigned guidance changed or became unavailable. Review it before continuing; retained work has not been replayed.";
@@ -468,8 +458,7 @@ export async function runWorkflowTurn(
   }
   let activeStepRunId: string | undefined;
   let activeAttribution: WorkflowAttribution | undefined;
-  const completedReceipts = (): { id: string; result: unknown }[] =>
-    aloExecutionReceipts(database, execution.id, execution.threadId);
+  const completedReceipts = (): { id: string; result: unknown }[] => aloExecutionReceipts(database, execution.id, execution.threadId);
   const onUpdate = (update: TurnUpdate): void => {
     if (update.type === "notice") {
       persist("backend_notice", update.notice);
@@ -500,7 +489,14 @@ export async function runWorkflowTurn(
         ...(activeAttribution ? { attribution: activeAttribution } : {}),
       });
     }
-    if (update.type === "approval")
+    if (update.type === "approval") {
+      // The awaited decision can outlive this process. Retain its observation before waiting.
+      persist("tool_result", {
+        toolName: update.call.name,
+        content: JSON.stringify(update.result),
+        toolCallId: update.call.id,
+        ...(activeAttribution ? { attribution: activeAttribution } : {}),
+      });
       emit({
         type: "approval",
         toolCallId: update.call.id,
@@ -508,6 +504,7 @@ export async function runWorkflowTurn(
         args: update.call.arguments,
         result: update.result,
       });
+    }
   };
   let finalState: WorkflowCheckpoint;
   try {
@@ -518,12 +515,7 @@ export async function runWorkflowTurn(
       checkpoint: execution.checkpoint,
       signal: budget.signal,
       run: async (step, bound): Promise<StepResult> => {
-        const claim = store.beginStep(
-          execution,
-          step.id,
-          envelope.turnId,
-          step.outputSchemaId,
-        );
+        const claim = store.beginStep(execution, step.id, envelope.turnId, step.outputSchemaId);
         execution = claim.execution;
         activeStepRunId = claim.stepRunId;
         const invocationId = randomUUID();
@@ -546,17 +538,14 @@ export async function runWorkflowTurn(
             code: "guidance_changed",
             summary: guidanceProblem,
           };
-        if (preconditionQuestion)
-          return { status: "awaiting_input", question: preconditionQuestion };
+        if (preconditionQuestion) return { status: "awaiting_input", question: preconditionQuestion };
         const guidance = resolveAssignedGuidance({
           assignments: input.guidance ?? [],
           agentId,
           scopes: scopes.list(),
           selectedScopeId: selectedTarget,
         });
-        const priorVersions = parametersRecord(
-          execution.targets.guidanceVersions,
-        );
+        const priorVersions = parametersRecord(execution.targets.guidanceVersions);
         if (Object.keys(guidance.versions).length)
           execution = store.update(execution.id, execution.revision, {
             status: "running",
@@ -566,88 +555,46 @@ export async function runWorkflowTurn(
               guidanceVersions: { ...priorVersions, ...guidance.versions },
             },
           });
-        const cts = resolveCTS({
-          invocationId,
-          agentId,
-          workflow: definition.context,
-          step: step.context,
-          ...(guidance.sources.length
-            ? {
-                step: {
-                  ...step.context,
-                  include: [
-                    ...(step.context?.include ?? []),
-                    ...guidance.sources.map((source) => source.id),
-                  ],
-                },
-              }
-            : {}),
-          capabilities: step.type === "agent" ? step.capabilities : undefined,
-          ceiling: {
-            modules: input.registry
-              .nodes()
-              .filter((node) => !node.id.includes("."))
-              .map((node) => node.id),
-            actions: [],
-          },
-          sources: [...notes(agentId), ...guidance.sources],
-          attribution,
-          ledger:
-            agentId === "commander"
-              ? createActionLedger({
-                  database,
-                  executionId: execution.id,
-                  stepRunId: claim.stepRunId,
-                  resuming,
-                  preconditions: {
-                    scopeGeneration: scopes.generation(),
-                    targets: execution.targets,
-                  },
-                })
-              : undefined,
-          trustedInstructions:
-            execution.workflowId === "obsidian"
-              ? `Selected vault scope ID: ${selectedTarget}. Use it for every operation. Preserve supplied path/revision and contentRef. Writer composes body only; Commander integrates known metadata, omits optional unknown values, and never invents a taxonomy.`
-              : execution.workflowId === "commander" && chosen.scope
-                ? `Selected folder root: ${chosen.scope.alias}:/. Use this root for file commands; its registration ID is internal workflow identity. For directory names, call files.list with entryType=directories, view=paths and pageSize=100 so names fit compactly. When the user requests a read-only list, follow page.nextCursor with files.next while page.hasMore is true, respecting any explicit user limit. Fetching remaining pages is already authorized: never ask whether to continue a requested listing. Report the requested directory names and counts, not just a generic command-success summary. After completing the requested listing, omit question entirely. An optional offer to summarize or explore results is not a required question.`
-                : undefined,
-        });
+        const stepContext = guidance.sources.length
+          ? { ...step.context, include: [...(step.context?.include ?? []), ...guidance.sources.map((source) => source.id)] }
+          : step.context;
+        const trustedInstructions =
+          execution.workflowId === "obsidian"
+            ? `Selected vault scope ID: ${selectedTarget}. Use it for every operation. Preserve supplied path/revision and contentRef. For create and edit, pass the supplied contentRef string as the command contentRef argument and the supplied revision as revision; never send an edit or create without one of content or contentRef. Writer composes body only; Commander integrates known metadata, omits optional unknown values, and never invents a taxonomy. Every obsidian command takes {"vault":"${chosen.scope?.alias ?? selectedTarget}","path":"<the note path from the user's request, relative to the vault root>"} plus its other fields (for example "to" for move or rename, "revision" and content for an edit).`
+            : execution.workflowId === "commander" && chosen.scope
+              ? `Selected folder root: ${chosen.scope.alias}:/. Use this root for file commands; its registration ID is internal workflow identity. For directory names, call files.list with entryType=directories, view=paths and pageSize=100 so names fit compactly. When the user requests a read-only list, follow page.nextCursor with files.next using {"cursor":page.nextCursor} while page.hasMore is true, respecting any explicit user limit. Fetching remaining pages is already authorized: never ask whether to continue a requested listing. Report the requested directory names and counts, not just a generic command-success summary. After completing the requested listing, omit question entirely. An optional offer to summarize or explore results is not a required question.`
+              : undefined;
         const boundData = parametersRecord(bound);
-        const sourceRef =
-          typeof boundData.sourceRef === "string"
-            ? boundData.sourceRef
-            : undefined;
-        const source = sourceRef
-          ? input.assets.text(envelope.threadId, sourceRef)
-          : undefined;
+        const sourceRef = typeof boundData.sourceRef === "string" ? boundData.sourceRef : undefined;
+        const source = sourceRef ? input.assets.text(envelope.threadId, sourceRef) : undefined;
         if (sourceRef && source === null)
           return {
             status: "blocked",
             code: "content_unavailable",
-            summary:
-              "The retained original note body is unavailable. Read it again explicitly; it will not be recreated from intent.",
+            summary: "The retained original note body is unavailable. Read it again explicitly; it will not be recreated from intent.",
           };
-        const value = {
-          ...boundData,
-          ...(execution.workflowId === "commander" && chosen.scope
-            ? { target: `${chosen.scope.alias}:/` }
-            : {}),
-          ...(source !== undefined ? { source } : {}),
-          answers,
-          completedReceipts: completedReceipts(),
-          contentRefs,
-          attachments: input.assets.excerpt(
-            envelope.threadId,
-            Array.isArray(execution.parameters.attachmentIds)
-              ? (execution.parameters.attachmentIds as string[])
-              : [],
-          ),
+        const attachments = input.assets.excerpt(
+          envelope.threadId,
+          Array.isArray(execution.parameters.attachmentIds) ? (execution.parameters.attachmentIds as string[]) : [],
+        );
+        const preparation = {
+          invocationId,
+          modelProfileId: step.modelProfileId,
+          attribution,
+          workflowContext: definition.context,
+          stepContext,
+          trustedInstructions,
+          sources: [...notes(agentId), ...guidance.sources],
+        };
+        const stepRequest = typeof boundData.request === "string" ? boundData.request : request;
+        const modelContext = {
+          actor: "model" as const,
+          threadId: envelope.threadId,
+          turnId: envelope.turnId,
+          ...(input.resolveWebBinding ? { resolveWebBinding: input.resolveWebBinding } : {}),
         };
         if (step.type === "decide") {
-          if (
-            typeof answers.operation === "string" &&
-            step.choices.includes(answers.operation)
-          )
+          if (typeof answers.operation === "string" && step.choices.includes(answers.operation))
             return {
               status: "succeeded",
               output: { value: answers.operation },
@@ -658,23 +605,17 @@ export async function runWorkflowTurn(
             invoke: async (correction) =>
               (
                 await invoke({
-                  agentId: "decision",
-                  modelProfileId: step.modelProfileId,
-                  configured: input.settings,
-                  cts,
-                  value: {
-                    ...value,
+                  prepared: prepareInvocation({
+                    purpose: "decision",
+                    ...preparation,
+                    request: stepRequest,
                     choices: step.choices,
-                    ...(correction ? { correction } : {}),
-                  },
-                  outputSchema: schema,
-                  outputJsonSchema: z.toJSONSchema(schema),
+                    target: typeof boundData.target === "string" ? boundData.target : undefined,
+                    correction,
+                  }),
+                  configured: input.settings,
                   registry: input.registry,
-                  context: {
-                    actor: "model",
-                    threadId: envelope.threadId,
-                    turnId: envelope.turnId,
-                  },
+                  context: modelContext,
                   gate: input.gate,
                   budget,
                 })
@@ -693,52 +634,51 @@ export async function runWorkflowTurn(
               };
         }
         if (step.agentId !== "commander") {
+          const branchHistory = branch.flatMap((item) =>
+            item.message.role === "user" || item.message.role === "assistant"
+              ? [
+                  {
+                    role: item.message.role as "user" | "assistant",
+                    content: plainText(item.message.content),
+                    messageId: item.message.id,
+                  },
+                ]
+              : [],
+          );
+          const prepared =
+            step.agentId === "conversational"
+              ? prepareInvocation({
+                  purpose: "conversational",
+                  ...preparation,
+                  request: stepRequest,
+                  findings: Array.isArray(boundData.findings)
+                    ? boundData.findings.filter((entry): entry is string => typeof entry === "string")
+                    : undefined,
+                  receiptIds: Array.isArray(boundData.receiptIds)
+                    ? boundData.receiptIds.filter((entry): entry is string => typeof entry === "string")
+                    : undefined,
+                  answers,
+                  contentRefs,
+                  attachments,
+                  history: branchHistory,
+                  images,
+                })
+              : prepareInvocation({
+                  purpose: "writer",
+                  ...preparation,
+                  value: { ...boundData, ...(source !== undefined ? { source } : {}) },
+                  contentRefs,
+                  attachments,
+                  images,
+                });
+          // Inference returns `{ body }`; the runner stores it as thread-owned content and the step persists `{ contentRef }`.
           const result = await invoke({
-            agentId: step.agentId,
-            modelProfileId: step.modelProfileId,
+            prepared: prepared as PreparedPackage<z.infer<typeof writerBodySchema>>,
             configured: input.settings,
-            cts,
-            value,
-            renderValue:
-              step.agentId === "conversational"
-                ? (history) => {
-                    const represented = new Set(
-                      history.map((message) => message.messageId),
-                    );
-                    return {
-                      ...value,
-                      contentRefs: contentRefs.filter(
-                        (ref) => !represented.has(ref.messageId),
-                      ),
-                    };
-                  }
-                : undefined,
-            outputSchema: writerBodySchema,
-            outputJsonSchema: z.toJSONSchema(writerBodySchema),
             registry: input.registry,
-            context: {
-              actor: "model",
-              threadId: envelope.threadId,
-              turnId: envelope.turnId,
-            },
+            context: modelContext,
             gate: input.gate,
             budget,
-            history:
-              step.agentId === "conversational"
-                ? branch.flatMap((item) =>
-                    item.message.role === "user" ||
-                    item.message.role === "assistant"
-                      ? [
-                          {
-                            role: item.message.role,
-                            content: plainText(item.message.content),
-                            messageId: item.message.id,
-                          },
-                        ]
-                      : [],
-                  )
-                : [],
-            images,
           });
           return {
             status: "succeeded",
@@ -747,110 +687,141 @@ export async function runWorkflowTurn(
             },
           };
         }
-        const operated = await invoke<z.infer<typeof commanderOutputSchema>>({
-          agentId: "commander",
-          modelProfileId: step.modelProfileId,
-          configured: input.settings,
-          cts,
-          value,
-          outputSchema: commanderOutputSchema,
-          terminalOutput:
-            execution.workflowId === "obsidian"
-              ? (result) => {
-                  const expectedAction = `obsidian.${boundData.operation === "write" ? "create" : String(boundData.operation)}`;
-                  return result.status === "not_supported" ||
-                    ["effect_uncertain", "receipt_failed"].includes(
-                      result.code ?? "",
-                    ) ||
-                    (result.action === expectedAction &&
-                      ["success", "partial"].includes(result.status))
-                    ? {
-                        findings: [result.summary],
-                        receiptIds: result.receiptId ? [result.receiptId] : [],
-                      }
-                    : undefined;
-                }
-              : undefined,
-          outputJsonSchema: z.toJSONSchema(commanderOutputSchema),
-          registry: input.registry,
-          context: {
-            actor: "model",
-            threadId: envelope.threadId,
-            turnId: envelope.turnId,
+        const retainedReceipts = completedReceipts();
+        for (const stored of retainedReceipts) {
+          const checked = actionResultSchema.safeParse(stored.result);
+          // A crash/reconnect cannot turn a decided stored plan into another approval conversation.
+          if (checked.success && checked.data.status === "denied") {
+            const blocked = invocationBlock(checked.data);
+            if (blocked) return { status: "blocked", ...blocked };
+          }
+        }
+        const commanderPrepared = prepareInvocation({
+          purpose: "commander",
+          ...preparation,
+          capabilities: step.capabilities,
+          ceiling: {
+            modules: input.registry
+              .nodes()
+              .filter((node) => !node.id.includes("."))
+              .map((node) => node.id),
+            actions: [],
           },
+          ledger: createActionLedger({
+            database,
+            executionId: execution.id,
+            stepRunId: claim.stepRunId,
+            resuming,
+            preconditions: {
+              scopeGeneration: scopes.generation(),
+              targets: execution.targets,
+            },
+          }),
+          value: {
+            ...boundData,
+            ...(execution.workflowId === "commander" && chosen.scope ? { target: `${chosen.scope.alias}:/` } : {}),
+            ...(source !== undefined ? { source } : {}),
+          },
+          answers,
+          ...(resumedInput?.stepId === step.id ? { answeredQuestion: resumedInput.question } : {}),
+          contentRefs,
+          attachments,
+          receipts: retainedReceipts,
+          outputSchema: workflows.schemas.get(step.outputSchemaId) as z.ZodType<z.infer<typeof commanderOutputSchema>>,
+          terminalOutput: (result) => {
+            const blocked = invocationBlock(result);
+            if (blocked) return { findings: [blocked.summary], receiptIds: result.receiptId ? [result.receiptId] : [] };
+            if (execution.workflowId === "obsidian") {
+              const expectedAction = `obsidian.${boundData.operation === "write" ? "create" : String(boundData.operation)}`;
+              return result.status === "not_supported" ||
+                ["effect_uncertain", "receipt_failed"].includes(result.code ?? "") ||
+                (result.action === expectedAction && ["success", "partial"].includes(result.status))
+                ? { findings: [result.summary], receiptIds: result.receiptId ? [result.receiptId] : [] }
+                : undefined;
+            }
+            return undefined;
+          },
+        });
+        const operated = await invoke<z.infer<typeof commanderOutputSchema>>({
+          prepared: commanderPrepared as PreparedPackage<z.infer<typeof commanderOutputSchema>>,
+          configured: input.settings,
+          registry: input.registry,
+          context: modelContext,
           gate: input.gate,
           budget,
           onUpdate,
           awaitDecision: input.awaitDecision,
         });
-        // Only registry results can supply receipt IDs and read-note identity.
-        const receipts = operated.outcome.results.filter(
-          (result) => result.receiptId,
-        );
-        const lastDomainReceipt = receipts.findLast(
-          (result) =>
-            result.action.startsWith("obsidian.") &&
-            result.action !== "obsidian.help",
-        );
-        const uncertainReceipt = receipts.find((result) =>
-          ["effect_uncertain", "receipt_failed"].includes(result.code ?? ""),
-        );
+        // Only registry results can supply receipt IDs and read-note identity; model-written findings and receipt
+        // IDs are never evidence. Where the owner holds the receipt it is the authority for what the step observed.
+        const ownerReceipts = new Map<string, ActionResult>();
+        for (const stored of completedReceipts()) {
+          const checked = actionResultSchema.safeParse(stored.result);
+          if (checked.success) ownerReceipts.set(stored.id, checked.data);
+        }
+        for (const observed of operated.outcome.results) {
+          const trusted = observed.receiptId ? (ownerReceipts.get(observed.receiptId) ?? observed) : observed;
+          const blocked = invocationBlock(trusted);
+          if (blocked) return { status: "blocked", ...blocked };
+        }
+        const receipts = operated.outcome.results
+          .filter((result) => result.receiptId)
+          .map((result) => ownerReceipts.get(result.receiptId!) ?? result);
+        const lastDomainReceipt = receipts.findLast((result) => result.action.startsWith("obsidian.") && result.action !== "obsidian.help");
+        const uncertainReceipt = receipts.find((result) => ["effect_uncertain", "receipt_failed"].includes(result.code ?? ""));
         if (uncertainReceipt)
           return {
             status: "blocked",
             code: uncertainReceipt.code!,
             summary: uncertainReceipt.summary.slice(0, 2000),
           };
-        if (
-          execution.workflowId === "obsidian" &&
-          lastDomainReceipt?.status === "not_supported"
-        )
+        if (execution.workflowId === "obsidian" && lastDomainReceipt?.status === "not_supported")
           return {
             status: "not_supported",
             code: lastDomainReceipt.code ?? "not_supported",
             summary: lastDomainReceipt.summary.slice(0, 2000),
           };
-        const original = receipts.findLast(
-          (result) =>
-            result.action === "obsidian.read" && result.status === "success",
-        );
+        const original = receipts.findLast((result) => result.action === "obsidian.read" && result.status === "success");
         const identity = original ? parametersRecord(original.data) : {};
-        if (typeof identity.contentRef === "string")
-          store.pin(execution.id, identity.contentRef);
+        if (typeof identity.contentRef === "string") {
+          // Verbo-held content is pinned for retention; content owned by Alo (native Obsidian reads) is thread-scoped
+          // there and only has to be readable by this thread.
+          try {
+            store.pin(execution.id, identity.contentRef);
+          } catch (error) {
+            if (input.assets.text(envelope.threadId, identity.contentRef) === null) throw error;
+          }
+        }
         const output = {
           findings: receipts.flatMap(commandResultFindings).slice(0, 30),
           receiptIds: receipts.map((receipt) => receipt.receiptId!),
-          ...(typeof identity.contentRef === "string"
-            ? { contentRef: identity.contentRef }
-            : {}),
+          ...(typeof identity.contentRef === "string" ? { contentRef: identity.contentRef } : {}),
           ...(typeof identity.path === "string" ? { path: identity.path } : {}),
-          ...(typeof identity.revision === "string"
-            ? { revision: identity.revision }
-            : {}),
-          ...(operated.output.question
-            ? { question: operated.output.question }
-            : {}),
+          ...(typeof identity.revision === "string" ? { revision: identity.revision } : {}),
+          ...(operated.output.question ? { question: operated.output.question } : {}),
         };
+        if (output.question && isListingCompletionStatement(receipts.at(-1), output.question.text, envelope.text)) delete output.question;
+        // A successful preliminary read cannot resolve a missing argument. Only an explicitly optional
+        // boolean offer after completed reads/service-state reporting may be omitted.
         if (
-          output.question &&
-          isListingCompletionStatement(
-            receipts.at(-1),
-            output.question.text,
-            envelope.text,
+          output.question?.required &&
+          output.question.expected.type === "boolean" &&
+          isOptionalCompletionOffer(output.question.text, request) &&
+          receipts.length > 0 &&
+          receipts.every(
+            (result) =>
+              (result.status === "success" && (result.activity === "read" || result.activity === "search")) ||
+              // The web service state (stopped, offline, ...) is a fact to report, not input the user can supply here.
+              /^(?:web_(?:stopped|unavailable|offline|unauthorized|incompatible|not_ready)|duplicate_feedback)$/u.test(result.code ?? ""),
           )
         )
           delete output.question;
-        if (
-          execution.workflowId === "obsidian" &&
-          boundData.operation === "read" &&
-          original
-        ) {
+        if (execution.workflowId === "obsidian" && boundData.operation === "read" && original) {
           if (!output.contentRef || !output.path || !output.revision)
             return {
               status: "blocked",
               code: "read_identity_unavailable",
-              summary:
-                "The original note read did not retain a complete body, path and revision. Editing cannot continue.",
+              summary: "The original note read did not retain a complete body, path and revision. Editing cannot continue.",
             };
           const readOutput = { ...output };
           delete readOutput.question;
@@ -883,18 +854,11 @@ export async function runWorkflowTurn(
           delete settledOutput.question;
           return { status: "succeeded", output: settledOutput };
         }
-        return output.question
-          ? { status: "awaiting_input", question: output.question, output }
-          : { status: "succeeded", output };
+        return output.question ? { status: "awaiting_input", question: output.question, output } : { status: "succeeded", output };
       },
       settle: (step, state) => {
         if (!activeStepRunId || execution.currentStepId !== step.id) {
-          const claim = store.beginStep(
-            execution,
-            step.id,
-            envelope.turnId,
-            step.type === "branch" ? "branch.v1" : step.outputSchemaId,
-          );
+          const claim = store.beginStep(execution, step.id, envelope.turnId, step.type === "branch" ? "branch.v1" : step.outputSchemaId);
           execution = claim.execution;
           activeStepRunId = claim.stepRunId;
           activeAttribution = undefined;
@@ -907,10 +871,7 @@ export async function runWorkflowTurn(
           stepRunId,
           state.result!.status,
           activeAttribution,
-          state.result!.status !== "succeeded" &&
-            state.result!.status !== "awaiting_input"
-            ? state.result!.summary
-            : undefined,
+          state.result!.status !== "succeeded" && state.result!.status !== "awaiting_input" ? state.result!.summary : undefined,
         );
         activeStepRunId = undefined;
         activeAttribution = undefined;
@@ -924,10 +885,7 @@ export async function runWorkflowTurn(
       result: {
         status: cancelled ? "cancelled" : "failed",
         code: "workflow_interrupted",
-        summary: (error instanceof Error
-          ? error.message
-          : "Workflow interrupted"
-        ).slice(0, 2000),
+        summary: (error instanceof Error ? error.message : "Workflow interrupted").slice(0, 2000),
       },
     };
     execution = store.update(execution.id, execution.revision, {
@@ -935,11 +893,7 @@ export async function runWorkflowTurn(
       checkpoint: finalState,
     });
   }
-  if (
-    finalState.status === "cancelled" &&
-    !input.signal.aborted &&
-    budget.signal.aborted
-  ) {
+  if (finalState.status === "cancelled" && !input.signal.aborted && budget.signal.aborted) {
     finalState = {
       ...finalState,
       status: "failed",
@@ -955,19 +909,28 @@ export async function runWorkflowTurn(
     });
   }
   emit({ type: "execution", execution: executionSummary(execution) });
-  if (
-    execution.workflowId === "conversational" &&
-    finalState.status === "completed"
-  ) {
-    const result = parametersRecord(finalState.outputs.reply);
-    const body =
-      typeof result.contentRef === "string"
-        ? input.assets.text(envelope.threadId, result.contentRef)
-        : null;
-    if (body === null)
-      throw new Error("The saved conversational content is unavailable.");
-    persist("assistant_text", { content: body });
-    emit({ type: "delta", text: body });
+  if (execution.workflowId === "conversational" && finalState.status === "completed") {
+    // The final content comes from the step that actually terminated this execution: an executed,
+    // tool-free conversational step marked `end`. Assessment text and lookup planning are never final content.
+    const terminal = definition.steps.filter(
+      (step) =>
+        step.type === "agent" &&
+        step.agentId === "conversational" &&
+        step.end === true &&
+        typeof parametersRecord(finalState.outputs[step.id]).contentRef === "string",
+    );
+    const producer = terminal.find((step) => step.id === finalState.currentStepId) ?? terminal.at(-1);
+    const contentRef = producer ? (parametersRecord(finalState.outputs[producer.id]).contentRef as string) : undefined;
+    const body = typeof contentRef === "string" ? input.assets.text(envelope.threadId, contentRef) : null;
+    if (body === null) throw new Error("The saved conversational content is unavailable.");
+    // A sourced answer may only cite what verified receipts returned; otherwise the verified findings are the reply.
+    const grounding = ["web-lookup", "local-lookup"].flatMap((stepId) => {
+      const findings = parametersRecord(finalState.outputs[stepId]).findings;
+      return Array.isArray(findings) ? findings.filter((entry): entry is string => typeof entry === "string") : [];
+    });
+    const text = validateGroundedReply(body, grounding) ?? groundedFallback(grounding);
+    persist("assistant_text", { content: text });
+    emit({ type: "delta", text });
     return { stop: "completed" };
   }
   const outcome = freezeWorkflowOutcome(database, execution);
@@ -977,8 +940,7 @@ export async function runWorkflowTurn(
     outcome,
   });
   emit({ type: "execution", execution: executionSummary(execution) });
-  const stop: ChatTurnStop =
-    execution.status === "cancelled" ? "cancelled" : "completed";
+  const stop: ChatTurnStop = execution.status === "cancelled" ? "cancelled" : "completed";
   const text = await present(outcome, stop);
   persist("assistant_text", { content: text });
   emit({ type: "delta", text });

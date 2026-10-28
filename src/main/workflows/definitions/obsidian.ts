@@ -13,8 +13,7 @@ Missing note identity/content is handled by the selected operational step, not t
 export const obsidianWorkflow: WorkflowDefinition = {
   id: "obsidian",
   version: 1,
-  description:
-    "Create, edit, move, rename or delete notes in an explicitly resolved Obsidian vault.",
+  description: "Create, edit, move, rename or delete notes in an explicitly resolved Obsidian vault.",
   routing:
     "Operational requests about Obsidian notes or folders configured as vaults. Choose a named vault, the sole vault, or clarify among several. Never use a generic default for a vault request.",
   inputSchemaId: "request.v1",
@@ -57,6 +56,10 @@ export const obsidianWorkflow: WorkflowDefinition = {
       type: "agent",
       agentId: "commander",
       modelProfileId: "commander",
+      context: {
+        instructions:
+          "The request already names the note and its destination: your first action is to call actions.invoke with the matching obsidian command now (use capabilities.search if unsure of its name); never answer or decline without calling it. Do not ask the user to confirm; the host asks for approval itself when it is required. Ask only if a required parameter is genuinely missing.",
+      },
       input: {
         request,
         target,
@@ -67,7 +70,7 @@ export const obsidianWorkflow: WorkflowDefinition = {
       outputSchemaId: "commander.output.v1",
       capabilities: {
         mode: "replace",
-        actions: ["obsidian.create", "obsidian.read", "obsidian.help"],
+        actions: ["obsidian.create", "obsidian.read"],
       },
       end: true,
     },
@@ -85,7 +88,7 @@ export const obsidianWorkflow: WorkflowDefinition = {
       outputSchemaId: "commander.output.v1",
       capabilities: {
         mode: "replace",
-        actions: ["obsidian.read", "obsidian.help"],
+        actions: ["obsidian.read"],
       },
     },
     {
@@ -108,6 +111,10 @@ export const obsidianWorkflow: WorkflowDefinition = {
       type: "agent",
       agentId: "commander",
       modelProfileId: "commander",
+      context: {
+        instructions:
+          "The request already names the note and its destination: your first action is to call actions.invoke with the matching obsidian command now (use capabilities.search if unsure of its name); never answer or decline without calling it. Do not ask the user to confirm; the host asks for approval itself when it is required. Ask only if a required parameter is genuinely missing.",
+      },
       input: {
         request,
         target,
@@ -120,7 +127,7 @@ export const obsidianWorkflow: WorkflowDefinition = {
       outputSchemaId: "commander.output.v1",
       capabilities: {
         mode: "replace",
-        actions: ["obsidian.edit", "obsidian.read", "obsidian.help"],
+        actions: ["obsidian.edit", "obsidian.read"],
       },
       end: true,
     },
@@ -129,12 +136,16 @@ export const obsidianWorkflow: WorkflowDefinition = {
       type: "agent",
       agentId: "commander",
       modelProfileId: "commander",
+      context: {
+        instructions:
+          "The request already names the note and its destination: your first action is to call actions.invoke with the matching obsidian command now (use capabilities.search if unsure of its name); never answer or decline without calling it. Do not ask the user to confirm; the host asks for approval itself when it is required. Ask only if a required parameter is genuinely missing.",
+      },
       input: { request, target, operation: "move" },
       inputSchemaId: "commander.input.v1",
       outputSchemaId: "commander.output.v1",
       capabilities: {
         mode: "replace",
-        actions: ["obsidian.move", "obsidian.read", "obsidian.help"],
+        actions: ["obsidian.move", "obsidian.read"],
       },
       end: true,
     },
@@ -143,12 +154,16 @@ export const obsidianWorkflow: WorkflowDefinition = {
       type: "agent",
       agentId: "commander",
       modelProfileId: "commander",
+      context: {
+        instructions:
+          "The request already names the note and its destination: your first action is to call actions.invoke with the matching obsidian command now (use capabilities.search if unsure of its name); never answer or decline without calling it. Do not ask the user to confirm; the host asks for approval itself when it is required. Ask only if a required parameter is genuinely missing.",
+      },
       input: { request, target, operation: "rename" },
       inputSchemaId: "commander.input.v1",
       outputSchemaId: "commander.output.v1",
       capabilities: {
         mode: "replace",
-        actions: ["obsidian.rename", "obsidian.read", "obsidian.help"],
+        actions: ["obsidian.rename", "obsidian.read"],
       },
       end: true,
     },
@@ -157,12 +172,16 @@ export const obsidianWorkflow: WorkflowDefinition = {
       type: "agent",
       agentId: "commander",
       modelProfileId: "commander",
+      context: {
+        instructions:
+          "The request already names the note and its destination: your first action is to call actions.invoke with the matching obsidian command now (use capabilities.search if unsure of its name); never answer or decline without calling it. Do not ask the user to confirm; the host asks for approval itself when it is required. Ask only if a required parameter is genuinely missing.",
+      },
       input: { request, target, operation: "delete" },
       inputSchemaId: "commander.input.v1",
       outputSchemaId: "commander.output.v1",
       capabilities: {
         mode: "replace",
-        actions: ["obsidian.delete", "obsidian.read", "obsidian.help"],
+        actions: ["obsidian.delete", "obsidian.read"],
       },
       end: true,
     },

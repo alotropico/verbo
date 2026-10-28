@@ -18,19 +18,17 @@ import {
   Textarea,
   TextInput,
 } from "@mantine/core";
-import { useCallback, useEffect, useState, type ReactElement } from "react";
+import { startTransition, useCallback, useEffect, useState, type ReactElement } from "react";
 import {
   applicationRegistrationSchema,
-  projectPreferencesSchema,
   type EntitySettings,
   type ApplicationRegistrationInput,
-  type ProjectPreferences,
   type ProjectImportSettings,
   type RegisteredApplication,
-  type ProjectSettings,
 } from "@shared/application-registration";
 import { notify } from "@/lib/notify";
 import { StatusMessage, type StatusFeedback } from "./StatusMessage";
+import { ProjectsTable } from "./ProjectsTable";
 import { SettingsDisclosure } from "./SettingsDisclosure";
 import { SettingsSection } from "./SettingsSection";
 import { SettingsLabel } from "./SettingsLabel";
@@ -291,196 +289,6 @@ function ApplicationEditor({
     </SettingsDisclosure>
   ) : (
     editor
-  );
-}
-
-function ProjectEditor({
-  project,
-  applications,
-  reload,
-}: {
-  project: ProjectSettings;
-  applications: RegisteredApplication[];
-  reload: () => void;
-}): ReactElement {
-  const confirm = useConfirmation();
-  const key = `project/${project.id}/`;
-  const [error, setError] = useSettingsDraft(key + "error", "");
-  const [opened, setOpened] = useSettingsDraft(key + "open", false);
-  const [write, setWrite] = useState(project.write);
-  const [writeBusy, setWriteBusy] = useState(false);
-  const [aliasSearch, setAliasSearch] = useSettingsDraft(
-    key + "alias-search",
-    "",
-  );
-  const autosave = useSettingsAutosave<ProjectPreferences>(
-    key + "save",
-    async (value) => {
-      const result = await window.verbo.commands.saveProject(value);
-      if (!result.ok) throw new Error(result.summary);
-      reload();
-    },
-  );
-  const form = useSettingsForm(key + "form", {
-    mode: "uncontrolled",
-    initialValues: {
-      id: project.id,
-      name: project.name,
-      aliases: project.aliases.filter((alias) => alias !== project.alias),
-      enabled: project.enabled,
-      defaultApplicationId: project.defaultApplicationId,
-      favoriteApplicationIds: project.favoriteApplicationIds,
-    },
-    onValuesChange: (values) => {
-      const parsed = projectPreferencesSchema.safeParse(values);
-      setError(
-        parsed.success
-          ? ""
-          : (parsed.error.issues[0]?.message ?? "Check project settings."),
-      );
-      if (parsed.success) autosave.controller.schedule(parsed.data);
-    },
-  });
-  const choices = applications
-    .filter((app) => app.enabled && app.supportedTargets.includes("folder"))
-    .map((app) => ({ value: app.id, label: app.name }));
-  return (
-    <SettingsDisclosure
-      title={project.name + " (" + project.alias + ")"}
-      open={opened}
-      onOpenChange={setOpened}
-    >
-      <Text size="xs">{project.path}</Text>
-      <SimpleGrid type="container" cols={{ base: 1, "640px": 2 }} spacing="sm">
-        <TextInput
-          label={
-            <SettingsLabel
-              label="Display name"
-              tip="A readable name for this project folder."
-            />
-          }
-          key={form.key("name")}
-          {...form.getInputProps("name")}
-        />
-        <TagsInput
-          label={
-            <SettingsLabel
-              label="Additional aliases"
-              tip="Other lowercase project names. Press Enter or comma to add one. The original alias is retained."
-            />
-          }
-          maxTags={12}
-          searchValue={aliasSearch}
-          onSearchChange={setAliasSearch}
-          description={"Original alias: " + project.alias}
-          key={form.key("aliases")}
-          {...form.getInputProps("aliases")}
-        />
-        <Select
-          label={
-            <SettingsLabel
-              label="Default application"
-              tip="Open with this application unless you request another. Clear it to use no default."
-            />
-          }
-          data={choices}
-          clearable
-          searchable
-          key={form.key("defaultApplicationId")}
-          {...form.getInputProps("defaultApplicationId")}
-        />
-        <MultiSelect
-          label={
-            <SettingsLabel
-              label="Favorite applications"
-              tip="Up to 16 applications to offer for this project."
-            />
-          }
-          data={choices}
-          maxValues={16}
-          searchable
-          key={form.key("favoriteApplicationIds")}
-          {...form.getInputProps("favoriteApplicationIds")}
-        />
-      </SimpleGrid>
-      <Switch
-        label={
-          <SettingsLabel
-            label="Available for opening"
-            tip="Allow Verbo to open this project with a trusted application."
-          />
-        }
-        key={form.key("enabled")}
-        {...form.getInputProps("enabled", { type: "checkbox" })}
-      />
-      <Switch
-        label={
-          <SettingsLabel
-            label="Write access"
-            tip="Allow file changes inside this project. This project setting takes precedence over a broader folder setting."
-          />
-        }
-        checked={writeBusy ? write : project.write}
-        disabled={writeBusy}
-        onChange={(event) => {
-          const next = event.currentTarget.checked;
-          setWrite(next);
-          setWriteBusy(true);
-          setError("");
-          void window.verbo.projects
-            .setWrite({ id: project.id, write: next })
-            .then((result) => {
-              if (!result.ok) throw new Error(result.summary);
-              reload();
-            })
-            .catch((cause: unknown) => {
-              setWrite(project.write);
-              setError(
-                cause instanceof Error
-                  ? cause.message
-                  : "Could not change write access.",
-              );
-            })
-            .finally(() => setWriteBusy(false));
-        }}
-      />
-      <Group>
-        <Button
-          leftSection={<Trash2Icon aria-hidden size={16} />}
-          size="xs"
-          variant="subtle"
-          color="red"
-          onClick={() =>
-            void confirm({
-              title: "Remove project?",
-              message:
-                "Remove " +
-                project.name +
-                " from registered projects? The folder will remain.",
-              confirmLabel: "Remove project",
-              destructive: true,
-              onConfirm: async () => {
-                await autosave.controller.reset();
-                const result = await window.verbo.projects.remove(project.id);
-                if (!result.ok) throw new Error(result.summary);
-                reload();
-              },
-            })
-          }
-        >
-          Remove project
-        </Button>
-      </Group>
-      <AutosaveStatus
-        state={autosave.state}
-        retry={() => autosave.controller.retry()}
-      />
-      {error ? (
-        <StatusMessage display="plain" tone="error">
-          {error}
-        </StatusMessage>
-      ) : null}
-    </SettingsDisclosure>
   );
 }
 
@@ -753,7 +561,8 @@ export function EntityCommandSettings({
     void window.verbo.commands
       .entities()
       .then((result) => {
-        setData(result);
+        // A large project table renders as a transition so it is time-sliced instead of one long task.
+        startTransition(() => setData(result));
         setError("");
       })
       .catch(() => setError("Registrations could not be loaded."));
@@ -889,14 +698,13 @@ export function EntityCommandSettings({
               No projects registered yet.
             </Text>
           ) : null}
-          {data?.projects.map((project) => (
-            <ProjectEditor
-              key={project.id}
-              project={project}
+          {data?.projects.length ? (
+            <ProjectsTable
+              projects={data.projects}
               applications={data.applications}
               reload={changed}
             />
-          ))}
+          ) : null}
         </>
       )}
     </SettingsSection>

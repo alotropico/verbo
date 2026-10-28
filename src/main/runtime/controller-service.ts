@@ -31,6 +31,9 @@ import { runWorkflowTurn } from "./workflow-runner";
 import { routingInventoryForDatabase } from "../files/routing-inventory";
 import { createWorkflowExecutionStore } from "../db/workflow-executions";
 import { readGuidanceAssignments } from "../agents/guidance";
+import { prepareInvocation, readCompatibilityCatalog } from "../agents/preparation";
+import type { ContextSource } from "../agents/cts";
+import { productionWebBindingResolver } from "../web/compose";
 
 function textContent(content: unknown): string {
   if (typeof content === "string") return content;
@@ -47,7 +50,7 @@ function textContent(content: unknown): string {
     .join("\n");
 }
 
-const work: TurnWork = async ({
+export const runControllerWork: TurnWork = async ({
   envelope,
   signal,
   emit,
@@ -108,12 +111,17 @@ const work: TurnWork = async ({
         args: { name: receipt.action, args: {} },
         result: receipt,
       });
+      const call = { id: toolCallId, name: "actions.invoke", arguments: { name: receipt.action, args: {} } };
+      persist("assistant_tools", { content: "", toolCalls: [call] });
+      emit({ type: "tools", content: "", calls: [call] });
       if (receipt.status === "requires_confirmation") {
+        persist("tool_result", { toolName: call.name, toolCallId, content: JSON.stringify(receipt) });
         emit(commandEvent("approval"));
         receipt = await awaitApproval(receipt);
       }
       persist("tool_result", {
         toolName: "actions.invoke",
+        toolCallId,
         content: JSON.stringify(receipt),
       });
       emit(commandEvent("tool_result"));
@@ -129,6 +137,7 @@ const work: TurnWork = async ({
   }
   const settings = loadSettings();
   if (process.env.VERBO_WORKFLOW_V1 !== "0") {
+    const resolveWebBinding = productionWebBindingResolver(app.getAppPath());
     const assets = createAssetStore(
       database,
       join(app.getPath("userData"), "attachments"),
@@ -146,6 +155,7 @@ const work: TurnWork = async ({
       gate: ollamaRequestGate,
       inventory: routingInventoryForDatabase(database).get(),
       awaitDecision: awaitApproval,
+      resolveWebBinding,
       guidance: readGuidanceAssignments(
         join(app.getPath("userData"), "agent-guidance.json"),
       ),
@@ -188,24 +198,49 @@ const work: TurnWork = async ({
     ? assets.imagePayloads(threadId, envelope.attachmentIds)
     : [];
   const excerpt = assets.excerpt(threadId, envelope.attachmentIds);
+  const memory = createMemoryStore(database).snapshot(threadId);
+  const notesSources: ContextSource[] = [
+    {
+      id: "memory_notes",
+      kind: "data",
+      audience: ["commander"],
+      text: [...memory.alwaysGlobal, ...memory.alwaysThread].join("\n"),
+    },
+  ];
+  const userText = excerpt ? `${envelope.text}\n\n${excerpt}` : envelope.text;
+  const prepared = prepareInvocation({
+    purpose: "compat",
+    catalog: readCompatibilityCatalog(registry),
+    userText,
+    history,
+    sources: notesSources,
+    invocationId: randomUUID(),
+  });
   const rounds: ExchangeRound[] = [];
   try {
     return await runTurn({
       inferenceSource: {
         threadId,
         turnId,
-        invocationId: randomUUID(),
-        agentId: "conversational",
+        invocationId: prepared.policy.id,
+        agentId: "commander",
         work: "foreground",
         model: settings.model,
         numCtx: settings.numCtx,
       },
-      userText: excerpt ? `${envelope.text}\n\n${excerpt}` : envelope.text,
-      history,
+      userText: prepared.task as string,
+      instructions: prepared.instructions,
+      tools: true,
+      history: prepared.history,
       numCtx: settings.numCtx,
-      memory: createMemoryStore(database).snapshot(threadId),
+      memory,
       registry,
-      context: { actor: "model", threadId, turnId },
+      context: {
+        actor: "model",
+        threadId,
+        turnId,
+        invocation: prepared.policy,
+      },
       gate: ollamaRequestGate,
       signal,
       awaitDecision: awaitApproval,
@@ -234,11 +269,11 @@ const work: TurnWork = async ({
             noteLiveOperation(turnId, update.result.operationId);
         }
         if (update.type === "approval" || update.type === "tool_result") {
-          if (update.type === "tool_result")
-            persist("tool_result", {
-              toolName: update.toolName,
-              content: update.content,
-            });
+          persist("tool_result", {
+            toolName: update.toolName,
+            toolCallId: update.call.id,
+            content: update.type === "tool_result" ? update.content : JSON.stringify(update.result),
+          });
           emit({
             type: update.type === "approval" ? "approval" : "tool_result",
             toolCallId: update.call.id,
@@ -286,7 +321,7 @@ export function turnController(): ReturnType<typeof createTurnController> {
     singleton = createTurnController({
       database: getDatabase(),
       dispatcher: turnDispatcher(),
-      work,
+      work: runControllerWork,
     });
     createWorkflowExecutionStore(getDatabase()).reconcileInterrupted();
     singleton.recoverFinalizations();

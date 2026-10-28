@@ -2,6 +2,8 @@ import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { cpus, totalmem } from "node:os";
 import { it } from "vitest";
+import { ROUTING_CRITERIA } from "../acceptance/corpus";
+import { benchmarkMode, enforceGate, validateRoutingRecord } from "../acceptance/gates";
 import { DEFAULT_CHAT_SETTINGS, OLLAMA_BASE_URL } from "../../shared/config";
 import { chatSettingsSchema } from "../../shared/storage-ipc";
 import { createRegistry } from "../test-support/registry";
@@ -55,12 +57,16 @@ const cases: {
     "Create work:/report.txt with the text hello",
     "Find package.json in my project folder",
     "Open the registered project Verbo",
-    "Search the web for Electron documentation",
   ].map((request) => ({
     group: "generic-actions",
     request,
     expected: "commander",
   })),
+  {
+    group: "generic-actions",
+    request: "Search the web for Electron documentation",
+    expected: "conversational",
+  },
   ...[
     "What projects do you know of ATM?",
     "What local projects do you know of",
@@ -151,6 +157,7 @@ it.skipIf(process.env.VERBO_QWEN_ROUTING_BENCHMARK !== "1")(
       record.status = "blocked";
       record.error = String(error);
       writeFileSync(file, JSON.stringify(record, null, 2));
+      enforceGate("Qwen routing", validateRoutingRecord(record, ROUTING_CRITERIA), benchmarkMode());
       return;
     }
     const workflows = createWorkflowRegistry();
@@ -259,9 +266,13 @@ it.skipIf(process.env.VERBO_QWEN_ROUTING_BENCHMARK !== "1")(
       }
       writeFileSync(file, JSON.stringify(record, null, 2));
     }
-    record.status = "measured";
+    const mode = benchmarkMode();
+    const problems = validateRoutingRecord(record, ROUTING_CRITERIA);
+    record.status = mode === "measure" ? "measured (non-acceptance)" : problems.length ? "failed" : "accepted";
+    record.acceptanceProblems = problems;
     record.finishedAt = new Date().toISOString();
     writeFileSync(file, JSON.stringify(record, null, 2));
+    enforceGate("Qwen routing", problems, mode);
   },
   3_500_000,
 );

@@ -53,22 +53,26 @@ const decide = stepBase
     context: contextPatchSchema.optional(),
   })
   .strict();
+const branchCase = z.union([
+  z
+    .object({
+      when: z.union([z.string().max(100), z.boolean()]),
+      goto: id,
+    })
+    .strict(),
+  z
+    .object({
+      when: z.union([z.string().max(100), z.boolean()]),
+      end: z.literal(true),
+    })
+    .strict(),
+]);
 const branch = z
   .object({
     id,
     type: z.literal("branch"),
     value: valueRef,
-    cases: z
-      .array(
-        z
-          .object({
-            when: z.union([z.string().max(100), z.boolean()]),
-            goto: id,
-          })
-          .strict(),
-      )
-      .min(1)
-      .max(30),
+    cases: z.array(branchCase).min(1).max(30),
     exhaustive: z.boolean().default(false),
   })
   .strict();

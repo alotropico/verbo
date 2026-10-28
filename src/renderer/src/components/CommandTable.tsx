@@ -20,23 +20,28 @@ import {
   type CommandSettings,
 } from "@shared/commands";
 import { CheckIcon, CopyIcon, InfoIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useState, type ReactElement } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { CommandDetailsModal } from "./CommandDetailsModal";
 import styles from "./CommandTable.module.css";
 import { useConfirmation } from "./confirmation-context";
 
-function AliasRow({
-  node,
-  restore,
-  details,
-  reload,
-}: {
+type AliasRowProps = {
   node: CommandNode;
   restore: (node: CommandNode) => void;
   details: (id: string) => void;
   reload: () => void;
-}): ReactElement {
+};
+
+const AliasRow = memo(function AliasRow({ node, restore, details, reload }: AliasRowProps): ReactElement {
   const key = `command-alias/${node.id}/`;
   const [aliases, setAliases] = useSettingsDraft(key + "aliases", node.aliases);
   const [error, setError] = useSettingsDraft(key + "error", "");
@@ -175,6 +180,18 @@ function AliasRow({
       </Table.Td>
     </Table.Tr>
   );
+}, sameRow);
+
+/** A reload hands every row a fresh node object; only a change to what the row shows should re-render it. */
+function sameRow(previous: AliasRowProps, next: AliasRowProps): boolean {
+  return (
+    previous.node.id === next.node.id &&
+    previous.node.aliases.length === next.node.aliases.length &&
+    previous.node.aliases.every((alias, index) => alias === next.node.aliases[index]) &&
+    previous.restore === next.restore &&
+    previous.details === next.details &&
+    previous.reload === next.reload
+  );
 }
 
 export function CommandTable({
@@ -198,11 +215,11 @@ export function CommandTable({
     node: CommandNode;
     data: CommandSettings;
   } | null>(null);
-  const showDetails = (id: string): void => {
+  const showDetailsNow = (id: string): void => {
     const node = data.nodes.find((item) => item.id === id);
     if (node) setDetail({ opened: true, node, data });
   };
-  const restore = (target: CommandNode): void => {
+  const restoreNow = (target: CommandNode): void => {
     const affected = data.nodes.filter(
       (item) => item.id === target.id || item.id.startsWith(`${target.id}.`),
     );
@@ -219,6 +236,13 @@ export function CommandTable({
       },
     });
   };
+  // Rows are memoized, so hand them callbacks whose identity never changes.
+  const latest = useRef({ showDetails: showDetailsNow, restore: restoreNow });
+  useEffect(() => {
+    latest.current = { showDetails: showDetailsNow, restore: restoreNow };
+  });
+  const showDetails = useCallback((id: string): void => latest.current.showDetails(id), []);
+  const restore = useCallback((target: CommandNode): void => latest.current.restore(target), []);
   return (
     <Stack gap="sm" component="section" aria-label="Command aliases">
       <Text size="xs" c="dimmed">

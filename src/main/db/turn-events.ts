@@ -4,6 +4,7 @@ import { backendNoticeSchema } from "../../shared/backend-notice";
 import type { ChatMessage } from "../../shared/chat-ipc";
 import type { ContextMessage } from "../runtime/context-builder";
 import { finalizationSchema } from "../runtime/controller";
+import { turnEnvelopeSchema } from "../runtime/turn-envelope";
 import {
   stageEventSchema,
   routingStageSchema,
@@ -40,6 +41,7 @@ const assistantTextPayload = z
   .strict();
 
 export type TurnEventKind =
+  | "admission"
   | "assistant_tools"
   | "tool_result"
   | "assistant_text"
@@ -132,9 +134,17 @@ export function loadTurnEvents(
 
 function eventsToContext(events: readonly StoredEvent[]): ContextMessage[] {
   const messages: ContextMessage[] = [];
-  for (const event of events) {
+  const latestResult = new Map<string, number>();
+  events.forEach((event, index) => {
+    if (event.kind === "tool_result") {
+      const payload = toolResultPayload.parse(event.payload);
+      if (payload.toolCallId) latestResult.set(payload.toolCallId, index);
+    }
+  });
+  for (const [index, event] of events.entries()) {
     if (
       event.kind === "backend_notice" ||
+      event.kind === "admission" ||
       event.kind === "finalization" ||
       event.kind === "stage"
     )
@@ -150,6 +160,7 @@ function eventsToContext(events: readonly StoredEvent[]): ContextMessage[] {
     }
     if (event.kind === "tool_result") {
       const payload = toolResultPayload.parse(event.payload);
+      if (payload.toolCallId && latestResult.get(payload.toolCallId) !== index) continue;
       messages.push({
         role: "tool",
         toolName: payload.toolName,
@@ -186,6 +197,7 @@ export function expandHistoryWithTurnEvents(
 
 function isKind(value: string): value is TurnEventKind {
   return (
+    value === "admission" ||
     value === "assistant_tools" ||
     value === "tool_result" ||
     value === "assistant_text" ||
@@ -197,6 +209,7 @@ function isKind(value: string): value is TurnEventKind {
 
 const recordedStageSchema = z.union([stageEventSchema, routingStageSchema]);
 function parsePayload(kind: TurnEventKind, payload: unknown): unknown {
+  if (kind === "admission") return turnEnvelopeSchema.parse(payload);
   if (kind === "stage") return recordedStageSchema.parse(payload);
   if (kind === "finalization") return finalizationSchema.parse(payload);
   if (kind === "backend_notice") return backendNoticeSchema.parse(payload);
@@ -207,7 +220,9 @@ function parsePayload(kind: TurnEventKind, payload: unknown): unknown {
 
 function safePayload(kind: TurnEventKind, payload: unknown): unknown {
   const schema =
-    kind === "stage"
+    kind === "admission"
+      ? turnEnvelopeSchema
+      : kind === "stage"
       ? recordedStageSchema
       : kind === "finalization"
         ? finalizationSchema

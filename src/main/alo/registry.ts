@@ -3,16 +3,9 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import {
-  actionResultSchema,
-  type ActionResult,
-} from "../../shared/action-contract";
+import { actionResultSchema, type ActionResult } from "../../shared/action-contract";
 import { commandNodeSchema, type CommandSettings } from "../../shared/commands";
-import {
-  activeInvocation,
-  bindApprovalInvocation,
-  withInvocation,
-} from "../agents/policy";
+import { activeInvocation, bindApprovalInvocation, withInvocation } from "../agents/policy";
 import type { CapabilityRegistry } from "../capabilities/registry";
 import { createAssetStore } from "../files/asset-store";
 import { modelSupportsVision } from "../runtime/model-vision";
@@ -20,10 +13,7 @@ import { loadSettings } from "../services/settings-store";
 import { aloCall, aloCallSync } from "./client";
 import { aloContext } from "./context";
 
-type Settings = Pick<
-  CommandSettings,
-  "metadata" | "nodes" | "defaults" | "entries"
->;
+type Settings = Pick<CommandSettings, "metadata" | "nodes" | "defaults" | "entries">;
 const admissionSchema = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
@@ -35,29 +25,45 @@ const admissionSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), result: actionResultSchema }),
 ]);
 
+const settingsSchema = z.object({
+  metadata: z.array(z.unknown()),
+  nodes: z.array(commandNodeSchema),
+  defaults: z.array(commandNodeSchema),
+  entries: z.array(z.object({ id: z.string() }).passthrough()),
+});
+function readCommandSettings(): Settings {
+  return settingsSchema.parse(
+    aloCallSync({
+      method: "settings.read",
+      context: { actor: "ui", threadId: "alo-settings" },
+    }),
+  ) as Settings;
+}
+
+/**
+ * One coherent owner read for the Settings screen. The two-registry form it replaces cost two
+ * synchronous Alo processes per load; the result has the same shape and contents.
+ */
+export function readCommandSettingsSnapshot(): Settings {
+  const settings = readCommandSettings();
+  return {
+    metadata: settings.metadata,
+    nodes: settings.nodes,
+    defaults: settings.defaults,
+    entries: settings.nodes.flatMap((node) => settings.entries.filter((entry) => entry.id === node.id).slice(0, 1)),
+  };
+}
+
 /** Thin owner client; Verbo retains workflow admission and presentation. */
 export function createAloRegistry(
   database?: DatabaseSync,
   defaultsOnly = false,
+  /** Attachment store directory; production resolves it from Electron userData, tests/benchmarks pass an isolated one. */
+  attachmentsDir?: string,
 ): CapabilityRegistry {
-  const settings = z
-    .object({
-      metadata: z.array(z.unknown()),
-      nodes: z.array(commandNodeSchema),
-      defaults: z.array(commandNodeSchema),
-      entries: z.array(z.object({ id: z.string() }).passthrough()),
-    })
-    .parse(
-      aloCallSync({
-        method: "settings.read",
-        context: { actor: "ui", threadId: "alo-settings" },
-      }),
-    ) as Settings;
+  const settings = readCommandSettings();
   // Only a per-read human snapshot. Every new settings/catalog read constructs a fresh registry.
-  const catalog = (
-    operation: string,
-    args: Record<string, unknown> = {},
-  ): unknown =>
+  const catalog = (operation: string, args: Record<string, unknown> = {}): unknown =>
     aloCallSync({
       method: "catalog",
       args: { operation, ...args },
@@ -71,34 +77,22 @@ export function createAloRegistry(
           ? settings.defaults
           : settings.nodes,
     metadata: () =>
-      activeInvocation()
-        ? (catalog("metadata") as ReturnType<
-            NonNullable<CapabilityRegistry["metadata"]>
-          >)
-        : settings.metadata,
-    resolve: (name) =>
-      catalog("resolve", { name }) as ReturnType<CapabilityRegistry["resolve"]>,
+      activeInvocation() ? (catalog("metadata") as ReturnType<NonNullable<CapabilityRegistry["metadata"]>>) : settings.metadata,
+    resolve: (name) => catalog("resolve", { name }) as ReturnType<CapabilityRegistry["resolve"]>,
     normalize: (name, args) =>
       catalog("normalize", { name, args }) as {
         name: string;
         args: Record<string, unknown>;
       },
-    list: (name) =>
-      catalog("list", { name }) as ReturnType<CapabilityRegistry["list"]>,
-    search: (query) =>
-      catalog("search", { query }) as ReturnType<CapabilityRegistry["search"]>,
+    list: (name) => catalog("list", { name }) as ReturnType<CapabilityRegistry["list"]>,
+    search: (query) => catalog("search", { query }) as ReturnType<CapabilityRegistry["search"]>,
     describe: (ids) =>
-      !activeInvocation() &&
-      ids.every((id) => settings.entries.some((entry) => entry.id === id))
+      !activeInvocation() && ids.every((id) => settings.entries.some((entry) => entry.id === id))
         ? {
-            entries: ids
-              .slice(0, 8)
-              .map((id) => settings.entries.find((entry) => entry.id === id)!),
+            entries: ids.slice(0, 8).map((id) => settings.entries.find((entry) => entry.id === id)!),
             truncated: ids.length > 8,
           }
-        : (catalog("describe", { ids }) as ReturnType<
-            CapabilityRegistry["describe"]
-          >),
+        : (catalog("describe", { ids }) as ReturnType<CapabilityRegistry["describe"]>),
     invoke: (name, args, context) =>
       withInvocation(context.invocation, async (): Promise<ActionResult> => {
         if (context.signal?.aborted)
@@ -121,23 +115,20 @@ export function createAloRegistry(
             action: name,
             status: "error",
             code: "alo_unavailable",
-            summary:
-              "Alo could not validate the command. No effect was dispatched.",
+            summary: "Alo could not validate the command. No effect was dispatched.",
           };
         }
         if (!admitted.ok) return admitted.result;
         // Only a referenced, verified app upload crosses the ownership boundary.
         if (database && typeof admitted.args.contentRef === "string") {
           const ref = admitted.args.contentRef;
-          const upload = database
-            .prepare("SELECT name FROM attachments WHERE id=? AND thread_id=?")
-            .get(ref, context.threadId);
+          const upload = database.prepare("SELECT name FROM attachments WHERE id=? AND thread_id=?").get(ref, context.threadId);
           if (upload) {
             try {
-              const text = createAssetStore(
-                database,
-                join(app.getPath("userData"), "attachments"),
-              ).text(context.threadId, ref);
+              const text = createAssetStore(database, attachmentsDir ?? join(app.getPath("userData"), "attachments")).text(
+                context.threadId,
+                ref,
+              );
               if (text === null)
                 return {
                   action: admitted.name,
@@ -155,36 +146,53 @@ export function createAloRegistry(
                 action: admitted.name,
                 status: "error",
                 code: "content_transfer_failed",
-                summary:
-                  "The referenced upload could not be transferred. No effect was dispatched.",
+                summary: "The referenced upload could not be transferred. No effect was dispatched.",
               };
             }
           }
         }
         const policy = activeInvocation();
-        const ledger =
-          context.parentReceiptId || context.derivedDispatch
-            ? undefined
-            : policy?.ledger;
+        const ledger = context.parentReceiptId || context.derivedDispatch ? undefined : policy?.ledger;
         let claim: ReturnType<NonNullable<typeof ledger>["before"]> | undefined;
         try {
-          claim = ledger?.before(admitted.name, admitted.args, admitted.kind);
+          claim = ledger?.before(admitted.name, admitted.args, admitted.kind, registry.normalize?.(admitted.name, admitted.args).args);
         } catch (error) {
           const failure = error as { code?: string; message?: string };
           return {
             action: admitted.name,
             status: "error",
             code: failure.code ?? "workflow_admission_failed",
-            summary:
-              failure.message ??
-              "The workflow could not admit this command. No effect was dispatched.",
+            summary: failure.message ?? "The workflow could not admit this command. No effect was dispatched.",
           };
         }
         if (claim?.replay) return claim.replay;
         const receiptId = claim?.receiptId ?? context.receiptId ?? randomUUID();
         const attribution = context.attribution ?? policy?.attribution;
+        // Web readiness is acquired lazily for an admitted web action only; denied actions, discovery and
+        // ordinary conversation never start a service. Only the validated binding crosses to Alo.
+        let webBinding = context.webBinding;
+        if ((admitted.name === "web.search" || admitted.name === "web.next") && context.resolveWebBinding) {
+          const resolved = await context.resolveWebBinding(context.signal);
+          if (!resolved.ok) {
+            const unavailable: ActionResult = {
+              action: admitted.name,
+              receiptId,
+              status: resolved.code === "cancelled" ? "cancelled" : "error",
+              code: resolved.code,
+              summary: `${resolved.summary} No search was dispatched.`,
+            };
+            try {
+              if (claim) ledger?.after(claim, unavailable);
+            } catch {
+              return { ...unavailable, code: "receipt_failed", summary: "Workflow settlement failed. No search was dispatched." };
+            }
+            return unavailable;
+          }
+          webBinding = resolved.binding;
+        }
         const bound = {
           ...context,
+          ...(webBinding ? { webBinding } : {}),
           receiptId,
           ...(attribution
             ? {
@@ -200,9 +208,7 @@ export function createAloRegistry(
           const trusted = aloContext(bound, database, admitted.args);
           if (admitted.name === "files.inspect_image") {
             try {
-              trusted.visionSupported = modelSupportsVision(
-                loadSettings().model,
-              );
+              trusted.visionSupported = modelSupportsVision(loadSettings().model);
             } catch {
               trusted.visionSupported = false;
             }
@@ -219,30 +225,22 @@ export function createAloRegistry(
             ),
           );
         } catch {
-          const uncertain =
-            admitted.kind === "mutation" ||
-            admitted.effect === "launch" ||
-            admitted.effect === "process";
+          const uncertain = admitted.kind === "mutation" || admitted.effect === "launch" || admitted.effect === "process";
           result = {
             action: admitted.name,
             receiptId,
-            status: uncertain
-              ? "partial"
-              : context.signal?.aborted
-                ? "cancelled"
-                : "error",
-            code: uncertain
-              ? "effect_uncertain"
-              : context.signal?.aborted
-                ? "cancelled"
-                : "alo_unavailable",
+            status: uncertain ? "partial" : context.signal?.aborted ? "cancelled" : "error",
+            code: uncertain ? "effect_uncertain" : context.signal?.aborted ? "cancelled" : "alo_unavailable",
             summary: uncertain
               ? "Alo did not return a final receipt. Effects may be partial. Inspect the known receipt before any retry."
               : "Alo could not complete the command. No local fallback or retry was attempted.",
           };
         }
-        if (result.status === "requires_confirmation" && result.operationId)
+        if (result.status === "requires_confirmation" && result.operationId) {
           bindApprovalInvocation(result.operationId, context.threadId);
+          // The approval card decides through the owning thread; Alo's result does not name it.
+          result = { ...result, detail: JSON.stringify({ threadId: context.threadId }) };
+        }
         try {
           if (claim) ledger?.after(claim, result);
         } catch {
@@ -250,8 +248,7 @@ export function createAloRegistry(
             ...result,
             status: "error",
             code: "receipt_failed",
-            summary:
-              "Workflow settlement failed. Recorded effects must not be replayed.",
+            summary: "Workflow settlement failed. Recorded effects must not be replayed.",
           };
         }
         return result;
@@ -265,13 +262,9 @@ export function createAloRegistry(
           })
           .strict()
           .safeParse(args ?? {});
-        if (parsed.success)
-          return registry.invoke(parsed.data.name, parsed.data.args, context);
+        if (parsed.success) return registry.invoke(parsed.data.name, parsed.data.args, context);
       }
-      return aloCall(
-        { method: "tool", name, args, context: aloContext(context, database) },
-        context.signal,
-      )
+      return aloCall({ method: "tool", name, args, context: aloContext(context, database) }, context.signal)
         .then((result) => actionResultSchema.parse(result))
         .catch(() => ({
           action: name,

@@ -172,7 +172,7 @@ describe("Alo subprocess extraction slice", () => {
     };
     expect(extracted.PERMANENT_OLLAMA_TOOLS).toEqual(PERMANENT_OLLAMA_TOOLS);
   });
-  it("forwards all four tools through a real child and never exposes old Web or guessed commands", async () => {
+  it("forwards all four tools through a real child and never exposes old Web or guessed commands", { timeout: 30000 }, async () => {
     const context = fixture();
     const registry = createProductionRegistry();
     for (const [name, args] of [
@@ -192,11 +192,21 @@ describe("Alo subprocess extraction slice", () => {
         await dispatchModelTool(
           registry,
           "actions.invoke",
-          { name: "web.search", args: { query: "hello" } },
+          { name: "web.read", args: { url: "hello" } },
           context,
         )
       ).code,
     ).toBe("unknown_action");
+    expect(
+      (
+        await dispatchModelTool(
+          registry,
+          "actions.invoke",
+          { name: "web.search", args: { query: "hello" } },
+          context,
+        )
+      ).code,
+    ).toBe("invocation_forbidden");
     expect(
       (
         await dispatchModelTool(

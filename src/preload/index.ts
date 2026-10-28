@@ -54,6 +54,8 @@ import type {
 } from "../shared/voice";
 import type { VoiceDraftResult } from "../shared/voice-draft";
 import type { VoiceSettings } from "../shared/voice-settings";
+import type { WebStatus } from "../shared/web";
+import type { WebSettings } from "../shared/web-settings";
 import type { WindowControlsApi, WindowState } from "../shared/window-controls";
 
 const assistantAI: AssistantAI = {
@@ -438,10 +440,15 @@ const verbo = {
   },
   services: {
     snapshot: () => ipcRenderer.invoke(IPC_CHANNELS.servicesSnapshot),
-    start: (name: "ollama" | "voice") =>
+    start: (name: "ollama" | "voice" | "web") =>
       ipcRenderer.invoke(IPC_CHANNELS.servicesStart, { name }),
-    stop: (name: "ollama" | "voice") =>
+    stop: (name: "ollama" | "voice" | "web") =>
       ipcRenderer.invoke(IPC_CHANNELS.servicesStop, { name }),
+  },
+  web: {
+    settings: (): Promise<WebSettings> => ipcRenderer.invoke(IPC_CHANNELS.webSettingsGet),
+    setSettings: (settings: WebSettings): Promise<WebSettings> => ipcRenderer.invoke(IPC_CHANNELS.webSettingsSet, settings),
+    status: (): Promise<WebStatus> => ipcRenderer.invoke(IPC_CHANNELS.webStatus),
   },
   voice: {
     settings: (): Promise<VoiceSettings> =>

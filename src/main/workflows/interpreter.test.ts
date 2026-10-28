@@ -4,7 +4,7 @@ import { interpretWorkflow } from "./interpreter";
 import { createWorkflowRegistry } from "./registry";
 import { createSchemaRegistry } from "./schemas";
 import { validateWorkflow } from "./validate";
-import type { WorkflowDefinition } from "./definition";
+import type { WorkflowDefinition, WorkflowStep } from "./definition";
 
 describe("workflow transitions", () => {
   it.each([
@@ -129,7 +129,7 @@ describe("workflow transitions", () => {
       "choice.v1": z.object({ value: z.enum(["a", "b"]) }),
     });
     const registry = createWorkflowRegistry();
-    const reply = registry.get("conversational").steps[0]!;
+    const reply = registry.get("conversational", 1).steps[0]!;
     const definition: WorkflowDefinition = {
       ...registry.get("conversational"),
       steps: [
@@ -177,5 +177,52 @@ describe("workflow transitions", () => {
     });
     expect(order).toEqual(["choice", "fallthrough"]);
     expect(result.status).toBe("awaiting_input");
+  });
+
+  it("supports terminal branch case with end: true", async () => {
+    const schemas = createSchemaRegistry({
+      "choice.v1": z.object({ value: z.enum(["terminate", "continue"]) }),
+    });
+    const registry = createWorkflowRegistry();
+    const reply = registry.get("conversational", 1).steps[0]!;
+    const definition: WorkflowDefinition = {
+      ...registry.get("conversational"),
+      steps: [
+        {
+          id: "choice",
+          type: "decide",
+          choices: ["terminate", "continue"],
+          modelProfileId: "decision",
+          input: { request: { ref: "input.request" } },
+          inputSchemaId: "request.v1",
+          outputSchemaId: "choice.v1",
+        },
+        {
+          id: "branch",
+          type: "branch",
+          value: { ref: "steps.choice.output.value" },
+          cases: [
+            { when: "terminate", end: true },
+            { when: "continue", goto: "proceed" },
+          ],
+          exhaustive: true,
+        },
+        { ...reply, id: "proceed", end: true } as WorkflowStep,
+      ],
+    };
+    validateWorkflow(definition, { schemas });
+    const order: string[] = [];
+    const result = await interpretWorkflow({
+      definition,
+      schemas,
+      parameters: { request: "Hi" },
+      run: async (step) => {
+        order.push(step.id);
+        return { status: "succeeded", output: { value: "terminate" } };
+      },
+      settle: () => undefined,
+    });
+    expect(order).toEqual(["choice"]);
+    expect(result.status).toBe("completed");
   });
 });

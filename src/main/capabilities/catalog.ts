@@ -8,12 +8,14 @@ export function createProductionRegistry(
   _scopes?: () => ScopeStore,
   database?: () => DatabaseSync,
   defaultsOnly = false,
+  attachmentsDir?: string,
 ): CapabilityRegistry {
-  return createAloRegistry(database?.(), defaultsOnly);
+  return createAloRegistry(database?.(), defaultsOnly, attachmentsDir);
 }
 export function registryForDatabase(
   database: DatabaseSync,
   defaultsOnly = false,
+  attachmentsDir?: string,
 ): CapabilityRegistry {
-  return createAloRegistry(database, defaultsOnly);
+  return createAloRegistry(database, defaultsOnly, attachmentsDir);
 }

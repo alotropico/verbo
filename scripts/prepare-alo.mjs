@@ -62,7 +62,7 @@ run(
     join(prepared, "app"),
     "--omit=dev",
     "--ignore-scripts",
-    "--offline",
+    "--prefer-offline",
     "--cache",
     join(owner, ".npm-cache"),
     join(scratch, `alo-${packageInfo.version}.tgz`),
@@ -75,7 +75,7 @@ writeFileSync(
   join(prepared, "runtime.json"),
   JSON.stringify(
     {
-      bridgeVersion: 1,
+      bridgeVersion: 2,
       nodeVersion: process.versions.node,
       aloVersion: packageInfo.version,
     },

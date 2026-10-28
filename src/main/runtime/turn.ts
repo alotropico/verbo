@@ -18,6 +18,7 @@ import {
 import type { MemorySnapshot } from "../../shared/memory";
 import {
   buildTurnContext,
+  wireOverheadTokens,
   contextTokens,
   fitToolMessages,
   type ContextMessage,
@@ -176,18 +177,22 @@ export async function runTurn(input: {
   instructions?: string;
   terminalResult?: (result: ActionResult) => string | undefined;
   tools?: boolean;
+  /** Structured-output contract sent as the wire `format`; counted in every fit decision. */
+  format?: Record<string, unknown>;
   inferenceSource?: InferenceSource;
   renderUserText?: (history: readonly ContextMessage[]) => string;
   budget?: { inference: () => void; tool: () => void };
 }): Promise<TurnOutcome> {
   const registry = input.registry ?? createProductionRegistry();
-  const budget = Math.floor(input.numCtx * 0.75);
+  const budget = Math.floor(input.numCtx * 0.75) - wireOverheadTokens({ tools: input.tools, format: input.format });
   const built = buildTurnContext({
     history: input.history,
     userText: input.userText,
     renderUserText: input.renderUserText,
     toolEvents: [],
     numCtx: input.numCtx,
+    tools: input.tools,
+    ...(input.format ? { format: input.format } : {}),
     ...(input.memory ? { memory: input.memory } : {}),
     ...(input.instructions ? { instructions: input.instructions } : {}),
   });
@@ -221,6 +226,9 @@ export async function runTurn(input: {
   }
 
   const messages = built.messages;
+  // [system, ...history, latest user, ...tool rounds]: only the history span may be dropped later.
+  let historyMessages = built.messages.length - 2;
+  let extraRemoved = 0;
   const results: ActionResult[] = [];
   let previousKey: string | undefined;
   let previousResult: ActionResult | undefined;
@@ -244,7 +252,7 @@ export async function runTurn(input: {
       toolRequests,
       results,
       summary,
-      removedCount: built.removedCount,
+      removedCount: built.removedCount + extraRemoved,
     };
     const notice = turnStopNotice({
       stop,
@@ -344,6 +352,14 @@ export async function runTurn(input: {
         call,
       });
       fitToolMessages(messages, budget);
+      // The first fit fills the allowance with history. A tool result must still be able to land, so drop the
+      // oldest history groups (never the system prompt, latest user message or this round's tool chain).
+      while (contextTokens(messages) > budget && historyMessages > 0) {
+        const removed = dropOldestHistoryGroup(messages, historyMessages);
+        if (removed === 0) break;
+        historyMessages -= removed;
+        extraRemoved += removed;
+      }
       return contextTokens(messages) > budget;
     };
     const closed = (call: ContextToolCall, summary: string): ActionResult =>
@@ -509,6 +525,14 @@ export async function runTurn(input: {
   }
 
   return finish("limit", "", "The turn reached the round limit.");
+}
+
+/** Removes the oldest history message and any tool messages that belong to it; returns how many were removed. */
+function dropOldestHistoryGroup(messages: ContextMessage[], historyMessages: number): number {
+  let count = 1;
+  while (count < historyMessages && messages[1 + count]?.role === "tool") count += 1;
+  messages.splice(1, count);
+  return count;
 }
 
 function silentReply(aggregated: AggregatedOllamaStream): string {

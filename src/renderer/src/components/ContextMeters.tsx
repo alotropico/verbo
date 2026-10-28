@@ -28,8 +28,11 @@ function levelClass(used: number, total: number): string {
 
 export function ContextMeters({
   audience = "conversational",
+  paused = false,
 }: {
   audience?: AgentId;
+  /** Stop refreshing while the meters are not visible; resumes with an immediate load. */
+  paused?: boolean;
 }): ReactElement {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
   const [snapshot, setSnapshot] = useState<{
@@ -43,6 +46,7 @@ export function ContextMeters({
       : EMPTY;
 
   useEffect(() => {
+    if (paused) return;
     let cancelled = false;
     let latestLoad = 0;
     const load = (): void => {
@@ -67,7 +71,7 @@ export function ContextMeters({
       window.removeEventListener("verbo:memory-changed", onChange);
       window.clearInterval(timer);
     };
-  }, [threadId, audience]);
+  }, [threadId, audience, paused]);
 
   const memoryPercent =
     meters.memoryBudget > 0

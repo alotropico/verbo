@@ -11,16 +11,7 @@ import {
   TriangleAlertIcon,
   CircleAlertIcon,
 } from "lucide-react";
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import {
   activitySummaryText,
   executionTraceSchema,
@@ -37,11 +28,7 @@ import { readClock, subscribeClock } from "@/runtime/relative-time";
 import { PendingIndicator } from "./pending-indicator";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import { ApprovalRequests } from "./approval-region";
-import {
-  CollapsibleRoot,
-  CollapsibleTrigger,
-  CollapsibleContent,
-} from "./collapsible-root";
+import { CollapsibleRoot, CollapsibleTrigger, CollapsibleContent } from "./collapsible-root";
 import styles from "./execution-trace-view.module.css";
 
 const OUTCOME_LABEL: Record<TraceOutcome, string> = {
@@ -55,9 +42,7 @@ const OUTCOME_LABEL: Record<TraceOutcome, string> = {
   unverified: "Unverified",
 };
 
-export function traceFromParts(
-  parts: readonly unknown[],
-): ExecutionTrace | undefined {
+export function traceFromParts(parts: readonly unknown[]): ExecutionTrace | undefined {
   for (const part of parts) {
     if (!part || typeof part !== "object") continue;
     if (!("type" in part) || part.type !== "data") continue;
@@ -72,8 +57,7 @@ export function traceFromParts(
 export function useMessageTrace(): ExecutionTrace | undefined {
   const data = useAuiState((state) => {
     for (const part of state.message.parts) {
-      if (part.type === "data" && part.name === "execution-trace")
-        return part.data;
+      if (part.type === "data" && part.name === "execution-trace") return part.data;
     }
     return undefined;
   });
@@ -83,15 +67,10 @@ export function useMessageTrace(): ExecutionTrace | undefined {
   }, [data]);
 }
 
-export function useTraceNode(
-  toolCallId: string | undefined,
-): TraceNode | undefined {
+export function useTraceNode(toolCallId: string | undefined): TraceNode | undefined {
   const trace = useMessageTrace();
   if (!toolCallId || !trace) return undefined;
-  return trace.nodes.find(
-    (node) =>
-      node.id === toolCallId || node.correlation?.toolCallId === toolCallId,
-  );
+  return trace.nodes.find((node) => node.id === toolCallId || node.correlation?.toolCallId === toolCallId);
 }
 
 export function traceNodeLabel(node: TraceNode): string {
@@ -111,12 +90,7 @@ export function OutcomeMark({ node }: { node: TraceNode }): ReactElement {
           ? `${OUTCOME_LABEL[node.outcome]}, reused`
           : OUTCOME_LABEL[node.outcome];
   return (
-    <span
-      className={styles.mark}
-      data-severity={node.lifecycle === "running" ? "info" : node.severity}
-      role="img"
-      aria-label={label}
-    >
+    <span className={styles.mark} data-severity={node.lifecycle === "running" ? "info" : node.severity} role="img" aria-label={label}>
       {node.lifecycle === "running" ? (
         <PendingIndicator size="compact" />
       ) : node.lifecycle === "waiting" ? (
@@ -125,9 +99,7 @@ export function OutcomeMark({ node }: { node: TraceNode }): ReactElement {
         <CheckIcon size={14} aria-hidden />
       ) : node.outcome === "failed" ? (
         <CircleAlertIcon size={14} aria-hidden />
-      ) : node.outcome === "blocked" ||
-        node.outcome === "partial" ||
-        node.outcome === "uncertain" ? (
+      ) : node.outcome === "blocked" || node.outcome === "partial" || node.outcome === "uncertain" ? (
         <TriangleAlertIcon size={14} aria-hidden />
       ) : node.outcome === "cancelled" ? (
         <CircleStopIcon size={14} aria-hidden />
@@ -144,8 +116,7 @@ function subjectLines(node: TraceNode): string[] {
   const subjects = node.subjects ?? [];
   if (subjects.length === 0) {
     if (node.kind !== "call") return node.summary ? [node.summary] : [];
-    if (node.activity === "change" || node.activity === "read")
-      return ["No trustworthy path was recorded for this operation."];
+    if (node.activity === "change" || node.activity === "read") return ["No trustworthy path was recorded for this operation."];
     return node.summary ? [node.summary] : [];
   }
   const lines: string[] = [];
@@ -179,14 +150,7 @@ function TraceRow({
   return (
     <li id={`trace-node-${node.id}`} className={styles.row}>
       <div className={cx(styles.entry, call && styles.toolEntry)}>
-        {highlight !== undefined ? (
-          <span
-            key={highlight}
-            className={styles.highlight}
-            aria-hidden
-            onAnimationEnd={onHighlightEnd}
-          />
-        ) : null}
+        {highlight !== undefined ? <span key={highlight} className={styles.highlight} aria-hidden onAnimationEnd={onHighlightEnd} /> : null}
         {call || (
           <div className={styles.rowHeader}>
             <OutcomeMark node={node} />
@@ -204,11 +168,7 @@ function TraceRow({
               {node.technical?.length ? (
                 <CollapsibleRoot className={styles.technical}>
                   <CollapsibleTrigger className={styles.technicalTrigger}>
-                    <ChevronRightIcon
-                      className={styles.chevron}
-                      size={12}
-                      aria-hidden
-                    />
+                    <ChevronRightIcon className={styles.chevron} size={12} aria-hidden />
                     Technical details
                   </CollapsibleTrigger>
                   <CollapsibleContent>
@@ -258,6 +218,9 @@ export function ExecutionTraceView({
     .filter((node) => node.lifecycle === "waiting")
     .map((node) => node.id)
     .join("|");
+  const approvalWaiting = trace.nodes.some(
+    (node) => node.kind === "call" && node.lifecycle === "waiting" && node.reasonCategory === "approval",
+  );
   const [seenWaiting, setSeenWaiting] = useState("");
   if (waitingKey !== seenWaiting) {
     setSeenWaiting(waitingKey);
@@ -271,26 +234,15 @@ export function ExecutionTraceView({
   }
   const now = useSyncExternalStore(subscribeClock, readClock, () => Date.now());
   const phases = trace.nodes
-    .filter(
-      (node) =>
-        node.kind === "routing" ||
-        node.kind === "workflow" ||
-        node.kind === "reply",
-    )
+    .filter((node) => node.kind === "routing" || node.kind === "workflow" || node.kind === "reply")
     .sort((left, right) => left.order - right.order);
-  const roots =
-    phases.length > 0
-      ? phases
-      : trace.nodes.filter((node) => node.kind === "call" && !node.parentId);
+  const roots = phases.length > 0 ? phases : trace.nodes.filter((node) => node.kind === "call" && !node.parentId);
   const workMs = liveWorkMs(trace, now) ?? trace.summary.workMs;
   const summary = activitySummaryText({
     ...trace.summary,
     ...(workMs !== undefined ? { workMs } : {}),
   });
-  const wait =
-    trace.summary.waitMs && trace.summary.waitMs > 0
-      ? `Wait ${formatWorkDuration(trace.summary.waitMs)}`
-      : undefined;
+  const wait = trace.summary.waitMs && trace.summary.waitMs > 0 ? `Wait ${formatWorkDuration(trace.summary.waitMs)}` : undefined;
 
   useEffect(() => {
     const id = scrollTo.current;
@@ -308,9 +260,7 @@ export function ExecutionTraceView({
   };
 
   const childrenOf = (id: string): TraceNode[] =>
-    trace.nodes
-      .filter((node) => node.parentId === id)
-      .sort((left, right) => left.order - right.order);
+    trace.nodes.filter((node) => node.parentId === id).sort((left, right) => left.order - right.order);
 
   const renderTree = (nodes: TraceNode[]): ReactElement[] =>
     nodes.map((node) => {
@@ -326,17 +276,13 @@ export function ExecutionTraceView({
             setReveal((current) => (current === reveal ? undefined : current));
           }}
         >
-          {children.length > 0 ? (
-            <ol className={styles.children}>{renderTree(children)}</ol>
-          ) : null}
+          {children.length > 0 ? <ol className={styles.children}>{renderTree(children)}</ol> : null}
         </TraceRow>
       );
     });
 
   const logNodes = trace.nodes
-    .filter(
-      (node) => !trace.nodes.some((parent) => parent.id === node.parentId),
-    )
+    .filter((node) => !trace.nodes.some((parent) => parent.id === node.parentId))
     .sort((left, right) => left.order - right.order);
 
   return (
@@ -349,18 +295,13 @@ export function ExecutionTraceView({
       }}
       render={<section aria-label="Activity" />}
     >
-      <div
-        className={styles.path}
-        aria-label={active ? "Turn in progress" : "Turn activity"}
-      >
+      <div className={styles.path} aria-label={active ? "Turn in progress" : "Turn activity"}>
         {roots.map((node) => (
           <UnstyledButton
             key={node.id}
             type="button"
             className={styles.phase}
-            data-active={
-              node.lifecycle === "running" || node.lifecycle === "waiting"
-            }
+            data-active={node.lifecycle === "running" || node.lifecycle === "waiting"}
             aria-expanded={expanded}
             aria-controls={detailsId}
             onClick={() => focusPhase(node.id)}
@@ -378,9 +319,7 @@ export function ExecutionTraceView({
       </div>
       <CollapsibleTrigger className={styles.summary}>
         <ChevronRightIcon className={styles.chevron} size={14} aria-hidden />
-        <span>
-          {waitingKey ? `Approval needed · ${summary}` : summary || "Activity"}
-        </span>
+        <span>{waitingKey ? `${approvalWaiting ? "Approval needed" : "Input needed"} · ${summary}` : summary || "Activity"}</span>
       </CollapsibleTrigger>
       <CollapsibleContent id={detailsId} className={styles.details}>
         <ApprovalRequests>

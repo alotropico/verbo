@@ -1,13 +1,8 @@
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
-import {
-  app,
-  BrowserWindow,
-  dialog,
-  nativeTheme,
-  session,
-  shell,
-} from "electron";
+import { app, BrowserWindow, dialog, nativeTheme, session, shell } from "electron";
 import { join } from "path";
+import { mkdirSync } from "node:fs";
+import { hiddenTestPaths, type HiddenTestPaths } from "./hidden-test";
 import { resolvePublicUrl } from "../shared/public-network";
 import { closeDatabase, getDatabase } from "./db/database";
 import { createAssetStore } from "./files/asset-store";
@@ -16,11 +11,22 @@ import { registerReplyNotifications } from "./reply-notifications";
 import { turnDispatcher } from "./runtime/queue-service";
 import { serviceManager } from "./services/service-host";
 import { voiceBridge } from "./voice/client";
-import {
-  allowsMicrophoneCheck,
-  allowsMicrophoneRequest,
-} from "./voice/microphone";
+import { allowsMicrophoneCheck, allowsMicrophoneRequest } from "./voice/microphone";
 import { loadWindowState, rememberWindowState } from "./window-state";
+import { resetWebClient } from "./web/client";
+
+let hiddenTest: HiddenTestPaths | undefined;
+try {
+  hiddenTest = hiddenTestPaths(process.env, app.isPackaged);
+  if (hiddenTest) {
+    for (const path of [hiddenTest.userData, hiddenTest.sessionData]) mkdirSync(path, { recursive: true });
+    app.setPath("userData", hiddenTest.userData);
+    app.setPath("sessionData", hiddenTest.sessionData);
+  }
+} catch (error) {
+  console.error("Hidden acceptance launch rejected:", error);
+  app.exit(1);
+}
 
 nativeTheme.themeSource = "dark";
 
@@ -28,6 +34,7 @@ let mainWindow: BrowserWindow | null = null;
 let shutdownServices = async (): Promise<void> => {};
 
 app.on("will-quit", () => {
+  resetWebClient();
   void shutdownServices();
 });
 
@@ -44,6 +51,7 @@ function createWindow(): void {
     width: windowState.width,
     height: windowState.height,
     show: false,
+    ...(hiddenTest ? { skipTaskbar: true, focusable: false } : {}),
     autoHideMenuBar: true,
     icon,
     backgroundColor: "#16151a",
@@ -54,12 +62,15 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      ...(hiddenTest ? { backgroundThrottling: false, offscreen: true } : {}),
     },
   });
   rememberWindowState(mainWindow, windowStatePath);
-  registerReplyNotifications(mainWindow);
+  if (hiddenTest) mainWindow.webContents.setAudioMuted(true);
+  else registerReplyNotifications(mainWindow);
 
   mainWindow.on("ready-to-show", () => {
+    if (hiddenTest) return;
     if (windowState.maximized) mainWindow?.maximize();
     mainWindow?.show();
   });
@@ -83,24 +94,13 @@ function createWindow(): void {
 app.whenReady().then(async () => {
   electronApp.setAppUserModelId("com.alotropico.verbo");
 
-  session.defaultSession.setPermissionRequestHandler(
-    (webContents, permission, callback, details) => {
-      const mediaTypes =
-        "mediaTypes" in details ? details.mediaTypes : undefined;
-      callback(
-        webContents.id === mainWindow?.webContents.id &&
-          allowsMicrophoneRequest(permission, mediaTypes),
-      );
-    },
-  );
-  session.defaultSession.setPermissionCheckHandler(
-    (webContents, permission, _requestingOrigin, details) => {
-      return (
-        webContents?.id === mainWindow?.webContents.id &&
-        allowsMicrophoneCheck(permission, details.mediaType)
-      );
-    },
-  );
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const mediaTypes = "mediaTypes" in details ? details.mediaTypes : undefined;
+    callback(!hiddenTest && webContents.id === mainWindow?.webContents.id && allowsMicrophoneRequest(permission, mediaTypes));
+  });
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => {
+    return !hiddenTest && webContents?.id === mainWindow?.webContents.id && allowsMicrophoneCheck(permission, details.mediaType);
+  });
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     const devExtras = is.dev
@@ -123,34 +123,32 @@ app.whenReady().then(async () => {
   try {
     const database = getDatabase();
 
-    createAssetStore(
-      database,
-      join(app.getPath("userData"), "attachments"),
-    ).sweep(Date.now());
+    createAssetStore(database, join(app.getPath("userData"), "attachments")).sweep(Date.now());
     turnDispatcher();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Startup failed.";
-    dialog.showErrorBox("Verbo failed to start", message);
+    if (hiddenTest) console.error("Verbo failed to start:", message);
+    else dialog.showErrorBox("Verbo failed to start", message);
     app.quit();
     return;
   }
-  const services = await serviceManager(app.getAppPath());
+  const services = await serviceManager(app.getAppPath(), { voiceEnabled: !hiddenTest });
   shutdownServices = () => services.shutdown();
   await services.boot();
-  void voiceBridge()
-    .status()
-    .then((status) => {
-      if (status.ok) {
-        console.log("Voice service reachable.");
-        return;
-      }
-      console.log(`${status.detail}`);
-    })
-    .catch((error: unknown) => {
-      const message =
-        error instanceof Error ? error.message : "Voice status failed.";
-      console.log(`${message} Typed chat still works.`);
-    });
+  if (!hiddenTest)
+    void voiceBridge()
+      .status()
+      .then((status) => {
+        if (status.ok) {
+          console.log("Voice service reachable.");
+          return;
+        }
+        console.log(`${status.detail}`);
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : "Voice status failed.";
+        console.log(`${message} Typed chat still works.`);
+      });
   createWindow();
 
   app.on("activate", () => {
@@ -165,5 +163,6 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  resetWebClient();
   closeDatabase();
 });

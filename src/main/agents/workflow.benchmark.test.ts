@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -9,6 +8,8 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "vitest";
+import { WORKFLOW_EXPECTATIONS, WORKFLOW_LOCAL_DECISIONS } from "../acceptance/corpus";
+import { benchmarkMode, enforceGate, validateWorkflowRecord } from "../acceptance/gates";
 import { z } from "zod";
 import { DEFAULT_CHAT_SETTINGS } from "../../shared/config";
 import { chatSettingsSchema } from "../../shared/storage-ipc";
@@ -28,9 +29,9 @@ import { createTurnDispatcher } from "../runtime/turn-dispatcher";
 import { runWorkflowTurn } from "../runtime/workflow-runner";
 import { createRegistry } from "../test-support/registry";
 import { OBSIDIAN_OPERATION_INSTRUCTIONS } from "../workflows/definitions/obsidian";
-import { resolveCTS } from "./cts";
 import { constrainedDecision, localDecisionSchema } from "./decision";
 import { createTurnBudget, invokeAgent } from "./invoke";
+import { prepareInvocation } from "./preparation";
 
 it.skipIf(process.env.VERBO_QWEN_WORKFLOW_BENCHMARK !== "1")(
   "evaluates real local decisions and composed workflows with isolated fixture effects",
@@ -83,13 +84,6 @@ it.skipIf(process.env.VERBO_QWEN_WORKFLOW_BENCHMARK !== "1")(
     ]) {
       const start = performance.now();
       try {
-        const cts = resolveCTS({
-          invocationId: randomUUID(),
-          agentId: "decision",
-          ceiling: { modules: [], actions: [] },
-          sources: [],
-          trustedInstructions: OBSIDIAN_OPERATION_INSTRUCTIONS,
-        });
         const budget = createTurnBudget({
           signal: new AbortController().signal,
           durationMs: 130_000,
@@ -99,17 +93,14 @@ it.skipIf(process.env.VERBO_QWEN_WORKFLOW_BENCHMARK !== "1")(
           invoke: async (correction) =>
             (
               await invokeAgent({
-                agentId: "decision",
-                modelProfileId: "decision",
-                configured,
-                cts,
-                value: {
+                prepared: prepareInvocation({
+                  purpose: "decision",
                   request,
                   choices,
-                  ...(correction ? { correction } : {}),
-                },
-                outputSchema: schema,
-                outputJsonSchema: z.toJSONSchema(schema),
+                  trustedInstructions: OBSIDIAN_OPERATION_INSTRUCTIONS,
+                  correction,
+                }),
+                configured,
                 registry: emptyRegistry,
                 context: { actor: "model", threadId: "evaluation" },
                 gate,
@@ -150,8 +141,9 @@ it.skipIf(process.env.VERBO_QWEN_WORKFLOW_BENCHMARK !== "1")(
       const database = new DatabaseSync(join(root, "fixture.sqlite"));
       migrateDatabase(database, VERBO_MIGRATIONS);
       const scopes = createScopeStore(database);
+      const existing = scopes.list().filter((s) => s.aliases.includes("fixture")).map((s) => s.id);
       const added = scopes.apply({
-        removeIds: [],
+        removeIds: existing,
         updates: [],
         additions: [
           {
@@ -331,7 +323,10 @@ it.skipIf(process.env.VERBO_QWEN_WORKFLOW_BENCHMARK !== "1")(
       save();
     }
     record.finishedAt = new Date().toISOString();
+    const problems = validateWorkflowRecord(record, WORKFLOW_EXPECTATIONS, WORKFLOW_LOCAL_DECISIONS);
+    Object.assign(record, { mode: benchmarkMode(), acceptanceProblems: problems });
     save();
+    enforceGate("Qwen workflow", problems, benchmarkMode());
   },
   1_200_000,
 );

@@ -1,3 +1,4 @@
+import { viewPrepared } from "../test-support/prepared";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +11,7 @@ import { invokeAgent } from "../agents/invoke";
 import { withInvocation } from "../agents/policy";
 import { routeGlobalRequest } from "../agents/routing";
 import { persistCommandReceipt } from "../test-support/receipts";
-import { loadThreadHistory } from "../db/history";
+import { appendStoredMessage, loadThreadHistory } from "../db/history";
 import { VERBO_MIGRATIONS, migrateDatabase } from "../db/migrate";
 import { createScopeStore } from "../db/scopes";
 import { createWorkflowExecutionStore } from "../db/workflow-executions";
@@ -21,23 +22,24 @@ import { createRequestGate } from "./request-gate";
 import { createTurnDispatcher } from "./turn-dispatcher";
 import { runWorkflowTurn } from "./workflow-runner";
 
+declare global {
+  var __resumed: boolean | undefined;
+}
 const directories: string[] = [];
 const databases: DatabaseSync[] = [];
 afterEach(() => {
   for (const database of databases.splice(0)) database.close();
-  for (const directory of directories.splice(0))
-    rmSync(directory, { recursive: true, force: true });
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 function setup(
   route: typeof routeGlobalRequest,
   invoke: typeof invokeAgent,
   guidance?: () => GuidanceAssignment[],
   capabilities: Capability[] = [],
+  durable = false,
 ): {
   database: DatabaseSync;
-  effects: import("vitest").Mock<
-    () => { action: string; status: "success"; summary: string }
-  >;
+  effects: import("vitest").Mock<() => { action: string; status: "success"; summary: string }>;
   controller: ReturnType<typeof createTurnController>;
   events: ChatEvent[];
   envelope: {
@@ -51,21 +53,17 @@ function setup(
   };
   assets: ReturnType<typeof createAssetStore>;
   directory: string;
+  reopen: () => { database: DatabaseSync; controller: ReturnType<typeof createTurnController> };
 } {
   mkdirSync(join(process.cwd(), ".tmp", "scratch"), { recursive: true });
-  const directory = mkdtempSync(
-    join(process.cwd(), ".tmp", "scratch", "2026-10-15-workflow-test-"),
-  );
+  const directory = mkdtempSync(join(process.cwd(), ".tmp", "scratch", "2026-10-15-workflow-test-"));
   directories.push(directory);
   mkdirSync(join(directory, "assets"));
-  const database = new DatabaseSync(":memory:");
+  const databasePath = durable ? join(directory, "verbo.sqlite") : ":memory:";
+  let database = new DatabaseSync(databasePath);
   databases.push(database);
   migrateDatabase(database, VERBO_MIGRATIONS);
-  database
-    .prepare(
-      "INSERT INTO threads(id,title,created_at,updated_at) VALUES('thread','Workflow',1,1)",
-    )
-    .run();
+  database.prepare("INSERT INTO threads(id,title,created_at,updated_at) VALUES('thread','Workflow',1,1)").run();
   const effects = vi.fn(() => ({
     action: "files.fixture",
     status: "success" as const,
@@ -86,34 +84,34 @@ function setup(
     ],
     { finalize: (value) => persistCommandReceipt(database, value) },
   );
-  const assets = createAssetStore(database, join(directory, "assets"));
-  const dispatcher = createTurnDispatcher(database);
-  const gate = createRequestGate();
+  let assets = createAssetStore(database, join(directory, "assets"));
   const events: ChatEvent[] = [];
-  const controller = createTurnController({
-    database,
-    dispatcher,
-    retryDelays: [],
-    work: (input) =>
-      runWorkflowTurn({
-        ...input,
-        database,
-        settings: DEFAULT_CHAT_SETTINGS,
-        assets,
-        registry,
-        gate,
-        inventory: {
-          folders: [],
-          truncated: false,
-          generation: 1,
-          refreshedAt: 1,
-        },
-        awaitDecision: undefined,
-        invoke,
-        route,
-        guidance: guidance?.(),
-      }),
-  });
+  const controllerForDatabase = (): ReturnType<typeof createTurnController> =>
+    createTurnController({
+      database,
+      dispatcher: createTurnDispatcher(database),
+      retryDelays: [],
+      work: (input) =>
+        runWorkflowTurn({
+          ...input,
+          database,
+          settings: DEFAULT_CHAT_SETTINGS,
+          assets,
+          registry,
+          gate: createRequestGate(),
+          inventory: {
+            folders: [],
+            truncated: false,
+            generation: 1,
+            refreshedAt: 1,
+          },
+          awaitDecision: undefined,
+          invoke,
+          route,
+          guidance: guidance?.(),
+        }),
+    });
+  const controller = controllerForDatabase();
   const envelope = {
     threadId: "thread",
     userMessageId: "user-one",
@@ -123,15 +121,23 @@ function setup(
     text: "Create the fixture",
     attachmentIds: [],
   };
-  return { database, effects, controller, events, envelope, assets, directory };
+  const reopen = (): { database: DatabaseSync; controller: ReturnType<typeof createTurnController> } => {
+    if (!durable) throw new Error("This fixture is not persistent");
+    databases.splice(databases.indexOf(database), 1);
+    database.close();
+    database = new DatabaseSync(databasePath);
+    databases.push(database);
+    assets = createAssetStore(database, join(directory, "assets"));
+    return { database, controller: controllerForDatabase() };
+  };
+  return { database, effects, controller, events, envelope, assets, directory, reopen };
 }
 
 describe("Controller workflow integration", { timeout: 20_000 }, () => {
   it("gives Commander a usable folder root while retaining the selected registration ID", async () => {
     const requests: Parameters<typeof invokeAgent>[0][] = [];
     const invoke: typeof invokeAgent = async (input) => {
-      if (input.modelProfileId === "responder")
-        throw new Error("Use deterministic presentation");
+      if (viewPrepared(input).modelProfileId === "responder") throw new Error("Use deterministic presentation");
       requests.push(input);
       return {
         output: { findings: ["Listed the folder"], receiptIds: [] },
@@ -161,24 +167,13 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     });
     expect(saved.ok).toBe(true);
     if (!saved.ok) return;
-    await fixture.controller.admitTurn(
-      { ...fixture.envelope, text: "List folders in garden" },
-      () => undefined,
-    ).completion;
-    expect(requests[0]?.value).toMatchObject({ target: "garden:/" });
-    expect(requests[0]?.cts.instructions).toContain(
-      "Selected folder root: garden:/",
-    );
-    expect(requests[0]?.cts.instructions).toContain("files.next");
-    expect(requests[0]?.cts.instructions).toContain(
-      "never ask whether to continue",
-    );
-    const execution = fixture.database
-      .prepare("SELECT parameters_json FROM workflow_executions LIMIT 1")
-      .get();
-    expect(JSON.parse(String(execution?.parameters_json)).target).toBe(
-      saved.scopes[0].id,
-    );
+    await fixture.controller.admitTurn({ ...fixture.envelope, text: "List folders in garden" }, () => undefined).completion;
+    expect(viewPrepared(requests[0]!).value).toMatchObject({ target: "garden:/" });
+    expect(viewPrepared(requests[0]!).cts.instructions).toContain("Selected folder root: garden:/");
+    expect(viewPrepared(requests[0]!).cts.instructions).toContain("files.next");
+    expect(viewPrepared(requests[0]!).cts.instructions).toContain("never ask whether to continue");
+    const execution = fixture.database.prepare("SELECT parameters_json FROM workflow_executions LIMIT 1").get();
+    expect(JSON.parse(String(execution?.parameters_json)).target).toBe(saved.scopes[0].id);
   });
   it("passes one selected branch history without redundant conversational excerpts", async () => {
     const requests: Parameters<typeof invokeAgent>[0][] = [];
@@ -201,7 +196,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     };
     const { controller, envelope, database } = setup(
       async () => ({
-        value: { kind: "new", workflowId: "conversational" },
+        value: { kind: "new", workflowId: "conversational", workflowVersion: 1 },
         corrections: 0,
       }),
       invoke,
@@ -217,16 +212,9 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       },
       () => undefined,
     ).completion;
-    expect(requests[0]?.history).toEqual([]);
-    expect(requests[1]?.history?.map((message) => message.messageId)).toEqual([
-      "user-one",
-      "assistant-one",
-    ]);
-    expect(
-      requests[1]?.history?.some(
-        (message) => message.content === "current request",
-      ),
-    ).toBe(false);
+    expect(viewPrepared(requests[0]!).history).toEqual([]);
+    expect(viewPrepared(requests[1]!).history?.map((message) => message.messageId)).toEqual(["user-one", "assistant-one"]);
+    expect(viewPrepared(requests[1]!).history?.some((message) => message.content === "current request")).toBe(false);
     expect(loadThreadHistory(database, "thread").messages).toHaveLength(4);
     await controller.admitTurn(
       {
@@ -238,14 +226,8 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       },
       () => undefined,
     ).completion;
-    expect(requests[2]?.history?.map((message) => message.messageId)).toEqual([
-      "user-one",
-    ]);
-    database
-      .prepare(
-        "INSERT INTO threads(id,title,created_at,updated_at) VALUES('other','Other',1,1)",
-      )
-      .run();
+    expect(viewPrepared(requests[2]!).history?.map((message) => message.messageId)).toEqual(["user-one"]);
+    database.prepare("INSERT INTO threads(id,title,created_at,updated_at) VALUES('other','Other',1,1)").run();
     await controller.admitTurn(
       {
         ...envelope,
@@ -256,22 +238,14 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       },
       () => undefined,
     ).completion;
-    expect(requests[3]?.history).toEqual([]);
+    expect(viewPrepared(requests[3]!).history).toEqual([]);
   });
   it.each(["write", "edit", "move", "rename", "delete"] as const)(
     "runs the %s Obsidian composition with retained body/identity and truthful unsupported results",
     async (operation) => {
       let originalRef = "";
-      const dispatched: { operation: string; args: Record<string, unknown> }[] =
-        [];
-      const capabilities = [
-        "read",
-        "create",
-        "edit",
-        "move",
-        "rename",
-        "delete",
-      ].map((name): Capability => ({
+      const dispatched: { operation: string; args: Record<string, unknown> }[] = [];
+      const capabilities = ["read", "create", "edit", "move", "rename", "delete"].map((name): Capability => ({
         id: `obsidian.${name}`,
         description: `Fixture ${name}`,
         kind: name === "read" ? "read" : "mutation",
@@ -289,12 +263,8 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
           dispatched.push({ operation: name, args });
           return {
             action: `obsidian.${name}`,
-            status: ["edit", "delete"].includes(name)
-              ? "not_supported"
-              : "success",
-            summary: ["edit", "delete"].includes(name)
-              ? `Fixture ${name} semantics are unsupported.`
-              : `Fixture ${name} verified.`,
+            status: ["edit", "delete"].includes(name) ? "not_supported" : "success",
+            summary: ["edit", "delete"].includes(name) ? `Fixture ${name} semantics are unsupported.` : `Fixture ${name} verified.`,
             ...(name === "read"
               ? {
                   data: {
@@ -309,16 +279,13 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       }));
       const invoked: string[] = [];
       const invoke: typeof invokeAgent = async (input) => {
-        if (input.modelProfileId === "responder")
-          throw new Error("Deterministic fallback");
-        invoked.push(input.agentId);
-        const value = input.value as Record<string, unknown>;
+        if (viewPrepared(input).modelProfileId === "responder") throw new Error("Deterministic fallback");
+        invoked.push(viewPrepared(input).agentId);
+        const value = viewPrepared(input).value as Record<string, unknown>;
         let output: unknown;
-        const results: import("../../shared/action-contract").ActionResult[] =
-          [];
-        if (input.agentId === "decision")
-          output = { kind: "selected", value: operation };
-        else if (input.agentId === "writer") {
+        const results: import("../../shared/action-contract").ActionResult[] = [];
+        if (viewPrepared(input).agentId === "decision") output = { kind: "selected", value: operation };
+        else if (viewPrepared(input).agentId === "writer") {
           if (operation === "edit")
             expect(value).toMatchObject({
               source: "Original exact note",
@@ -327,18 +294,14 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
             });
           output = { body: "Composed fixture body" };
         } else {
-          const name =
-            value.operation === "write" ? "create" : String(value.operation);
+          const name = value.operation === "write" ? "create" : String(value.operation);
           if (name === "edit")
             expect(value).toMatchObject({
               path: "Inbox/Exact.md",
               revision: "a".repeat(64),
             });
-          if (typeof value.contentRef === "string")
-            expect(fixture.assets.text("thread", value.contentRef)).toBe(
-              "Composed fixture body",
-            );
-          const result = await withInvocation(input.cts.policy, () =>
+          if (typeof value.contentRef === "string") expect(fixture.assets.text("thread", value.contentRef)).toBe("Composed fixture body");
+          const result = await withInvocation(viewPrepared(input).cts.policy, () =>
             input.registry.invoke(
               `obsidian.${name}`,
               {
@@ -347,14 +310,14 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
                 ...(value.revision ? { revision: value.revision } : {}),
                 ...(value.contentRef ? { contentRef: value.contentRef } : {}),
               },
-              { ...input.context, invocation: input.cts.policy },
+              { ...input.context, invocation: viewPrepared(input).cts.policy },
             ),
           );
           results.push(result);
           output = { findings: [], receiptIds: [result.receiptId] };
         }
         return {
-          output: input.outputSchema.parse(output),
+          output: viewPrepared(input).outputSchema.parse(output),
           outcome: {
             stop: "completed",
             content: JSON.stringify(output),
@@ -399,25 +362,12 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       });
       if (!original.ok) throw new Error(original.summary);
       originalRef = original.attachment.id;
-      await fixture.controller.admitTurn(fixture.envelope, () => undefined)
-        .completion;
-      const execution = createWorkflowExecutionStore(fixture.database).list(
-        "thread",
-      )[0]!;
-      expect(execution.status).toBe(
-        ["edit", "delete"].includes(operation) ? "failed" : "completed",
-      );
-      expect(execution.outcome?.status).toBe(
-        operation === "edit"
-          ? "partial"
-          : operation === "delete"
-            ? "blocked"
-            : "completed",
-      );
+      await fixture.controller.admitTurn(fixture.envelope, () => undefined).completion;
+      const execution = createWorkflowExecutionStore(fixture.database).list("thread")[0]!;
+      expect(execution.status).toBe(["edit", "delete"].includes(operation) ? "failed" : "completed");
+      expect(execution.outcome?.status).toBe(operation === "edit" ? "partial" : operation === "delete" ? "blocked" : "completed");
       expect(dispatched.map((entry) => entry.operation)).toEqual(
-        operation === "edit"
-          ? ["read", "edit"]
-          : [operation === "write" ? "create" : operation],
+        operation === "edit" ? ["read", "edit"] : [operation === "write" ? "create" : operation],
       );
       expect(invoked).toEqual(
         operation === "write"
@@ -442,10 +392,10 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       ];
       let calls = 0;
       const invoke: typeof invokeAgent = async (input) => {
-        if (input.modelProfileId === "responder") throw new Error("Fallback");
+        if (viewPrepared(input).modelProfileId === "responder") throw new Error("Fallback");
         calls += 1;
         return {
-          output: input.outputSchema.parse({
+          output: viewPrepared(input).outputSchema.parse({
             findings: [],
             receiptIds: [],
             question: {
@@ -484,8 +434,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
         invoke,
         () => assignments,
       );
-      await fixture.controller.admitTurn(fixture.envelope, () => undefined)
-        .completion;
+      await fixture.controller.admitTurn(fixture.envelope, () => undefined).completion;
       const store = createWorkflowExecutionStore(fixture.database);
       const waiting = store.list("thread")[0]!;
       expect(waiting.status).toBe("awaiting_input");
@@ -494,9 +443,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
           ? []
           : assignments.map((entry) => ({
               ...entry,
-              ...(change === "reassigned"
-                ? { audiences: ["commander" as const] }
-                : { reference: "work:/other.md" }),
+              ...(change === "reassigned" ? { audiences: ["commander" as const] } : { reference: "work:/other.md" }),
             }));
       await fixture.controller.admitTurn(
         {
@@ -518,9 +465,9 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
   it("delivers one tool-free conversational invocation without a Responder, and retains draft references", async () => {
     const calls: string[] = [];
     const invoke: typeof invokeAgent = async (input) => {
-      calls.push(input.modelProfileId);
+      calls.push(viewPrepared(input).modelProfileId);
       return {
-        output: input.outputSchema.parse({ body: "Hello from conversation" }),
+        output: viewPrepared(input).outputSchema.parse({ body: "Hello from conversation" }),
         outcome: {
           stop: "completed",
           content: '{"body":"Hello from conversation"}',
@@ -533,7 +480,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     };
     const { controller, envelope, database, assets } = setup(
       async () => ({
-        value: { kind: "new", workflowId: "conversational" },
+        value: { kind: "new", workflowId: "conversational", workflowVersion: 1 },
         corrections: 0,
       }),
       invoke,
@@ -543,30 +490,33 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     const execution = createWorkflowExecutionStore(database).list("thread")[0]!;
     expect(execution.status).toBe("completed");
     const output = execution.checkpoint.outputs.reply as { contentRef: string };
-    expect(assets.text("thread", output.contentRef)).toBe(
-      "Hello from conversation",
-    );
+    expect(assets.text("thread", output.contentRef)).toBe("Hello from conversation");
     expect(assets.remove("thread", output.contentRef)).toBe(false);
-    expect(JSON.stringify(execution.checkpoint)).not.toContain(
-      "Hello from conversation",
-    );
-    expect(
-      loadThreadHistory(database, "thread").messages.at(-1)?.message.content,
-    ).toContainEqual({ type: "text", text: "Hello from conversation" });
+    expect(JSON.stringify(execution.checkpoint)).not.toContain("Hello from conversation");
+    expect(loadThreadHistory(database, "thread").messages.at(-1)?.message.content).toContainEqual({
+      type: "text",
+      text: "Hello from conversation",
+    });
   });
 
   it("resumes a required answer without repeating an already completed mutation even when the worker asks again", async () => {
     let commanderCalls = 0;
+    const commanderQuestions: unknown[] = [];
+    const reportedPurposes: unknown[] = [];
+    const reportedQuestions: unknown[] = [];
     const invoke: typeof invokeAgent = async (input) => {
-      if (input.modelProfileId === "responder")
-        throw new Error("Responder unavailable");
+      if (viewPrepared(input).modelProfileId === "responder") {
+        reportedPurposes.push((viewPrepared(input).value as { purpose?: string }).purpose);
+        reportedQuestions.push((viewPrepared(input).value as { answeredQuestion?: string }).answeredQuestion);
+        return {
+          output: viewPrepared(input).outputSchema.parse({ text: "Saved. Continue with the next part?" }),
+          outcome: { stop: "completed", content: "", results: [], rounds: 1, toolRequests: 0, removedCount: 0 },
+        };
+      }
       commanderCalls += 1;
-      const result = await withInvocation(input.cts.policy, () =>
-        input.registry.invoke(
-          "files.fixture",
-          { text: "saved body" },
-          { ...input.context, invocation: input.cts.policy },
-        ),
+      commanderQuestions.push((input.prepared.task as { answeredQuestion?: unknown }).answeredQuestion);
+      const result = await withInvocation(viewPrepared(input).cts.policy, () =>
+        input.registry.invoke("files.fixture", { text: "saved body" }, { ...input.context, invocation: viewPrepared(input).cts.policy }),
       );
       const output = {
         findings: [],
@@ -581,7 +531,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
         },
       };
       return {
-        output: input.outputSchema.parse(output),
+        output: viewPrepared(input).outputSchema.parse(output),
         outcome: {
           stop: "completed",
           content: JSON.stringify(output),
@@ -604,19 +554,18 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
             corrections: 0,
           }
         : { value: { kind: "new", workflowId: "commander" }, corrections: 0 };
-    const { controller, envelope, database, effects, events } = setup(
-      route,
-      invoke,
-    );
-    await controller.admitTurn(envelope, (event) => events.push(event))
-      .completion;
+    const fixture = setup(route, invoke, undefined, [], true);
+    const { controller, envelope, database, effects, events } = fixture;
+    await controller.admitTurn(envelope, (event) => events.push(event)).completion;
     const waiting = createWorkflowExecutionStore(database).list("thread")[0]!;
     expect(waiting.status).toBe("awaiting_input");
     expect(effects).toHaveBeenCalledTimes(1);
-    const firstReceipt = createWorkflowExecutionStore(database).attempts(
-      waiting.id,
-    )[0]?.receipt_id;
-    await controller.admitTurn(
+    const firstReceipt = createWorkflowExecutionStore(database).attempts(waiting.id)[0]?.receipt_id;
+    // Drop the app database connection, controller, dispatcher and asset-store instances before answering.
+    // The next admission must recover its purpose and completed receipt from persistent owners alone.
+    const restarted = fixture.reopen();
+    restarted.controller.recoverFinalizations();
+    await restarted.controller.admitTurn(
       {
         ...envelope,
         text: "yes",
@@ -626,31 +575,28 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       },
       (event) => events.push(event),
     ).completion;
-    const finished = createWorkflowExecutionStore(database).read(waiting.id)!;
+    const finished = createWorkflowExecutionStore(restarted.database).read(waiting.id)!;
     expect(finished.status).toBe("completed");
     expect(commanderCalls).toBe(2);
+    expect(commanderQuestions).toEqual([undefined, { text: "Continue with the next part?", binding: "continue" }]);
     expect(effects).toHaveBeenCalledTimes(1);
-    expect(
-      createWorkflowExecutionStore(database).attempts(waiting.id),
-    ).toHaveLength(1);
-    expect(
-      createWorkflowExecutionStore(database).attempts(waiting.id)[0]
-        ?.receipt_id,
-    ).toBe(firstReceipt);
+    expect(createWorkflowExecutionStore(restarted.database).attempts(waiting.id)).toHaveLength(1);
+    expect(createWorkflowExecutionStore(restarted.database).attempts(waiting.id)[0]?.receipt_id).toBe(firstReceipt);
     expect(finished.outcome?.receiptIds).toContain(firstReceipt);
-    expect(
-      loadThreadHistory(database, "thread").messages.filter(
-        (item) => item.message.role === "assistant",
-      ),
-    ).toHaveLength(2);
+    expect(loadThreadHistory(restarted.database, "thread").messages.filter((item) => item.message.role === "assistant")).toHaveLength(2);
+    expect(reportedPurposes.at(-1)).toBe(envelope.text);
+    expect(reportedQuestions).toEqual([undefined, "Continue with the next part?"]);
+    expect(JSON.stringify(loadThreadHistory(restarted.database, "thread").messages.at(-1)?.message.content)).not.toContain(
+      "Continue with the next part?",
+    );
   });
 
   it("suspends preexisting pending work when a queued yes is promoted, without binding it as an answer", async () => {
     const invoke: typeof invokeAgent = async (input) => {
-      if (input.modelProfileId === "responder") throw new Error("Fallback");
-      if (input.agentId === "conversational")
+      if (viewPrepared(input).modelProfileId === "responder") throw new Error("Fallback");
+      if (viewPrepared(input).agentId === "conversational")
         return {
-          output: input.outputSchema.parse({ body: "Queued interruption" }),
+          output: viewPrepared(input).outputSchema.parse({ body: "Queued interruption" }),
           outcome: {
             stop: "completed",
             content: "",
@@ -661,7 +607,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
           },
         };
       return {
-        output: input.outputSchema.parse({
+        output: viewPrepared(input).outputSchema.parse({
           findings: [],
           receiptIds: [],
           question: {
@@ -686,7 +632,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
         expect(input.queuedInterruption).toBe(true);
         expect(input.pending[0]?.status).toBe("suspended");
         return {
-          value: { kind: "new", workflowId: "conversational" },
+          value: { kind: "new", workflowId: "conversational", workflowVersion: 1 },
           corrections: 0,
         };
       }
@@ -709,15 +655,186 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       },
       () => undefined,
     ).completion;
-    expect(createWorkflowExecutionStore(database).read(first.id)).toMatchObject(
-      {
-        status: "suspended",
-        reason: "queued_interruption",
-        parameters: { target: null },
-      },
-    );
-    expect(
-      createWorkflowExecutionStore(database).read(first.id)?.parameters.answers,
-    ).toBeUndefined();
+    expect(createWorkflowExecutionStore(database).read(first.id)).toMatchObject({
+      status: "suspended",
+      reason: "queued_interruption",
+      parameters: { target: null },
+    });
+    expect(createWorkflowExecutionStore(database).read(first.id)?.parameters.answers).toBeUndefined();
   });
+
+  it("revalidates a removed or revoked target on resume without dispatching or replaying", async () => {
+    let runs = 0;
+    const run = async (
+      mutate: (id: string, store: ReturnType<typeof createScopeStore>) => void,
+    ): Promise<{ commanderCalls: number; status: string; question: string | undefined; effects: number }> => {
+      let commanderCalls = 0;
+      const invoke: typeof invokeAgent = async (input) => {
+        if (viewPrepared(input).modelProfileId === "responder") throw new Error("Deterministic fallback");
+        commanderCalls += 1;
+        const result = await withInvocation(viewPrepared(input).cts.policy, () =>
+          input.registry.invoke("files.fixture", { text: "saved" }, { ...input.context, invocation: viewPrepared(input).cts.policy }),
+        );
+        const output = {
+          findings: [],
+          receiptIds: [result.receiptId!],
+          question: { text: "Continue?", required: true, expected: { type: "boolean" }, binding: "continue" },
+        };
+        return {
+          output: viewPrepared(input).outputSchema.parse(output),
+          outcome: { stop: "completed", content: JSON.stringify(output), results: [result], rounds: 1, toolRequests: 1, removedCount: 0 },
+        };
+      };
+      let scopeId = "";
+      const route: typeof routeGlobalRequest = async (input) =>
+        input.request === "yes"
+          ? {
+              value: { kind: "resume", executionId: input.pending[0]!.id, expectedRevision: input.pending[0]!.revision, answer: true },
+              corrections: 0,
+            }
+          : { value: { kind: "new", workflowId: "commander", targetHint: scopeId }, corrections: 0 };
+      const { controller, envelope, database, effects, directory } = setup(route, invoke);
+      const store = createScopeStore(database);
+      const alias = `work${(runs += 1)}`;
+      const saved = store.apply({
+        removeIds: [],
+        updates: [],
+        additions: [{ alias, path: directory, read: true, write: true, defaultSave: false }],
+      });
+      if (!saved.ok) throw new Error(saved.summary);
+      scopeId = saved.scopes.find((scope) => scope.aliases.includes(alias))!.id;
+      await controller.admitTurn(envelope, () => undefined).completion;
+      const waiting = createWorkflowExecutionStore(database).list("thread")[0]!;
+      expect(waiting.status).toBe("awaiting_input");
+      expect(commanderCalls).toBe(1);
+      mutate(scopeId, store);
+      await controller.admitTurn(
+        { ...envelope, text: "yes", branchAnchor: "assistant-one", userMessageId: "user-two", assistantMessageId: "assistant-two" },
+        () => undefined,
+      ).completion;
+      const after = createWorkflowExecutionStore(database).read(waiting.id)!;
+      return { commanderCalls, status: after.status, question: after.question?.text, effects: effects.mock.calls.length };
+    };
+    // Positive control: an untouched target resumes and completes.
+    const control = await run(() => undefined);
+    expect(control.status).toBe("completed");
+    expect(control.commanderCalls).toBe(2);
+    // Deleted registration: explicit re-selection is required; Commander is not re-invoked and the effect is not repeated.
+    const removed = await run((id, store) => void store.apply({ removeIds: [id], updates: [], additions: [] }));
+    expect(removed.status).toBe("awaiting_input");
+    expect(removed.question).toContain("No available target matches");
+    expect(removed.commanderCalls).toBe(1);
+    expect(removed.effects).toBe(1);
+    // Revoked write: identity or permissions changed, so the user must choose again.
+    const revoked = await run((id, store) => {
+      const applied = store.apply({
+        removeIds: [],
+        additions: [],
+        updates: [{ id, alias: `work${runs}`, read: true, write: false, defaultSave: false, kind: "none" }],
+      });
+      if (!applied.ok) throw new Error(applied.summary);
+      expect(store.list().find((scope) => scope.id === id)?.write).toBe(false);
+    });
+    expect(revoked.status).toBe("awaiting_input");
+    expect(revoked.question).toContain("identity or permissions changed");
+    expect(revoked.commanderCalls).toBe(1);
+    expect(revoked.effects).toBe(1);
+  }, 120_000);
+
+  it("reports the original stored purpose on a continuation and excludes foreign-branch data", async () => {
+    const responderInputs: { task: Record<string, unknown>; history: { content: string }[] }[] = [];
+    const invoke: typeof invokeAgent = async (input) => {
+      if (viewPrepared(input).modelProfileId === "responder") {
+        responderInputs.push({ task: viewPrepared(input).value as Record<string, unknown>, history: viewPrepared(input).history });
+        throw new Error("Deterministic fallback after capture");
+      }
+      const first = responderInputs.length === 0 && !globalThis.__resumed;
+      const output = first
+        ? {
+            findings: ["Listed gadgets"],
+            receiptIds: [],
+            question: { text: "Continue?", required: true, expected: { type: "boolean" }, binding: "continue" },
+          }
+        : { findings: ["Listed gadgets"], receiptIds: [] };
+      return {
+        output: viewPrepared(input).outputSchema.parse(output),
+        outcome: { stop: "completed", content: JSON.stringify(output), results: [], rounds: 1, toolRequests: 0, removedCount: 0 },
+      };
+    };
+    const route: typeof routeGlobalRequest = async (input) =>
+      input.request === "yes"
+        ? {
+            value: { kind: "resume", executionId: input.pending[0]!.id, expectedRevision: input.pending[0]!.revision, answer: true },
+            corrections: 0,
+          }
+        : { value: { kind: "new", workflowId: "commander" }, corrections: 0 };
+    const { controller, envelope, database } = setup(route, invoke);
+    await controller.admitTurn({ ...envelope, text: "List my gadgets" }, () => undefined).completion;
+    // A message on a different branch of the same thread must never reach the responder.
+    appendStoredMessage(database, "thread", undefined, {
+      id: "foreign-user",
+      role: "user",
+      content: [{ type: "text", text: "FOREIGN_BRANCH_MARKER" }],
+    });
+    globalThis.__resumed = true;
+    await controller.admitTurn(
+      { ...envelope, text: "yes", branchAnchor: "assistant-one", userMessageId: "user-two", assistantMessageId: "assistant-two" },
+      () => undefined,
+    ).completion;
+    delete globalThis.__resumed;
+    const finalReport = responderInputs.at(-1)!;
+    expect(finalReport.task.purpose).toBe("List my gadgets");
+    expect(finalReport.task.purpose).not.toBe("yes");
+    expect(JSON.stringify(finalReport)).not.toContain("FOREIGN_BRANCH_MARKER");
+    expect(finalReport.task.purposeUnavailable).toBeUndefined();
+  }, 60_000);
+
+  it("does not hold a finished read-only request open for an offer the user never asked for, but keeps a requested question", async () => {
+    const run = async (
+      text: string,
+      result: Record<string, unknown> = {
+        action: "environment.platform",
+        status: "success",
+        summary: "Windows",
+        receiptId: "receipt-read",
+        activity: "read",
+      },
+    ): Promise<string | undefined> => {
+      const invoke: typeof invokeAgent = async (input) => {
+        if (viewPrepared(input).modelProfileId === "responder") throw new Error("Deterministic fallback");
+        const output = {
+          findings: ["The fixture platform is Windows."],
+          receiptIds: ["receipt-read"],
+          question: { text: "Would you like to explore more?", required: true, expected: { type: "boolean" }, binding: "explore" },
+        };
+        return {
+          output: viewPrepared(input).outputSchema.parse(output),
+          outcome: {
+            stop: "completed",
+            content: JSON.stringify(output),
+            results: [result],
+            rounds: 1,
+            toolRequests: 1,
+            removedCount: 0,
+          },
+        } as never;
+      };
+      const route: typeof routeGlobalRequest = async () => ({ value: { kind: "new", workflowId: "commander" }, corrections: 0 });
+      const { controller, envelope, database } = setup(route, invoke);
+      await controller.admitTurn({ ...envelope, text }, () => undefined).completion;
+      return createWorkflowExecutionStore(database).list("thread")[0]?.status;
+    };
+    expect(await run("Report which platform this machine runs")).toBe("completed");
+    const stopped = {
+      action: "web.search",
+      status: "error",
+      code: "web_stopped",
+      summary: "Web search is stopped.",
+      receiptId: "receipt-read",
+    };
+    expect(await run("Search the web for Verbo documentation", stopped)).toBe("failed");
+    expect(await run("Search the web for Verbo documentation", { ...stopped, code: "duplicate_feedback" })).toBe("completed");
+    expect(await run("Search the web, then ask me a yes/no question", stopped)).toBe("failed");
+    expect(await run("Report the platform, then ask me a yes/no question about exploring")).toBe("awaiting_input");
+  }, 60_000);
 });

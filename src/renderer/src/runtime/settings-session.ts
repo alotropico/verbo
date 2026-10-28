@@ -1,4 +1,5 @@
 import { AutosaveController, type AutosaveState } from "./autosave";
+import { SettingsResource } from "./settings-resource";
 
 export class SettingsCell<Value> {
   private listeners = new Set<() => void>();
@@ -31,6 +32,16 @@ type StoredAutosave<Value> = {
 export class SettingsSession {
   private cells = new Map<string, unknown>();
   private autosaves = new Map<string, unknown>();
+  private resources = new Map<string, SettingsResource<unknown>>();
+
+  resource<Value>(key: string, load: () => Promise<Value>): SettingsResource<Value> {
+    if (!this.resources.has(key)) this.resources.set(key, new SettingsResource(load));
+    return this.resources.get(key) as SettingsResource<Value>;
+  }
+
+  invalidateResources(prefix: string): void {
+    for (const [key, resource] of this.resources) if (key.startsWith(prefix)) resource.invalidate();
+  }
 
   constructor(private onSaved: () => void = () => undefined) {}
 

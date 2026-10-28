@@ -1,0 +1,56 @@
+.columnHeading {
+  color: var(--muted-foreground);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.row {
+  vertical-align: top;
+}
+
+.row:focus-within {
+  background: var(--accent);
+}
+
+.nameCell {
+  min-width: rem(160px);
+}
+
+.aliasCell {
+  min-width: rem(220px);
+}
+
+.primaryAlias {
+  align-self: flex-start;
+}
+
+.pathCell {
+  min-width: rem(220px);
+}
+
+.path {
+  font-family: var(--mantine-font-family-monospace);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.switchCell {
+  width: 1%;
+}
+
+.selectCell {
+  min-width: rem(180px);
+}
+
+.statusCell {
+  min-width: rem(120px);
+}
+
+.actionCell {
+  width: 1%;
+}
+
+.tableViewport {
+  scrollbar-width: none;
+}

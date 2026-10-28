@@ -13,6 +13,8 @@ import {
 } from "../../shared/model-tools";
 import type { WorkflowAttribution } from "../../shared/workflows";
 import { withInvocation, type InvocationPolicy } from "../agents/policy";
+import type { WebServiceBinding } from "../alo/contracts";
+import type { ResolveWebBinding } from "../web/binding";
 export {
   PERMANENT_MODEL_TOOLS as MODEL_TOOL_NAMES,
   type PermanentModelTool as ModelToolName,
@@ -30,6 +32,9 @@ export type ActionContext = {
   attribution?: WorkflowAttribution;
   /** A verified backend substitution shares the semantic command's durable attempt. */
   derivedDispatch?: true;
+  webBinding?: WebServiceBinding;
+  /** Trusted main-owned collaborator; invoked only for an admitted web action immediately before dispatch. */
+  resolveWebBinding?: ResolveWebBinding;
 };
 export type CapabilityRegistry = {
   /** Trusted Alo transport. Production dispatch fails closed when unavailable. */
@@ -112,15 +117,22 @@ export async function dispatchModelTool(
   context: ActionContext,
 ): Promise<ActionResult> {
   return withInvocation(context.invocation, async () => {
-    const result = await registry.forwardModelTool?.(name, args, context);
-    return (
-      result ?? {
+    let result = await registry.forwardModelTool?.(name, args, context);
+    if (!result) {
+      return {
         action: name,
         status: "error",
         code: "alo_unavailable",
         summary: "Alo tool dispatch is unavailable.",
-      }
-    );
+      };
+    }
+    if (result.status === "denied" && context.invocation?.attribution?.workflowId === "compat") {
+      result = {
+        ...result,
+        summary: `${result.summary} Mutations are disabled in compatibility mode. Use the default workflow path to execute changes.`,
+      };
+    }
+    return result;
   });
 }
 

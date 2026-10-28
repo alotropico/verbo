@@ -1,0 +1,195 @@
+import type { z } from "zod";
+import type { AgentId, PendingQuestion, WorkflowAttribution } from "../../../shared/workflows";
+import type { ActionResult } from "../../../shared/action-contract";
+import type { CapabilityGrant, InvocationPolicy } from "../policy";
+import type { CapabilityPatch, ContextPatch } from "../../workflows/definition";
+import type { ContextMessage } from "../../runtime/context-builder";
+import type { RoutingInventory } from "../../files/routing-inventory";
+import type { ExecutionSummary } from "../../../shared/workflows";
+import type { ContextSource } from "../cts";
+import type { CommandMetadata } from "../../../shared/command-metadata";
+import type { ReceiptEvidence, ReferenceExcerpt } from "./task-projection";
+import type { ProjectRoutingProjection } from "./project-projector";
+import type { CapabilityAvailability } from "../routing";
+
+export type PreparationPurpose = "routing" | "decision" | "conversational" | "writer" | "commander" | "responder" | "repair" | "compat";
+
+export type RoutingPreparationRequest = {
+  purpose: "routing";
+  request: string;
+  workflows: Array<{ id: string; version: number; description: string; routing: string }>;
+  inventory: RoutingInventory;
+  /** Registered-project awareness from owner snapshots; absent when discovery was stale/unavailable. */
+  projects?: ProjectRoutingProjection;
+  projectsUnavailable?: "stale_state" | "unavailable";
+  pending: ExecutionSummary[];
+  queuedInterruption: boolean;
+  contentRefs: { messageId: string; excerpt: string }[];
+  sources?: ContextSource[];
+  webStatus?: { enabled?: boolean; ready?: boolean };
+  webAvailability?: CapabilityAvailability;
+  invocationId?: string;
+  correction?: string;
+};
+
+export type DecisionPreparationRequest = {
+  purpose: "decision";
+  modelProfileId?: string;
+  attribution?: WorkflowAttribution;
+  request: string;
+  target?: string | null;
+  choices: readonly (string | boolean)[];
+  correction?: string;
+  workflowContext?: ContextPatch;
+  stepContext?: ContextPatch;
+  trustedInstructions?: string;
+  sources?: ContextSource[];
+  invocationId?: string;
+};
+
+export type ConversationalPreparationRequest = {
+  purpose: "conversational";
+  modelProfileId?: string;
+  attribution?: WorkflowAttribution;
+  request: string;
+  findings?: string[];
+  receiptIds?: string[];
+  answers?: Record<string, unknown>;
+  contentRefs?: ReferenceExcerpt[];
+  attachments?: string;
+  history?: ContextMessage[];
+  images?: string[];
+  workflowContext?: ContextPatch;
+  stepContext?: ContextPatch;
+  trustedInstructions?: string;
+  sources?: ContextSource[];
+  invocationId?: string;
+};
+
+export type WriterPreparationRequest = {
+  purpose: "writer";
+  modelProfileId?: string;
+  attribution?: WorkflowAttribution;
+  value: unknown;
+  contentRefs?: ReferenceExcerpt[];
+  attachments?: string;
+  history?: ContextMessage[];
+  images?: string[];
+  workflowContext?: ContextPatch;
+  stepContext?: ContextPatch;
+  trustedInstructions?: string;
+  sources?: ContextSource[];
+  invocationId?: string;
+};
+
+export type CommanderPreparationRequest = {
+  purpose: "commander";
+  modelProfileId?: string;
+  attribution?: WorkflowAttribution;
+  value: unknown;
+  answers?: Record<string, unknown>;
+  /** Saved question settled by the current validated reply; never sourced from task value/history. */
+  answeredQuestion?: PendingQuestion;
+  contentRefs?: ReferenceExcerpt[];
+  attachments?: string;
+  /** Owner receipts for this execution; projected to a bounded verified summary. */
+  receipts?: ReceiptEvidence[];
+  /** Declared step output contract (commander.output.v1 or lookup.output.v1). */
+  outputSchema?: z.ZodTypeAny;
+  history?: ContextMessage[];
+  images?: string[];
+  workflowContext?: ContextPatch;
+  stepContext?: ContextPatch;
+  capabilities?: CapabilityPatch;
+  ceiling?: CapabilityGrant;
+  trustedInstructions?: string;
+  sources?: ContextSource[];
+  invocationId?: string;
+  ledger?: InvocationPolicy["ledger"];
+  renderValue?: (history: readonly ContextMessage[]) => unknown;
+  terminalOutput?: (result: ActionResult) => unknown;
+};
+
+export type ResponderPreparationRequest = {
+  purpose: "responder";
+  value: unknown;
+  history?: ContextMessage[];
+  sources?: ContextSource[];
+  invocationId?: string;
+};
+
+export type RepairPreparationRequest = {
+  purpose: "repair";
+  task: unknown;
+  results: ActionResult[];
+  invalidOutput: string;
+  correction: string;
+  ctsInstructions: string;
+  outputJsonSchema: Record<string, unknown>;
+  invocationId?: string;
+};
+
+export const COMPATIBILITY_READ_ACTIONS = [
+  "environment.paths",
+  "environment.platform",
+  "projects.list",
+  "projects.inspect",
+  "projects.files",
+  "files.scopes",
+  "files.list",
+  "files.next",
+  "files.read",
+  "files.stat",
+  "files.hash",
+  "software.list",
+  "software.resolve",
+  "ags.hosts",
+  "ags.inspect",
+  "memory.list",
+  "memory.get",
+] as const;
+
+/** Active catalog facts used to validate the compatibility read allowlist. */
+export type CompatibilityCatalog = {
+  metadata: ReadonlyArray<Pick<CommandMetadata, "id" | "effect" | "execution">>;
+  entries: ReadonlyArray<{ id: string; kind?: string; approval?: string }>;
+};
+
+export type CompatPreparationRequest = {
+  purpose: "compat";
+  /** Without catalog evidence the compatibility surface fails closed to plain chat (no actions). */
+  catalog?: CompatibilityCatalog;
+  userText: string;
+  history?: ContextMessage[];
+  memory?: unknown;
+  invocationId?: string;
+  sources?: ContextSource[];
+};
+
+export type PreparationRequest =
+  | RoutingPreparationRequest
+  | DecisionPreparationRequest
+  | ConversationalPreparationRequest
+  | WriterPreparationRequest
+  | CommanderPreparationRequest
+  | ResponderPreparationRequest
+  | RepairPreparationRequest
+  | CompatPreparationRequest;
+
+export type PreparedPackage<T = unknown> = {
+  purpose: PreparationPurpose;
+  agentId: AgentId;
+  modelProfileId: string;
+  instructions: string;
+  task: unknown;
+  policy: InvocationPolicy;
+  outputSchema: z.ZodType<T> | z.ZodTypeAny;
+  outputJsonSchema?: Record<string, unknown>;
+  history: ContextMessage[];
+  images?: string[];
+  sources: Array<{ id: string; kind: string; audience: string[]; version?: string }>;
+  bounds?: Record<string, number>;
+  omissions?: Record<string, number>;
+  renderValue?: (history: readonly ContextMessage[]) => unknown;
+  terminalOutput?: (result: ActionResult) => T | undefined;
+};

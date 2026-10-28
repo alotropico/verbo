@@ -37,6 +37,26 @@ export const writerOutputSchema = z
 export const operationOutputSchema = z
   .object({ value: z.enum(["write", "edit", "move", "rename", "delete"]) })
   .strict();
+export const conversationAssessSchema = z
+  .object({ value: z.enum(["direct", "local", "web", "clarify"]) })
+  .strict();
+export const lookupOutputSchema = z
+  .object({
+    findings: z.array(z.string().max(6000)).max(30),
+    receiptIds: z.array(z.string().max(128)).max(100),
+    question: pendingQuestionSchema.optional(),
+    contentRef: z.string().max(128).optional(),
+    revision: z.string().max(128).optional(),
+    path: z.string().max(1000).optional(),
+  })
+  .strict();
+export const synthesizeInputSchema = z
+  .object({
+    request: z.string().max(500_000),
+    findings: z.array(z.string().max(6000)).max(30).optional(),
+    receiptIds: z.array(z.string().max(128)).max(100).optional(),
+  })
+  .strict();
 export const commanderInputSchema = writerInputSchema
   .extend({
     body: z.string().max(500_000).optional(),
@@ -59,6 +79,9 @@ export function createSchemaRegistry(entries: Record<string, z.ZodType> = {}): {
       "commander.input.v1": commanderInputSchema,
       "commander.output.v1": commanderOutputSchema,
       "obsidian.operation.v1": operationOutputSchema,
+      "conversation.assess.v1": conversationAssessSchema,
+      "lookup.output.v1": lookupOutputSchema,
+      "synthesize.input.v1": synthesizeInputSchema,
       ...entries,
     }),
   );
