@@ -75,7 +75,7 @@ export function interruptedFinalizations(database: DatabaseSync): Finalization[]
     });
     // Recovery has produced a saved reply, not a live worker. Unknown elapsed work is never invented.
     projection = projectChatEvent(
-      { ...projection, clock: { turnId: envelope.turnId, assumeReady: true, stop: "paused" } },
+      { ...projection, clock: { turnId: envelope.turnId, assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" } },
       { type: "turn_status", stop: "paused" },
     );
     recovered.push({ envelope, content: visibleProjection(projection), stop: "paused", state: "pending" });
@@ -132,7 +132,7 @@ export function settleRecoveredApprovalProjection(
       data: evaluateRecordedParts({
         turnId,
         parts: content as RecordedPart[],
-        clock: { turnId, assumeReady: true, stop: "paused" },
+        clock: { turnId, assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" },
       }),
     });
     database.exec("BEGIN IMMEDIATE");

@@ -33,6 +33,20 @@ const decision = node({ id: "route", kind: "routing", label: "Decision", order: 
 const reply = node({ id: "reply", kind: "reply", label: "Reply", order: 9 });
 
 describe("execution story honesty", () => {
+  it("keeps a saved restart notice incomplete while preserving pending approval as waiting", () => {
+    const recovered = evaluateTrace({ turnId: "restarted", calls: [], clock: { assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" } });
+    const saved = executionTraceSchema.parse(JSON.parse(JSON.stringify(recovered)));
+    const story = projectExecutionStory(saved);
+    expect(story.verdict).toMatchObject({ verdict: "Incomplete", reason: "interrupted by restart" });
+    expect(story.rail.find((chip) => chip.label === "Reply")?.status).toBe("warning");
+    expect(story.rows.find((row) => row.label === "Reply")).toMatchObject({ actor: { kind: "controller" }, message: "Interrupted work needs review" });
+    expect(story.defaultExpanded).toBe(true);
+    const waiting = evaluateTrace({ turnId: "restarted", calls: [{ id: "approval", toolName: "actions.invoke", order: 0,
+      result: { action: "files.edit", status: "requires_confirmation", summary: "Review edit.", operationId: "operation" } }],
+      clock: { assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" } });
+    expect(projectExecutionStory(waiting).verdict.verdict).toBe("Waiting");
+    expect(projectExecutionStory(evaluateTrace({ turnId: "done", calls: [], clock: { assumeReady: true, stop: "completed", replyProducer: "controller" } })).verdict.verdict).toBe("Answered");
+  });
   it("uses an owner admission matched by tool-call ID and never guesses argument resolution", () => {
     const snapshot = trace([decision, node({ id: "call-one", kind: "call", label: "files.search", order: 1,
       argsJson: JSON.stringify({ name: "search", args: { root: "my vault" } }), correlation: { toolCallId: "call-one" } }), reply]);

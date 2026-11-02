@@ -1694,7 +1694,7 @@ export function projectExecutionStory(
       const chipId = `chip:${node.id}`;
       const replyRowId = `row:${node.id}`;
       const replyStatus: StoryStatusSymbol =
-        node.lifecycle === "running" ? "running" : presentationSubstitution !== undefined ? "warning" : "succeeded";
+        node.lifecycle === "running" ? "running" : node.reasonCode === "turn_interrupted" || presentationSubstitution !== undefined ? "warning" : "succeeded";
 
       rail.push({
         id: chipId,
@@ -1714,6 +1714,8 @@ export function projectExecutionStory(
       const replyTemplate =
         replyStatus === "running"
           ? "Composing reply…"
+          : node.reasonCode === "turn_interrupted"
+            ? "Interrupted work needs review"
           : anyCitationFallback
             ? "Verified source list delivered"
             : presentationSubstitution !== undefined
@@ -1855,6 +1857,16 @@ function computeTaskVerdict(
       verdict: "Waiting",
       reason: trace.question ? "clarification" : "approval required",
       ...(waitingRow ? { causalRowId: waitingRow.id } : {}),
+      ...timingProps,
+    };
+  }
+
+  const interruptedReply = trace.nodes.find((node) => node.kind === "reply" && node.reasonCode === "turn_interrupted");
+  if (interruptedReply) {
+    return {
+      verdict: "Incomplete",
+      reason: "interrupted by restart",
+      causalRowId: `row:${interruptedReply.id}`,
       ...timingProps,
     };
   }

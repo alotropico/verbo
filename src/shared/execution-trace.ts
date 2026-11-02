@@ -197,6 +197,8 @@ export type TraceClock = {
   assumeReady?: boolean;
   replyProducer?: "conversational" | "responder" | "controller";
   replyInvocationId?: string;
+  /** Main-owned restart recovery; a saved interruption notice is not a completed answer. */
+  interrupted?: boolean;
   stop?: "completed" | "paused" | "cancelled" | "limit" | "capacity" | "no_progress" | "failed";
 };
 
@@ -852,7 +854,7 @@ export function evaluateTrace(input: {
   const readiness: TraceReadiness = clock.resultReadyAt || clock.assumeReady ? "ready" : clock.reporting ? "reporting" : "working";
   if (clock.reporting || clock.resultReadyAt || clock.assumeReady) {
     const stop = clock.stop;
-    const outcome: TraceOutcome = stop === "cancelled" ? "cancelled" : stop === "failed" ? "failed" : "succeeded";
+    const outcome: TraceOutcome = clock.interrupted ? "unverified" : stop === "cancelled" ? "cancelled" : stop === "failed" ? "failed" : "succeeded";
     const finished = Boolean(clock.resultReadyAt || clock.assumeReady);
     nodes.push({
       id: `${input.turnId}:reply`,
@@ -864,6 +866,7 @@ export function evaluateTrace(input: {
       severity: finished ? severityFor(outcome) : "info",
       disposition: "executed",
       effect: "none",
+      ...(clock.interrupted ? { reasonCode: "turn_interrupted" } : {}),
       ...(clock.replyProducer
         ? {
             correlation: {
