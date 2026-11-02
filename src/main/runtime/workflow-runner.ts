@@ -334,6 +334,7 @@ export async function runWorkflowTurn(
         history: branchHistory,
         invocationId: replyInvocationId,
       });
+      input.emit({ type: "trace_clock", reporting: true, stop, replyProducer: "responder", replyInvocationId });
       const response = await invoke({
         prepared,
         configured: input.settings,

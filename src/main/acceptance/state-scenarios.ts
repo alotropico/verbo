@@ -147,7 +147,7 @@ export const STATE_SCENARIOS: readonly StateScenario[] = [
     tests: [
       {
         file: "src/main/runtime/fault-injection.test.ts",
-        title: "rejects expired and restarted-service cursors through a real web.next dispatch",
+        title: "checks $scenario through a real web.next dispatch",
       },
       {
         file: "src/main/web/web-durability.test.ts",

@@ -362,12 +362,15 @@ describe("lifecycle and state fault hardening (Slice 10)", () => {
     expect(deltaEvent?.text).toContain("saved conversational content is unavailable");
   });
 
-  it("rejects expired and restarted-service cursors through a real web.next dispatch", async () => {
+  it.each([
+    { scenario: "restarted service", instance: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", ttlMs: 600_000, expected: { status: "error", code: "restarted_service_cursor" } },
+    { scenario: "expired cursor", instance: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ttlMs: -100, expected: { status: "error", code: "expired_cursor" } },
+    { scenario: "issuing service positive control", instance: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ttlMs: 600_000, expected: { status: "success" } },
+  ])("checks $scenario through a real web.next dispatch", async ({ instance, ttlMs, expected }) => {
     // Seed the isolated Alo profile on disk, then dispatch through the real registry -> bridge -> Alo child.
     const profile = openProfile(process.env.VERBO_ALO_PROFILE!);
     const store = new PagingStore(profile);
     const alpha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const beta = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const policy = createInvocationPolicy({
       id: "inv-restart",
       agentId: "commander",
@@ -377,9 +380,9 @@ describe("lifecycle and state fault hardening (Slice 10)", () => {
       forbidden: [],
     });
     const result = { title: "R", url: "https://example.com/1", snippet: "s", engine: "duckduckgo" as const };
-    const save = (cursor: string, ttlMs: number): void =>
-      void store.saveSession({
-        cursor,
+    try {
+      store.saveSession({
+        cursor: "cur_test",
         threadId: "thread-1",
         invocationId: "inv-restart",
         executionId: null,
@@ -393,9 +396,9 @@ describe("lifecycle and state fault hardening (Slice 10)", () => {
         pageSize: 1,
         ttlMs,
       });
-    save("cur_restart", 600_000);
-    save("cur_control", 600_000);
-    save("cur_expired", -100); // saved last: every save prunes already-expired sessions
+    } finally {
+      profile.close();
+    }
     const binding = (instance: string): NonNullable<Parameters<typeof registry.invoke>[2]["webBinding"]> => ({
       baseUrl: "http://127.0.0.1:9",
       apiVersion: "1",
@@ -404,21 +407,23 @@ describe("lifecycle and state fault hardening (Slice 10)", () => {
       settingsVersion: "abcdef0123456789abcdef",
       settings: { engines: ["duckduckgo" as const], timeoutMs: 4000 },
     });
-    profile.close();
     const verboDatabase = new DatabaseSync(":memory:");
+    databases.push(verboDatabase);
     migrateDatabase(verboDatabase, VERBO_MIGRATIONS);
     verboDatabase.prepare("INSERT INTO threads(id,title,created_at,updated_at) VALUES('thread-1','Web',1,1)").run();
     const registry = registryForDatabase(verboDatabase);
     const dispatch = (cursor: string, instance: string): ReturnType<typeof registry.invoke> =>
       registry.invoke("web.next", { cursor }, { actor: "model", threadId: "thread-1", invocation: policy, webBinding: binding(instance) });
-    // The restarted service (beta) cannot use a cursor issued under alpha, and the session is left untouched.
-    expect(await dispatch("cur_restart", beta)).toMatchObject({ status: "error", code: "restarted_service_cursor" });
-    const verify = openProfile(process.env.VERBO_ALO_PROFILE!);
-    expect(new PagingStore(verify).getSession("cur_restart")?.offset).toBe(1);
-    verify.close();
-    // Positive control: the same cursor under the issuing service identity pages normally.
-    expect(await dispatch("cur_control", alpha)).toMatchObject({ status: "success" });
-    expect(await dispatch("cur_expired", alpha)).toMatchObject({ status: "error", code: "expired_cursor" });
+    expect(await dispatch("cur_test", instance)).toMatchObject(expected);
+    if (expected.code === "restarted_service_cursor") {
+      // Rejection must leave the issuing service's session untouched.
+      const verify = openProfile(process.env.VERBO_ALO_PROFILE!);
+      try {
+        expect(new PagingStore(verify).getSession("cur_test")?.offset).toBe(1);
+      } finally {
+        verify.close();
+      }
+    }
   });
 
   it("settles turn as cancelled immediately when abort signal fires", async () => {

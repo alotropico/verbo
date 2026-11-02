@@ -1,7 +1,7 @@
 /** Bounded checks for explicit lookup deliverables, not a general semantic answer verifier. */
 export function missingLookupFields(request: string, reply: string): string[] {
   const missing: string[] = [];
-  if (/\b(?:url|link)\b/iu.test(request) && !/https?:\/\/[^\s<>]+/iu.test(reply)) missing.push("requested source URL");
+  if (/\b(?:urls?|links?)\b/iu.test(request) && !/https?:\/\/[^\s<>]+/iu.test(reply)) missing.push("requested source URL");
   const counts: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
   const count = request.match(
     /\b(one|two|three|four|five|six|seven|eight|nine|ten|[1-9]|10)\s+(?:(?:cli|terminal|shell)\s+)?commands?\b/iu,
@@ -15,7 +15,7 @@ export function missingLookupFields(request: string, reply: string): string[] {
         .trim()
         .replace(/^\$\s*/u, "")
         .replace(/\s+/gu, " ");
-    const withoutBlocks = reply.replace(/```(?:[a-z0-9-]*)\n([\s\S]*?)```/giu, (_block, body: string) => {
+    const withoutBlocks = reply.replace(/\r\n?/gu, "\n").replace(/```(?:[a-z0-9-]*)\n([\s\S]*?)```/giu, (_block, body: string) => {
       const lines = body
         .split("\n")
         .map(normalized)

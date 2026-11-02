@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { DEFAULT_CHAT_SETTINGS } from "../../../shared/config";
 import type { FolderCard, RoutingInventory } from "../../files/routing-inventory";
 import { captureOllama } from "../../test-support/ollama-capture";
@@ -27,6 +28,26 @@ const folder: FolderCard = {
 const inventory: RoutingInventory = { folders: [folder], generation: 1, refreshedAt: 1, truncated: false };
 
 describe("routing output identities", () => {
+  it.each([
+    { registered: false, webStatus: undefined, availability: "absent", workflow: "conversational" },
+    { registered: true, webStatus: { enabled: false }, availability: "disabled", workflow: "conversational" },
+    { registered: true, webStatus: { enabled: true, ready: false }, availability: "offline", workflow: "commander" },
+    { registered: true, webStatus: { enabled: true, ready: true }, availability: "ready", workflow: "commander" },
+  ])("presents the same $availability snapshot to routing inference and binding", async ({ registered, webStatus, availability, workflow }) => {
+    const capture = captureOllama([{ expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } }]);
+    const registry = createRegistry(registered ? [{ id: "web.search", description: "Fixture web search", kind: "read", approval: "none", args: z.object({}), example: {},
+      execute: () => { throw new Error("Routing must never dispatch a search."); } }] : []);
+    const result = await routeGlobalRequest({
+      request: "Search the web for documentation", threadId: "routing-thread", turnId: "routing-turn", configured: DEFAULT_CHAT_SETTINGS,
+      inventory, workflows: createWorkflowRegistry().cards, pending: [], queuedInterruption: false, contentRefs: [], sources: [],
+      registry, gate: createRequestGate(), budget: createTurnBudget({ signal: new AbortController().signal }), webStatus,
+    });
+    const task = JSON.parse(capture.requests[0]!.body.messages.findLast((message) => message.role === "user")!.content);
+    expect(task.availability).toEqual({ web: availability });
+    expect(result.value).toMatchObject({ kind: "new", workflowId: workflow });
+    expect(capture.requests).toHaveLength(1);
+    expect(capture.remaining()).toBe(0);
+  });
   it("allows supplied IDs and aliases, rejects invented hints even with unavailable/partial project discovery", () => {
     for (const truncated of [false, true]) {
       const schema = routingOutputSchema({ inventory: { ...inventory, truncated } });

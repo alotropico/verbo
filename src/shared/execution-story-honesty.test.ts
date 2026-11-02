@@ -58,6 +58,42 @@ describe("execution story honesty", () => {
     expect(projectExecutionStory(snapshot, { mode: "all-events" }).rows.some((row) => row.label === "Agent dispatch")).toBe(false);
     expect(projectExecutionStory(snapshot, { inspection }).rows.some((row) => row.label === "Agent dispatch")).toBe(false);
   });
+  it.each(["routing", "reply"] as const)("includes recorded %s boundaries with exact invocation links", (kind) => {
+    const stage = node({ id: kind, kind, label: kind, order: 1,
+      correlation: { workflowId: "commander", invocationId: "exact-invocation", agentId: kind === "routing" ? "decision" : "responder" } });
+    const events: ExchangeTrace[] = ["agent_dispatch", "agent_return"].map((eventKind, index) => ({
+      id: `event-${index}`, order: index, createdAt: index, kind: eventKind as ExchangeTrace["kind"], capture: "full",
+      payload: index ? { stop: "failed" } : {},
+      agent: { agentId: kind === "routing" ? "decision" : "writer", modelProfileId: kind === "routing" ? "decision" : "responder", invocationId: "exact-invocation" },
+    }));
+    const snapshot = trace([stage]);
+    const inspection = { threadId: "t", messageId: "m", requests: [], events: [], trace: events };
+    const all = projectExecutionStory(snapshot, { mode: "all-events", inspection });
+    expect(all.rows.map((row) => row.label)).toEqual(["Agent dispatch", kind === "routing" ? "Decision" : "Reply", "Agent return"]);
+    const [dispatch, , returned] = all.rows;
+    expect(dispatch?.causalLinks.consumedByRowId).toBe(`row:${kind}`);
+    expect(returned?.causalLinks.requestedByRowId).toBe(`row:${kind}`);
+    expect(returned?.status).toBe("failed");
+    expect(returned?.provenance).toMatchObject({ invocationId: "exact-invocation", modelProfileId: kind === "routing" ? "decision" : "responder" });
+    expect(returned?.provenance).not.toHaveProperty("stepRunId");
+    const foreign = { ...inspection, trace: events.map((event) => ({ ...event, agent: { ...event.agent!, invocationId: "other-invocation" } })) };
+    expect(projectExecutionStory(snapshot, { mode: "all-events", inspection: foreign }).rows).toHaveLength(1);
+    expect(projectExecutionStory(snapshot, { inspection }).rows).toHaveLength(1);
+  });
+  it("shows one boundary pair when a conversational step also supplies the final reply", () => {
+    const correlation = { invocationId: "same-invocation", agentId: "conversational", workflowId: "conversational" };
+    const snapshot = trace([
+      node({ id: "direct", kind: "step", label: "Direct", order: 1, correlation: { ...correlation, stepId: "direct" } }),
+      node({ id: "reply", kind: "reply", label: "Reply", order: 2, correlation }),
+    ]);
+    const events: ExchangeTrace[] = ["agent_dispatch", "agent_return"].map((kind, index) => ({
+      id: `event-${index}`, order: index, createdAt: index, kind: kind as ExchangeTrace["kind"], capture: "full", payload: {},
+      agent: { agentId: "conversational", invocationId: "same-invocation" },
+    }));
+    const all = projectExecutionStory(snapshot, { mode: "all-events", inspection: { threadId: "t", messageId: "m", requests: [], events: [], trace: events } });
+    expect(all.rows.filter((row) => row.label === "Agent dispatch" || row.label === "Agent return")).toHaveLength(2);
+    expect(all.rows.filter((row) => row.label === "Reply")).toHaveLength(1);
+  });
 
   it("retains original and owner-resolved scope provenance through serialization", () => {
     const projected = evaluateTrace({ turnId: "turn", calls: [{ id: "search-one", toolName: "capabilities.search", order: 0,

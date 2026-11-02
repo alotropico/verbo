@@ -1,16 +1,16 @@
 import type { AgentId, WorkflowAttribution } from "./workflows";
 
 export type InferenceSource = {
-  threadId: string;
   turnId?: string;
   invocationId: string;
-  agentId: AgentId | "title";
   modelProfileId?: string;
-  work: "foreground" | "background";
   model: string;
   numCtx: number;
   attribution?: WorkflowAttribution;
-};
+} & (
+  | { work: "foreground"; threadId: string; agentId: AgentId }
+  | { work: "background"; threadId?: string; agentId: AgentId | "title" | "welcome" }
+);
 
 /** Ollama durations are nanoseconds; application durations are milliseconds. */
 export type InferenceMeasurement = InferenceSource & {

@@ -1074,6 +1074,33 @@ export function projectExecutionStory(
   const pushRow = (row: StoryRow): void => {
     rows.push(row);
   };
+  const shownBoundaryEvents = new Set<string>();
+  const pushAgentBoundary = (
+    kind: "agent_dispatch" | "agent_return",
+    input: { node: TraceNode; chipId: string; rowId: string; status: StoryStatusSymbol },
+  ): void => {
+    const { node, chipId, rowId } = input;
+    if (mode !== "all-events" || !node.correlation?.invocationId) return;
+    const event = traceEvents.find((entry) => entry.kind === kind && entry.agent?.invocationId === node.correlation?.invocationId);
+    if (!event || shownBoundaryEvents.has(event.id)) return;
+    shownBoundaryEvents.add(event.id);
+    const dispatch = kind === "agent_dispatch";
+    const stop = isRecordData(event.payload) ? event.payload.stop : undefined;
+    const status: StoryStatusSymbol = dispatch ? "succeeded" : stop === "failed" ? "failed" : stop === "cancelled" ? "stopped" : input.status;
+    const role = event.agent?.modelProfileId ?? event.agent?.agentId ?? inferAgentRole(node);
+    const parsed = parseStorySegments(dispatch ? `Dispatched [${role}]` : `Received model-loop output from [${role}]`);
+    pushRow({
+      id: `${rowId}:${dispatch ? "dispatch" : "return"}`, nodeId: node.id, stageChipId: chipId,
+      actor: makeControllerActor("Controller", "dispatches agent work and receives its model-loop result"),
+      label: dispatch ? "Agent dispatch" : "Agent return", status, statusGlyph: STORY_STATUS_GLYPH[status],
+      message: parsed.message, segments: parsed.segments, phase: dispatch ? "dispatch" : "return",
+      causalLinks: { parentStageId: chipId, ...(dispatch ? { consumedByRowId: rowId } : { requestedByRowId: rowId }) },
+      provenance: { invocationId: node.correlation.invocationId,
+        ...(node.kind === "step" ? { stepRunId: node.id } : {}),
+        ...(event.agent?.modelProfileId ? { modelProfileId: event.agent.modelProfileId } : {}) },
+      inspector: buildCommandInspector(node, "controller", undefined, event),
+    });
+  };
 
   for (const node of sortedNodes) {
     if (node.kind === "workflow") {
@@ -1120,6 +1147,8 @@ export function projectExecutionStory(
               : "Workflow selected";
       const parsed = parseStorySegments(template);
       const actor = makeAgentActor("decision", "chooses a workflow for the request");
+      const boundary = { node, chipId, rowId, status };
+      pushAgentBoundary("agent_dispatch", boundary);
       pushRow({
         id: rowId,
         nodeId: node.id,
@@ -1141,6 +1170,7 @@ export function projectExecutionStory(
         },
         inspector: buildModelInspector(node, actor, ex, ex ? (inspection?.detailsStatus ?? "available") : detailsStatus, {}),
       });
+      pushAgentBoundary("agent_return", boundary);
       continue;
     }
 
@@ -1246,24 +1276,8 @@ export function projectExecutionStory(
                     ? "discovers and invokes deterministic host commands"
                     : "composes a conversational response";
       const actor = makeAgentActor(role, purpose);
-      const pushAgentBoundary = (kind: "agent_dispatch" | "agent_return"): void => {
-        if (mode !== "all-events" || !node.correlation?.invocationId) return;
-        const event = traceEvents.find((entry) => entry.kind === kind && entry.agent?.invocationId === node.correlation?.invocationId);
-        if (!event) return;
-        const dispatch = kind === "agent_dispatch";
-        const status: StoryStatusSymbol = dispatch ? "succeeded" : chipStatus;
-        const parsed = parseStorySegments(dispatch ? `Dispatched [${role}]` : `Received model-loop output from [${role}]`);
-        pushRow({
-          id: `${startRowId}:${dispatch ? "dispatch" : "return"}`, nodeId: node.id, stageChipId: chipId,
-          actor: makeControllerActor("Controller", "dispatches agent work and receives its model-loop result"),
-          label: dispatch ? "Agent dispatch" : "Agent return", status, statusGlyph: STORY_STATUS_GLYPH[status],
-          message: parsed.message, segments: parsed.segments, phase: dispatch ? "dispatch" : "return",
-          causalLinks: { parentStageId: chipId, ...(dispatch ? { consumedByRowId: startRowId } : { requestedByRowId: startRowId }) },
-          provenance: { invocationId: node.correlation.invocationId, stepRunId: node.id },
-          inspector: buildCommandInspector(node, "controller", undefined, event),
-        });
-      };
-      pushAgentBoundary("agent_dispatch");
+      const boundary = { node, chipId, rowId: startRowId, status: chipStatus };
+      pushAgentBoundary("agent_dispatch", boundary);
 
       // Determine the stage's initial/agent row message
       const nextStage = sortedNodes.find(
@@ -1618,7 +1632,7 @@ export function projectExecutionStory(
           inspector: buildModelInspector(node, actor, ex, ex ? (inspection?.detailsStatus ?? "available") : detailsStatus, {}),
         });
       }
-      pushAgentBoundary("agent_return");
+      pushAgentBoundary("agent_return", boundary);
       continue;
     }
 
@@ -1710,6 +1724,8 @@ export function projectExecutionStory(
                 ? "Reply composed from the creation receipt"
                 : "Reply delivered";
       const replyParsed = parseStorySegments(replyTemplate);
+      const boundary = { node, chipId, rowId: replyRowId, status: replyStatus };
+      pushAgentBoundary("agent_dispatch", boundary);
       pushRow({
         id: replyRowId,
         nodeId: node.id,
@@ -1730,6 +1746,7 @@ export function projectExecutionStory(
               return buildModelInspector(node, replyActor, replyEx, replyEx ? (inspection?.detailsStatus ?? "available") : detailsStatus, {});
             })(),
       });
+      pushAgentBoundary("agent_return", boundary);
     }
   }
 

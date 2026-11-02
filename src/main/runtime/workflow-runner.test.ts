@@ -1006,10 +1006,10 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
   }, 120_000);
 
   it("reports the original stored purpose on a continuation and excludes foreign-branch data", async () => {
-    const responderInputs: { task: Record<string, unknown>; history: { content: string }[] }[] = [];
+    const responderInputs: { task: Record<string, unknown>; history: { content: string }[]; invocationId: string }[] = [];
     const invoke: typeof invokeAgent = async (input) => {
       if (viewPrepared(input).modelProfileId === "responder") {
-        responderInputs.push({ task: viewPrepared(input).value as Record<string, unknown>, history: viewPrepared(input).history });
+        responderInputs.push({ task: viewPrepared(input).value as Record<string, unknown>, history: viewPrepared(input).history, invocationId: input.prepared.policy.id });
         throw new Error("Deterministic fallback after capture");
       }
       const first = responderInputs.length === 0 && !globalThis.__resumed;
@@ -1032,8 +1032,15 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
             corrections: 0,
           }
         : { value: { kind: "new", workflowId: "commander" }, corrections: 0 };
-    const { controller, envelope, database } = setup(route, invoke);
-    await controller.admitTurn({ ...envelope, text: "List my gadgets" }, () => undefined).completion;
+    const { controller, envelope, database, events } = setup(route, invoke);
+    await controller.admitTurn({ ...envelope, text: "List my gadgets" }, (event) => events.push(event)).completion;
+    expect(responderInputs[0]?.invocationId).toEqual(expect.any(String));
+    expect(events).toContainEqual(expect.objectContaining({ type: "trace_clock", replyProducer: "responder", replyInvocationId: responderInputs[0]?.invocationId }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "trace_clock", replyProducer: "controller" }));
+    const stored = loadThreadHistory(database, "thread").messages.at(-1)!.message;
+    const parts = z.array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough()).parse(stored.content);
+    const savedTrace = executionTraceSchema.parse(parts.find((part) => part.name === "execution-trace")?.data);
+    expect(savedTrace.nodes.find((entry) => entry.kind === "reply")?.correlation).toMatchObject({ agentId: "controller", invocationId: responderInputs[0]?.invocationId });
     // A message on a different branch of the same thread must never reach the responder.
     appendStoredMessage(database, "thread", undefined, {
       id: "foreign-user",

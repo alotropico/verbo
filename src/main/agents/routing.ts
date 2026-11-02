@@ -314,6 +314,7 @@ export async function routeGlobalRequest(input: {
   value: import("./decision").GlobalDecision;
   corrections: number;
 }> {
+  const webAvailability = input.webAvailability ?? determineWebAvailability(input.registry, input.webStatus);
   return constrainedDecision({
     schema: globalDecisionSchema,
     invoke: async (correction) => {
@@ -329,7 +330,7 @@ export async function routeGlobalRequest(input: {
         contentRefs: input.contentRefs,
         sources: input.sources,
         webStatus: input.webStatus,
-        webAvailability: input.webAvailability,
+        webAvailability,
         invocationId: input.invocationId,
         correction,
       });
@@ -373,8 +374,7 @@ export async function routeGlobalRequest(input: {
         unavailable: input.projectsUnavailable,
         selectedVaultId: input.selectedVaultId,
       });
-      const webAvail = input.webAvailability ?? determineWebAvailability(input.registry, input.webStatus);
-      return bindResumeAnswer(bindWebRouting(folderBound, input.request, webAvail), input.request, input.pending);
+      return bindResumeAnswer(bindWebRouting(folderBound, input.request, webAvailability), input.request, input.pending);
     },
   });
 }

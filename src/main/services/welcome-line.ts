@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { ChatSettings } from "../../shared/config";
 import type { WelcomeLineRequest } from "../../shared/storage-ipc";
 import { completeOllamaChat } from "./ollama";
 import { ollamaRequestGate } from "../runtime/ollama-gate";
 import { BACKGROUND_REQUEST_PRIORITY } from "../runtime/request-gate";
+import { inferenceMeasurements } from "../runtime/prompt-eval";
 
 export const WELCOME_LINE_LIMIT = 140;
 
@@ -65,23 +67,41 @@ async function requestWelcomeLine(
   user: string,
   settings: ChatSettings,
   signal: AbortSignal,
+  invocationId: string,
 ): Promise<string> {
-  const raw = await ollamaRequestGate.schedule(
-    BACKGROUND_REQUEST_PRIORITY,
-    () =>
-      completeOllamaChat(
-        [
-          { role: "system", content: WELCOME_LINE_SYSTEM_PROMPT },
-          { role: "user", content: user },
-        ],
-        {
-          ...settings,
-          think: false,
-        },
-        signal,
-      ),
-  );
-  return cleanWelcomeLine(raw);
+  const measurement = inferenceMeasurements.begin({
+    invocationId,
+    agentId: "welcome",
+    work: "background",
+    model: settings.model,
+    numCtx: settings.numCtx,
+  });
+  try {
+    const raw = await ollamaRequestGate.schedule(
+      BACKGROUND_REQUEST_PRIORITY,
+      () => {
+        measurement.start();
+        return completeOllamaChat(
+          [
+            { role: "system", content: WELCOME_LINE_SYSTEM_PROMPT },
+            { role: "user", content: user },
+          ],
+          {
+            ...settings,
+            think: false,
+          },
+          signal,
+          measurement.complete,
+        );
+      },
+      signal,
+    );
+    measurement.finish();
+    return cleanWelcomeLine(raw);
+  } catch (error) {
+    measurement.finish(error, signal.aborted);
+    throw error;
+  }
 }
 
 export async function generateWelcomeLine(
@@ -89,17 +109,21 @@ export async function generateWelcomeLine(
   settings: ChatSettings,
 ): Promise<string> {
   try {
+    settings = { ...settings, think: false };
+    const invocationId = randomUUID();
     const signal = AbortSignal.timeout(60_000);
     const first = await requestWelcomeLine(
       welcomeLinePrompt(subject),
       settings,
       signal,
+      invocationId,
     );
     if (first.endsWith(".") && first.length <= WELCOME_LINE_LIMIT) return first;
     const second = await requestWelcomeLine(
       rewriteWelcomeLinePrompt(first),
       settings,
       signal,
+      invocationId,
     );
     return second.endsWith(".") && second.length <= WELCOME_LINE_LIMIT
       ? second
