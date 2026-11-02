@@ -13,7 +13,7 @@ const run: VisualRun = {
   modelCalls: 0,
   toolEvents: 0,
 };
-function runtime(): Parameters<typeof submitVisualRun>[1] {
+function runtime(): ReturnType<Parameters<typeof submitVisualRun>[1]> {
   return {
     switchThread: vi.fn(async () => {}),
     state: () => ({ remoteId: "owned", loading: false, running: false, messages: 0 }),
@@ -24,16 +24,37 @@ function runtime(): Parameters<typeof submitVisualRun>[1] {
 describe("normal composer runner submission", () => {
   it("switches to the persisted thread then uses its ordinary composer", async () => {
     const r = runtime();
-    await submitVisualRun(run, r, async () => true);
+    await submitVisualRun(run, () => r, async () => true);
     expect(r.switchThread).toHaveBeenCalledWith("owned");
     expect(r.setText).toHaveBeenCalledWith("predefined");
     expect(r.send).toHaveBeenCalledTimes(1);
   });
+  it("uses the replacement client after switching instead of submitting through the old scope", async () => {
+    const previous = runtime();
+    const selected = runtime();
+    let current = previous;
+    previous.state = () => ({ loading: false, running: false, messages: 0 });
+    previous.switchThread = vi.fn(async () => { current = selected; });
+    await submitVisualRun(run, () => current, async () => true);
+    expect(previous.setText).not.toHaveBeenCalled();
+    expect(previous.send).not.toHaveBeenCalled();
+    expect(selected.setText).toHaveBeenCalledWith("predefined");
+    expect(selected.send).toHaveBeenCalledTimes(1);
+  });
   it("does not submit after stop or into nonempty history", async () => {
     const r = runtime();
-    await expect(submitVisualRun(run, r, async () => false)).rejects.toThrow();
+    await expect(submitVisualRun(run, () => r, async () => false)).rejects.toThrow();
     r.state = () => ({ remoteId: "owned", loading: false, running: false, messages: 2 });
-    await expect(submitVisualRun(run, r, async () => true)).rejects.toThrow();
+    await expect(submitVisualRun(run, () => r, async () => true)).rejects.toThrow();
+    expect(r.send).not.toHaveBeenCalled();
+  });
+  it("rechecks the selected conversation after the asynchronous readiness check", async () => {
+    const r = runtime();
+    await expect(submitVisualRun(run, () => r, async () => {
+      r.state = () => ({ remoteId: "another", loading: false, running: false, messages: 0 });
+      return true;
+    })).rejects.toThrow(/not ready/u);
+    expect(r.setText).not.toHaveBeenCalled();
     expect(r.send).not.toHaveBeenCalled();
   });
 });

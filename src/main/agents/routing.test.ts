@@ -28,10 +28,27 @@ const inventory: RoutingInventory = {
   truncated: false,
 };
 describe("trusted vault routing binding", () => {
+  it("requires a retained branch selection for contextual references and lets explicit names override it", () => {
+    const decision = { kind: "new", workflowId: "obsidian", targetHint: "garden" } as const;
+    expect(bindFolderDecision(decision, "Save the prepared note there", inventory)).toMatchObject({ kind: "clarify" });
+    expect(bindFolderDecision(decision, "Save the prepared note there", inventory, { selectedVaultId: "office-id" })).toMatchObject({ targetHint: "office-id" });
+    expect(bindFolderDecision(decision, "Save in garden", inventory, { selectedVaultId: "office-id" })).toMatchObject({ targetHint: "garden-id" });
+    expect(bindFolderDecision(decision, "Create a note in my vault", inventory, { selectedVaultId: "office-id" })).toMatchObject({ kind: "clarify" });
+    expect(bindFolderDecision(decision, "Save it there", inventory, { selectedVaultId: "removed" })).toMatchObject({ kind: "clarify" });
+  });
   it("asks among unnamed vaults even when the model invents a valid alias", () => {
     expect(
       bindVaultRouting(
         { kind: "new", workflowId: "obsidian", targetHint: "garden" },
+        "Put these meeting notes into a vault",
+        inventory,
+      ),
+    ).toMatchObject({ kind: "clarify" });
+  });
+  it.each(["garden", "garden-id"])("keeps an unmentioned model target %s ambiguous through folder binding", (targetHint) => {
+    expect(
+      bindFolderDecision(
+        { kind: "new", workflowId: "obsidian", targetHint },
         "Put these meeting notes into a vault",
         inventory,
       ),

@@ -140,6 +140,31 @@ function setup(
 }
 
 describe("Controller workflow integration", { timeout: 20_000 }, () => {
+  it.each([
+    { onBranch: true, resolved: true, expected: "retained-vault" },
+    { onBranch: false, resolved: true, expected: undefined },
+    { onBranch: true, resolved: false, expected: undefined },
+  ])("grounds contextual vault routing in a resolved active-branch target ($onBranch/$resolved)", async ({ onBranch, resolved, expected }) => {
+    let selected: string | undefined = "not-routed";
+    const route: typeof routeGlobalRequest = async (input) => {
+      selected = input.selectedVaultId;
+      return { value: { kind: "clarify", question: "Which vault?" }, corrections: 0 };
+    };
+    const fixture = setup(route, invokeAgent);
+    for (const id of ["prior-assistant", "other-assistant"]) {
+      appendStoredMessage(fixture.database, "thread", undefined, { id, role: "assistant", content: [{ type: "text", text: "Prepared." }] }, "complete", null);
+    }
+    const store = createWorkflowExecutionStore(fixture.database);
+    const prior = store.create({
+      workflowId: "obsidian", definitionVersion: 1, threadId: "thread", branchAnchorId: null,
+      requestMessageId: "prior-user", parameters: { target: "retained-vault" }, firstStepId: "prepare",
+      targets: resolved ? { vault: { id: "retained-vault", kind: "obsidian" } } : {},
+    });
+    store.linkTurn({ executionId: prior.id, turnId: "prior-turn", userMessageId: "prior-user", assistantMessageId: "prior-assistant", relation: "start" });
+    await fixture.controller.admitTurn({ ...fixture.envelope, branchAnchor: onBranch ? "prior-assistant" : "other-assistant", text: "Save it there" }, () => {}).completion;
+    expect(selected).toBe(expected);
+    expect(fixture.effects).not.toHaveBeenCalled();
+  });
   it.each(["entity", "commands"] as const)("rejects an incomplete %s answer through the real controller and persists its warning", async (mode) => {
     let generated = 0;
     const invoke: typeof invokeAgent = async (input) => {

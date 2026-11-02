@@ -154,6 +154,12 @@ export async function runWorkflowTurn(
     messageId: item.message.id,
     excerpt: plainText(item.message.content).slice(0, 2000),
   }));
+  const selectedVaultId = store.list(envelope.threadId).flatMap((execution) => {
+    if (!executionOnBranch(database, execution.id, envelope.threadId, envelope.branchAnchor)) return [];
+    const target = execution.targets.vault ?? execution.targets.target;
+    if (!target || typeof target !== "object" || !("kind" in target) || target.kind !== "obsidian" || !("id" in target) || typeof target.id !== "string") return [];
+    return [target.id];
+  })[0];
   let pending = store
     .list(envelope.threadId)
     .filter(
@@ -233,6 +239,7 @@ export async function runWorkflowTurn(
     routed = await (input.route ?? routeGlobalRequest)({
       projects,
       projectsUnavailable,
+      selectedVaultId,
       invocationId: routingInvocationId,
       request: envelope.text,
       threadId: envelope.threadId,

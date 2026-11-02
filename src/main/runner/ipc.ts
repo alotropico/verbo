@@ -2,12 +2,15 @@ import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import { IPC_CHANNELS } from "../../shared/ipc-channels";
 import { visualScenarioIdSchema } from "../../shared/visual-runner";
+import { commandReceiptRequestSchema, type CommandReceipt } from "../../shared/command-receipts";
+import { aloDataAsync } from "../alo/data-client";
 import { fetchThread, initializeThread } from "../services/conversations";
 import type { VisualRunnerSession } from "./session";
 
 // Positive allowlist: adding a normal settings/effect IPC never silently enables it here.
 export const RUNNER_IPC_ALLOWED = new Set<string>([
   IPC_CHANNELS.modelExchanges,
+  IPC_CHANNELS.commandsReceipt,
   IPC_CHANNELS.runnerInfo,
   IPC_CHANNELS.runnerStart,
   IPC_CHANNELS.runnerSnapshot,
@@ -46,6 +49,16 @@ export function registerVisualRunnerIpc(window: BrowserWindow, runner: VisualRun
     if (!runner.ownsThread(id)) throw new Error("Thread is not owned by this runner session.");
     return id;
   };
+  ipcMain.removeHandler(IPC_CHANNELS.commandsReceipt);
+  ipcMain.handle(IPC_CHANNELS.commandsReceipt, (event, input: unknown) => {
+    trusted(event);
+    const data = commandReceiptRequestSchema.parse(input);
+    return aloDataAsync<CommandReceipt | null>(
+      "receipts.read",
+      { receiptId: data.receiptId, offset: data.offset },
+      ownedThread(data.threadId),
+    );
+  });
   ipcMain.removeHandler(IPC_CHANNELS.threadsInitialize);
   ipcMain.handle(IPC_CHANNELS.threadsInitialize, (event, input: unknown) => {
     trusted(event);

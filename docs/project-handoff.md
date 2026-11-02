@@ -1,6 +1,6 @@
 # Verbo project handoff
 
-Updated: **2026-11-01**. This is a practical save-point handoff for the integrated runtime, retrieval, execution-story and diagnostic changes. It is a snapshot, not release certification. Read `AGENTS.md` and relevant local guidance before making changes.
+Updated: **2026-11-02**. This is a practical save-point handoff for the integrated runtime, retrieval, execution-story and diagnostic changes. It is a snapshot, not release certification. Read `AGENTS.md` and relevant local guidance before making changes.
 
 ## Product and user expectations
 
@@ -189,6 +189,47 @@ The diagnostic gate passed 143 tests with one opt-in test skipped. Main/preload 
 Quick verification was blocked by sandbox filesystem permissions. A host retry cleared preflight but stalled without test results and was stopped; it is not a passing check. Alo's earlier process gate passed 28 tests, while its full domain baseline remains unresolved after native fixture failures. Full Verbo regression and visual acceptance remain pending.
 
 ## Suggested continuation
+
+### Continuation checkpoint (2026-11-02)
+
+The full deterministic suite was run serially with `npm test -- --pool=threads --maxWorkers=1 --reporter=verbose`. The initial run completed with **832 passed, 2 failed, 30 skipped**. It exposed a mismatch between Alo's exported search-tool metadata and Verbo's retrieval declaration, plus an ambiguous vault selection accepted solely from a model hint.
+
+Alo's `src/contracts/model-tools.ts` now describes the retrieval fields its engine supports. At this checkpoint its source was based on commit `85cc451` with that uncommitted change; `npm run alo:prepare` rebuilt the owner and refreshed the prepared runtime successfully. The exact bridge declaration assertion was preserved and passed in the focused rerun.
+
+The vault binding change removes the model-only hint shortcut for Obsidian workflows and adds alias/ID tests through folder binding. **At this checkpoint the repair was incomplete:** the full run exposed a conflicting contract that preserves a selected vault for “Save the prepared note there.” The later vault-context checkpoint below records the focused repair.
+
+Actual isolated Electron testing also found and repaired two runner issues: async submission captured the pre-switch assistant-ui client, and receipt display was denied by the runner IPC allowlist. Submission now reacquires the current client and checks the selected empty conversation after the asynchronous readiness check. Receipt reads validate the strict request, trusted main frame and runner-owned thread, and use the async Alo bridge. Seven focused runner tests passed.
+
+The final visible platform scenario passed with a saved completed workflow, six model calls and one verified receipt; the saved reply displayed without the earlier operation-details loading error. The disposable app was closed. This is a narrow interaction check, not comprehensive visual acceptance. Its model reply incorrectly described Win32 as “32-bit” alongside x64; the platform gate does not validate architecture wording.
+
+Final TypeScript checks and production bundling passed. Repository lint completed with **0 errors / 4,040 warnings**. The final full suite completed with **837 passed, 2 failed, 30 skipped** across 156 files (147 passed, 2 failed, 7 skipped):
+
+- `src/main/runtime/stage-d-contracts.test.ts`: selected-vault continuation conflicts with the new ambiguity guard.
+- `src/main/runtime/fault-injection.test.ts`: expired/restarted-service web cursor case exceeded its 5-second timeout; it passed in the initial full run, and has not been retried after this failure.
+
+Work stopped on the user's close request. Changes were uncommitted in both repositories at that checkpoint. Local evidence: `.tmp/scratch/2026-11-02-acceptance-regression.{log,json}`, `.tmp/scratch/2026-11-02-acceptance-final.{log,json}`, and `.tmp/records/2026-11-02-electron-platform-acceptance.md`. Full acceptance remains pending; the later checkpoint records the routing repair, while the web-cursor timeout still needs investigation.
+
+### Vault context, apps repair and lightweight interactions (2026-11-02)
+
+The selected-vault conflict is resolved under focused verification. `routeGlobalRequest` receives a vault ID only from a previously resolved workflow target on the current message branch. For Obsidian requests, “there,” “that vault,” “this vault,” and “the same vault” can use that retained selection; an explicit current vault name takes precedence. A newly supplied model hint remains insufficient for choosing among unnamed vaults. The Stage D contract now supplies the retained selection explicitly. Controller tests cover a resolved target on the current branch, a target on another branch, and an unresolved hint.
+
+Alo's human CLI now makes `alo apps` / `alo apps list` a table of registered apps, aliases, executable paths and availability. `apps installed` retains paginated system inventory; `apps find <name>` uses the correct owner argument, and `apps discover` uses the owner discovery function. CSV/Markdown/JSON listings are supported.
+
+`alo apps repair` prompts for each missing registered executable. A valid replacement preserves the registration ID and launch settings. Explicit blank input or `skip` removes the registration and clears project defaults/favorites/import references in the same transaction. EOF, Ctrl+C or `cancel` stop without removing unanswered entries; `--yes` never supplies an answer. Invalid paths are re-prompted, concurrent registration changes/restored paths are preserved, and `--dry` lists missing paths without writes. No personal app registrations were repaired or removed during development. See sibling Alo's README for usage.
+
+Fresh bounded validation passed: **40 Verbo tests** (37 across routing/queue/settings and 3 controller branch-context cases) and **37 Alo CLI tests**, both Verbo TypeScript projects, scoped ESLint with zero errors, owner build/preparation, and the Verbo production bundle. The prepared Alo runtime was refreshed. Full Verbo regression and the prior web-cursor timeout were deliberately not rerun in this lighter pass.
+
+A disposable, network-disabled Electron fixture using the actual queue provider and Settings page passed: FIFO follow-ups, duplicate suppression, foreign-thread event filtering, attachment/lease preservation, draft and save-error retention across tab unmount, one successful retry, leaving/returning to Settings, and tab arrow-key focus. Screenshots were inspected at 1200 and 640 px; the narrow Settings page had no horizontal overflow. This used DOM-driven renderer interactions and stubbed backend calls, not native keyboard input or full preload/recovery acceptance. Chat switching/reload, cancellation/restart recovery, inspector interaction and broader live-model behavior remain open.
+
+Evidence: `.tmp/records/2026-11-02-vault-and-apps-repair.md`, `.tmp/scratch/2026-11-02-light-interactions/result.json`, its wide/narrow screenshots, and the `2026-11-02-vault-*` / `2026-11-02-alo-apps-tests.log` logs. Concurrent Alo runtime-stop changes appeared during the pass and were preserved; they are outside this task's implementation and validation claims.
+
+### Commit checkpoint (2026-11-02)
+
+Alo's app inventory/repair and search metadata changes are committed as `3c791af` (`Add registered app inventory and missing-executable repair`). The Verbo commit containing this note records branch-scoped vault context, visible-runner submission/receipt repairs, tests and this handoff. Unrelated Alo runtime-stop changes remain outside these commits. No push or release acceptance was requested.
+
+The highest remaining acceptance gap is a green final regression after investigating the web-cursor timeout. Focused routing tests and the limited Electron checks passed; broader real-preload/backend lifecycle and vault interactions, independent review, response-quality semantics, discovery readiness distinctions and remaining telemetry presentation are still pending. Packaging and process control remain separate scope.
+
+### Next checks
 
 1. Inspect both Verbo and sibling Alo status and identify the exact task's files. Read current tests before changing ownership or lifecycle behavior.
 2. Establish which source, prepared bundle, app profile, and executable the test actually uses. Stale bundles or another Electron process can make correct source changes appear ineffective.

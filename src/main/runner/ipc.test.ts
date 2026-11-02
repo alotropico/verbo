@@ -12,6 +12,8 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("../services/conversations", () => ({ initializeThread: vi.fn(), fetchThread: () => ({ title: "fixed" }) }));
+vi.mock("../alo/data-client", () => ({ aloDataAsync: vi.fn(async () => null) }));
+import { aloDataAsync } from "../alo/data-client";
 import { registerVisualRunnerIpc } from "./ipc";
 
 describe("visible runner main-window IPC", () => {
@@ -58,5 +60,18 @@ describe("visible runner main-window IPC", () => {
     ])
       expect(() => handlers.get(channel)!(f.trusted, { path: "C:/outside" })).toThrow(/unavailable/u);
     expect(f.ensureModel).not.toHaveBeenCalled();
+  });
+  it("reads receipts only for an owned conversation through the trusted main frame", async () => {
+    const f = fixture();
+    vi.mocked(aloDataAsync).mockClear();
+    const run = await handlers.get(IPC_CHANNELS.runnerStart)!(f.trusted, { scenarioId: "env-platform" }) as { threadId: string };
+    const receipt = handlers.get(IPC_CHANNELS.commandsReceipt)!;
+    const input = { receiptId: "receipt", threadId: run.threadId };
+    expect(() => receipt({ ...f.trusted, senderFrame: {} } as IpcMainInvokeEvent, input)).toThrow(/Untrusted/u);
+    expect(() => receipt(f.trusted, { ...input, threadId: randomUUID() })).toThrow(/not owned/u);
+    expect(() => receipt(f.trusted, { ...input, offset: -1 })).toThrow();
+    expect(aloDataAsync).not.toHaveBeenCalled();
+    await expect(receipt(f.trusted, input)).resolves.toBeNull();
+    expect(aloDataAsync).toHaveBeenCalledExactlyOnceWith("receipts.read", { receiptId: "receipt", offset: 0 }, run.threadId);
   });
 });

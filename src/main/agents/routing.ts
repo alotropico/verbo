@@ -29,11 +29,13 @@ function isSemanticDefaultFolderAlias(hint?: string | null): boolean {
 
 const VAULT_REQUEST_PHRASE =
   /\b(?:in my vault|in my obsidian|in my notes|my obsidian vault|my vault|in the vault|into my vault|into my obsidian)\b/iu;
+const VAULT_CONTEXT_REFERENCE = /\b(?:there|that vault|this vault|the same vault)\b/iu;
 
 export function bindVaultRouting(
   value: import("./decision").GlobalDecision,
   request: string,
   inventory: RoutingInventory,
+  selectedVaultId?: string,
 ): import("./decision").GlobalDecision {
   if (value.kind !== "new") return value;
   const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
@@ -55,10 +57,10 @@ export function bindVaultRouting(
     }),
   );
   if (named.length === 1) return { ...value, targetHint: named[0]!.id };
-  if (named.length === 0 && value.targetHint) {
-    const selected = resolveFolderHint(value.targetHint, vaults);
-    if (selected) return { ...value, targetHint: selected };
-    if (!isSemanticVaultAlias(value.targetHint)) return value;
+  // Only a backend-resolved selection on this branch can ground a contextual destination.
+  if (named.length === 0 && selectedVaultId && VAULT_CONTEXT_REFERENCE.test(request)) {
+    const selected = vaults.find((vault) => vault.id === selectedVaultId && vault.available);
+    if (selected) return { ...value, targetHint: selected.id };
   }
   if (vaults.length === 1) return { ...value, targetHint: vaults[0]!.id };
   if (vaults.length < 2) return value;
@@ -150,7 +152,11 @@ export function bindWebRouting(
   return value;
 }
 
-type RoutingProjects = { projection?: ProjectRoutingProjection; unavailable?: "stale_state" | "unavailable" };
+type RoutingProjects = {
+  projection?: ProjectRoutingProjection;
+  unavailable?: "stale_state" | "unavailable";
+  selectedVaultId?: string;
+};
 
 /** Match a hint against registered projects. Registration never grants access; only an enclosing scope does. */
 function resolveProjectHint(
@@ -271,7 +277,7 @@ export function bindFolderDecision(
       }
     }
   }
-  output = bindVaultRouting(output, request, inventory);
+  output = bindVaultRouting(output, request, inventory, projects.selectedVaultId);
   if (output.kind !== "clarify") return output;
   const folder = directoryDestination(request, inventory.folders);
   if (!folder) return output;
@@ -290,6 +296,8 @@ export async function routeGlobalRequest(input: {
   inventory: RoutingInventory;
   projects?: ProjectRoutingProjection;
   projectsUnavailable?: "stale_state" | "unavailable";
+  /** Previously resolved vault from the active branch; never supplied by model output. */
+  selectedVaultId?: string;
   workflows: ReturnType<typeof createWorkflowRegistry>["cards"];
   pending: ExecutionSummary[];
   queuedInterruption: boolean;
@@ -363,6 +371,7 @@ export async function routeGlobalRequest(input: {
       const folderBound = bindFolderDecision(result.output, input.request, input.inventory, {
         projection: input.projects,
         unavailable: input.projectsUnavailable,
+        selectedVaultId: input.selectedVaultId,
       });
       const webAvail = input.webAvailability ?? determineWebAvailability(input.registry, input.webStatus);
       return bindResumeAnswer(bindWebRouting(folderBound, input.request, webAvail), input.request, input.pending);

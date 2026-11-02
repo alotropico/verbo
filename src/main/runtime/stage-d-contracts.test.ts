@@ -68,6 +68,7 @@ describe("Stage D contracts — routing, discovery, canonical defaults, and sche
       { kind: "new", workflowId: "obsidian", targetHint: "work-vault" },
       "Save the prepared note there",
       inventory,
+      { selectedVaultId: "work-vault-id" },
     )).toMatchObject({ kind: "new", targetHint: "work-vault-id" });
     expect(bindVaultRouting(
       { kind: "new", workflowId: "obsidian", targetHint: "work-vault-id" },

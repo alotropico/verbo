@@ -30,6 +30,10 @@ const threadComponents = { Welcome: RunnerWelcome, Footer: RunnerFooter };
 
 export function VisualRunner(): ReactElement {
   const aui = useAui();
+  const currentAui = useRef(aui);
+  useEffect(() => {
+    currentAui.current = aui;
+  }, [aui]);
   const [info, setInfo] = useState<VisualRunnerInfo | null>(null);
   const [run, setRun] = useState<VisualRun | null>(null);
   const [error, setError] = useState("");
@@ -73,17 +77,17 @@ export function VisualRunner(): ReactElement {
       setRun(owned);
       await submitVisualRun(
         owned,
-        {
-          switchThread: (id) => aui.threads.switchToThread(id),
+        () => ({
+          switchThread: (id) => currentAui.current.threads.switchToThread(id),
           state: () => ({
-            remoteId: aui.threadListItem.getState().remoteId,
-            loading: aui.thread.getState().isLoading,
-            running: aui.thread.getState().isRunning,
-            messages: aui.thread.getState().messages.length,
+            remoteId: currentAui.current.threadListItem.getState().remoteId,
+            loading: currentAui.current.thread.getState().isLoading,
+            running: currentAui.current.thread.getState().isRunning,
+            messages: currentAui.current.thread.getState().messages.length,
           }),
-          setText: (text) => aui.composer.setText(text),
-          send: () => aui.composer.send(),
-        },
+          setText: (text) => currentAui.current.composer.setText(text),
+          send: () => currentAui.current.composer.send(),
+        }),
         async () => (await window.verbo.runner.snapshot(owned.id))?.state === "ready",
       );
     } catch (value) {
