@@ -5,9 +5,13 @@ import {
   isListingCompletionStatement,
   isOptionalCompletionOffer,
   deterministicPresentation,
+  groundedFallback,
   readableReportInput,
   validatePresentation,
   RECYCLE_BIN_NOTICE,
+  checkPresentation,
+  hasConfirmedWrites,
+  checkGroundedReply,
 } from "./workflow-outcome";
 
 const receiptId = "00000000-0000-4000-8000-000000000002";
@@ -35,6 +39,89 @@ function outcome(): VerifiedOutcome {
 }
 
 describe("workflow presentation", () => {
+  it("propagates verified enumeration totals and names, and never invents a total from an incomplete scan", () => {
+    const receipt = { action: "files.search", status: "success" as const, summary: "Enumeration finished.", detail: JSON.stringify({
+      operation: "enumerate", items: [{ path: "vault:/a.md", type: "file", documentRole: "entity", title: "Cafe A" }],
+      page: { totalKnown: 2, hasMore: true }, scan: { complete: true },
+    }) };
+    const findings = commandResultFindings(receipt);
+    expect(checkGroundedReply("There are 3 entities: Cafe A.", findings)).toMatchObject({ ok: false, code: "missing_entity_count" });
+    expect(checkGroundedReply("There are 2 entities.", findings)).toMatchObject({ ok: false, code: "missing_entity_name" });
+    expect(checkGroundedReply("2 entities; this page includes Cafe A.", findings).ok).toBe(true);
+    const partial = commandResultFindings({ ...receipt, detail: receipt.detail.replace('"totalKnown":2', '"totalKnown":null') });
+    const fallback = groundedFallback(partial);
+    expect(fallback).toContain("total is not established");
+    expect(fallback).toContain("Cafe A");
+    const findOnly = commandResultFindings({ ...receipt, detail: receipt.detail.replace('"operation":"enumerate",', '') });
+    expect(findOnly.some((finding) => finding.startsWith("Entity inventory:"))).toBe(false);
+  });
+  it("rejects a misquoted created note and produces the canonical path and exact body from its receipt", () => {
+    const findings = commandResultFindings({ action: "obsidian.create", status: "success", summary: "Created note.", data: {
+      confirmedWrites: [{ path: "nous:/verbo-command-test.md", content: "Testing note creation.", contentLength: 22, contentSha256: "a".repeat(64) }],
+    } });
+    const completed = { ...outcome(), status: "completed" as const, findings, errors: [] };
+    expect(hasConfirmedWrites(completed)).toBe(true);
+    expect(checkPresentation(completed, { text: "Created nous:/verbo-command-test.md with Testing note." })).toMatchObject({ ok: false, code: "mismatched_written_content" });
+    expect(checkPresentation(completed, { text: "Created another.md with Testing note creation." })).toMatchObject({ ok: false, code: "omitted_written_path" });
+    const reply = deterministicPresentation(completed);
+    expect(reply).toContain("nous:/verbo-command-test.md");
+    expect(reply).toContain("Testing note creation.");
+    expect(checkPresentation(completed, { text: reply })).toMatchObject({ ok: true });
+  });
+
+  it("never displays an omitted large body as a truncated quotation", () => {
+    const findings = commandResultFindings({ action: "obsidian.create", status: "success", summary: "Created note.", data: {
+      confirmedWrites: [{ path: "nous:/long.md", contentLength: 24000, contentSha256: "b".repeat(64), contentOmitted: true }],
+    } });
+    const reply = deterministicPresentation({ ...outcome(), status: "completed", findings });
+    expect(reply).toContain("Saved nous:/long.md (24000 characters).");
+    expect(reply).not.toContain("Exact content:");
+    expect(reply).not.toContain("contentSha256");
+  });
+
+  it("explains a timed-out conversational lookup without publishing its raw evidence", () => {
+    const first = commandResultFindings({
+      action: "files.search",
+      status: "success",
+      summary: "Listed 2 entries. More remain.",
+      detail: JSON.stringify({
+        items: [
+          { path: "vault:/places/orchid.md", type: "file", snippet: "place_kind: restaurant", line: 7 },
+          { path: "vault:/places/rose.md", type: "file", snippet: "place_kind: restaurant", line: 8 },
+        ],
+      }),
+    });
+    const last = commandResultFindings({
+      action: "files.next",
+      status: "success",
+      summary: "Listed 1 entry.",
+      detail: JSON.stringify({ items: [{ path: "vault:/places/lily.md", type: "file", snippet: "place_kind: restaurant", line: 9 }] }),
+    });
+    const failed = {
+      ...outcome(),
+      workflowId: "conversational" as const,
+      status: "failed" as const,
+      findings: ["Listed 4 folder aliases.", "Folder aliases:\nvault:/ (obsidian)\ntmp:/ (none)", ...first, ...last, ...first],
+      errors: [{ code: "invalid_step_result", summary: "The commander invocation reached its time limit." }],
+    };
+    const text = deterministicPresentation(failed);
+    expect(text).toContain("**3 matching results**");
+    expect(text).toContain("timed out before I could finish the answer");
+    expect(text).not.toMatch(
+      /Matched file excerpts|Folder aliases|Listed paths|Listed \d|"path"|"snippet"|place_kind|vault:\/|commander/iu,
+    );
+    expect(text).not.toContain(receiptId);
+    expect(text.length).toBeLessThan(250);
+    expect(failed.findings.join("\n")).toContain('"snippet"');
+    expect(deterministicPresentation({ ...failed, workflowId: "commander" })).not.toContain('"snippet"');
+    expect(groundedFallback([...first, ...last])).not.toContain('"snippet"');
+    expect(deterministicPresentation({ ...failed, findings: failed.findings.map((finding) => `Recorded result: ${finding}`) })).toBe(text);
+    const cancelled = deterministicPresentation({ ...failed, status: "cancelled", uncertainReceiptIds: [receiptId] });
+    expect(cancelled).toContain("cancelled after returning **3 results**");
+    expect(cancelled).toContain("effects are uncertain");
+    expect(cancelled).not.toContain("timed out");
+  });
+
   it("preserves actual Recycle Bin semantics and rejects contradictory deletion phrasing", () => {
     const removed = { action: "obsidian.delete", status: "success" as const, summary: "trash 1 item." };
     const findings = commandResultFindings(removed);
@@ -71,6 +158,26 @@ describe("workflow presentation", () => {
     const quoted = { ...completed, findings: ["Verified file text: Should I continue?"] };
     expect(validatePresentation(quoted, { text: quoted.findings[0] }, context)).toBeDefined();
   });
+  it("only omits the saved new-topic search offer after exhausted web paging", () => {
+    const question = "Would you like me to search for more specific Verbo documentation topics?";
+    const request = "Search the web for Verbo documentation and show me every result, including the next page.";
+    const result = {
+      action: "web.next", status: "success" as const, summary: "Returned the last cached page.",
+      activity: "search" as const, data: { results: [], hasMore: false },
+    };
+    expect(isOptionalCompletionOffer(question, request, result)).toBe(true);
+    expect(isOptionalCompletionOffer(question, request)).toBe(false);
+    expect(isOptionalCompletionOffer(question, request, { ...result, data: { results: [], hasMore: true } })).toBe(false);
+    expect(isOptionalCompletionOffer(question, request, { ...result, data: { hasMore: false } })).toBe(false);
+    expect(isOptionalCompletionOffer(question, request, { ...result, data: undefined, detail: JSON.stringify({ page: { hasMore: false } }) })).toBe(false);
+    expect(isOptionalCompletionOffer(question, request, { ...result, status: "error" })).toBe(false);
+    expect(isOptionalCompletionOffer(question, request, { ...result, action: "files.read" })).toBe(false);
+    expect(isOptionalCompletionOffer(question, request + " Then ask me a yes/no question.", result)).toBe(false);
+    expect(isOptionalCompletionOffer(question, "Search for more specific Verbo documentation topics.", result)).toBe(false);
+    expect(isOptionalCompletionOffer("Which topic should I search for?", request, result)).toBe(false);
+    expect(isOptionalCompletionOffer("Would you like me to search for more topics or edit the file?", request, result)).toBe(false);
+  });
+
   it("only treats an unrequested optional offer as dispensable", () => {
     const futureTopics = "Are there any other specific topics you would like to explore in Verbo documentation?";
     const focus = "Are there any specific sections of the Verbo documentation you would like me to focus on?";

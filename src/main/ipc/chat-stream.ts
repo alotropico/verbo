@@ -19,6 +19,7 @@ import {
   requestTurnCancel,
   setTurnCancelHandler,
 } from "../runtime/turn-session";
+import { getVisualRunner } from "../runner/session";
 
 const chatRequestSchema = z
   .object({
@@ -150,11 +151,18 @@ export function registerAssistantStreamIpc(mainWindow: BrowserWindow): void {
         /* Observation closure never cancels execution. */
       }
     };
+    let runnerAdmission: { threadId: string; assistantMessageId: string } | undefined;
     try {
       const parsed = chatRequestSchema.parse(request);
       const latest = parsed.messages.at(-1);
       if (!latest || latest.role !== "user")
         throw new Error("A turn needs a user message.");
+      const runner = getVisualRunner();
+      if (runner) {
+        if (!latest.id || parsed.messages.length !== 1 || parsed.queueItemId) throw new Error("A visible scenario requires its single identified predefined message.");
+        runner.admit({ threadId: parsed.threadId, userMessageId: latest.id, assistantMessageId: parsed.assistantMessageId, text: latest.content, attachmentIds: parsed.attachmentIds ?? [] });
+        runnerAdmission = { threadId: parsed.threadId, assistantMessageId: parsed.assistantMessageId };
+      }
       const admission = controller.admitTurn(
         {
           threadId: parsed.threadId,
@@ -176,6 +184,7 @@ export function registerAssistantStreamIpc(mainWindow: BrowserWindow): void {
       );
       port.once("close", admission.detach);
     } catch (error) {
+      if (runnerAdmission) getVisualRunner()?.admissionFailed(runnerAdmission, error instanceof Error ? error.message : "Chat admission failed.");
       send({
         type: "error",
         message:

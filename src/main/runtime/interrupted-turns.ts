@@ -5,7 +5,7 @@ import { emptyChatProjection, projectChatEvent, visibleProjection } from "../../
 import { evaluateRecordedParts, type RecordedPart } from "../../shared/execution-trace";
 import { loadTurnEvents, recordTurnEvent } from "../db/turn-events";
 import type { Finalization } from "./controller";
-import { turnEnvelopeSchema } from "./turn-envelope";
+import { turnEnvelopeSchema, type TurnEnvelope } from "./turn-envelope";
 import { liveById } from "./turn-session";
 
 /** Reconstruct observations only. The controller remains the sole owner that saves final replies. */
@@ -83,6 +83,21 @@ export function interruptedFinalizations(database: DatabaseSync): Finalization[]
   return recovered;
 }
 
+/**
+ * §10.2: a model exchange still `running` for a recovered turn was cut off by the restart. Mark it `incomplete`
+ * so the inspector does not show a live call that will never settle. Returns the number of rows closed.
+ */
+export function closeInterruptedExchanges(database: DatabaseSync, turnId: string): number {
+  return Number(
+    database
+      .prepare(
+        `UPDATE turn_events SET payload_json=json_set(payload_json,'$.status','incomplete')
+         WHERE turn_id=? AND kind='model_exchange' AND json_extract(payload_json,'$.status')='running'`,
+      )
+      .run(turnId).changes,
+  );
+}
+
 /** Persist a human decision on a recovered card; a vanished in-memory waiter must not lose its result. */
 export function settleRecoveredApprovalProjection(
   database: DatabaseSync,
@@ -90,6 +105,7 @@ export function settleRecoveredApprovalProjection(
   threadId: string,
   result: ActionResult,
 ): void {
+  if (result.operationId !== operationId) return;
   const rows = database
     .prepare("SELECT id,content_json FROM messages WHERE thread_id=? AND role='assistant' AND instr(content_json,?)>0")
     .all(threadId, operationId);
@@ -153,4 +169,56 @@ export function settleRecoveredApprovalProjection(
       throw error;
     }
   }
+}
+
+/** Read the durable handoff after projection, including a crash before queue release.
+ * Only a matching interrupted row and saved recovered reply with fully settled observations qualify.
+ */
+export function settledRecoveredApprovalTurns(database: DatabaseSync): TurnEnvelope[] {
+  const rows = database.prepare(`
+    SELECT final.payload_json,final.turn_id,final.thread_id,final.message_id,queue.id AS queue_id,
+      settled.payload_json AS settlement_json,settled.id AS settlement_id
+    FROM turn_events AS final
+    JOIN queued_turns AS queue ON queue.turn_id=final.turn_id AND queue.thread_id=final.thread_id
+      AND queue.status='interrupted' AND queue.released=0
+    JOIN turn_events AS settled ON settled.turn_id=final.turn_id AND settled.thread_id=final.thread_id
+      AND settled.message_id=final.message_id AND settled.kind='tool_result'
+      AND instr(settled.id,final.turn_id || ':approval-settled:')=1
+    WHERE final.kind='finalization' AND json_extract(final.payload_json,'$.state')='saved'
+      AND json_extract(final.payload_json,'$.stop')='paused'
+    ORDER BY final.created_at LIMIT 100
+  `).all();
+  const turns = new Map<string, TurnEnvelope>();
+  const terminal = (result: ActionResult): boolean =>
+    ["success", "denied", "cancelled"].includes(result.status) &&
+    !["effect_uncertain", "receipt_failed", "needs_review", "needs_reconciliation"].includes(result.code ?? "");
+  for (const row of rows) {
+    try {
+      const final = JSON.parse(String(row.payload_json)) as Partial<Finalization>;
+      const parsed = turnEnvelopeSchema.safeParse(final.envelope);
+      if (!parsed.success || !Array.isArray(final.content)) continue;
+      const envelope = parsed.data;
+      if (envelope.queueItemId !== row.queue_id || envelope.threadId !== row.thread_id ||
+        envelope.turnId !== row.turn_id || envelope.assistantMessageId !== row.message_id) continue;
+      const settlement = JSON.parse(String(row.settlement_json)) as { content?: string; toolCallId?: string };
+      const result = actionResultSchema.safeParse(JSON.parse(settlement.content ?? "null"));
+      if (!result.success || !terminal(result.data) || !result.data.operationId ||
+        row.settlement_id !== `${envelope.turnId}:approval-settled:${result.data.operationId}`) continue;
+      let matched = false;
+      const settled = final.content.every((part: unknown) => {
+        if (!part || typeof part !== "object" || !("type" in part) || part.type !== "tool-call") return true;
+        const tool = part as { result?: unknown; toolCallId?: string };
+        const observed = actionResultSchema.safeParse(tool.result);
+        if (!observed.success || !terminal(observed.data)) return false;
+        if (observed.data.operationId === result.data.operationId && tool.toolCallId === settlement.toolCallId &&
+          observed.data.status === result.data.status && observed.data.action === result.data.action &&
+          observed.data.receiptId === result.data.receiptId) matched = true;
+        return true;
+      });
+      if (settled && matched) turns.set(envelope.turnId, envelope);
+    } catch {
+      // Missing or inconsistent evidence never releases interrupted work.
+    }
+  }
+  return [...turns.values()];
 }

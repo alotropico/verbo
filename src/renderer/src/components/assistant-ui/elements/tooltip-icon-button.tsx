@@ -19,11 +19,12 @@ export type TooltipIconButtonProps = Omit<
 export const TooltipIconButton = forwardRef<
   HTMLButtonElement,
   TooltipIconButtonProps
->(({ children, tooltip, side = "bottom", className, ...rest }, ref) => {
+>(({ children, tooltip, side = "bottom", size = 24, className, ...rest }, ref) => {
   return (
     <Tooltip label={tooltip} position={side}>
       <ActionIcon
         {...rest}
+        size={size}
         variant="transparent"
         className={cx("aui-button-icon", styles.root, className)}
         ref={ref}

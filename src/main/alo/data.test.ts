@@ -110,9 +110,8 @@ it("settings, Memory context, files, review and confirmation work without Verbo 
     id: "environment.platform",
   });
   const context = { actor: "ui" as const, threadId: "thread" };
-  expect((await registry.invoke("files.create", { path: "notes:/note.md", kind: "file", content: "before" }, context)).status).toBe(
-    "success",
-  );
+  const created = await registry.invoke("files.create", { path: "notes:/note.md", kind: "file", content: "before" }, context);
+  expect(created, JSON.stringify(created)).toMatchObject({ status: "success" });
   const edit = await registry.invoke("files.edit", { path: "notes:/note.md", mode: "full", content: "after" }, context);
   expect(edit.status).toBe("requires_confirmation");
   const input = {

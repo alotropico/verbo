@@ -1,3 +1,5 @@
+import { AsyncResource } from "node:async_hooks";
+
 type Job = {
   priority: number;
   order: number;
@@ -44,6 +46,8 @@ export function createRequestGate(): RequestGate {
         return;
       }
       let started = false;
+      // A queued task belongs to its caller, not to the previous job that pumps it.
+      const runTask = AsyncResource.bind(task);
       const onAbort = (): void => {
         if (started) return;
         const index = pending.indexOf(job);
@@ -60,7 +64,7 @@ export function createRequestGate(): RequestGate {
             reject(signal.reason);
             return Promise.resolve();
           }
-          return Promise.resolve().then(task).then(resolve, reject);
+          return Promise.resolve().then(runTask).then(resolve, reject);
         },
       };
       signal?.addEventListener("abort", onAbort, { once: true });

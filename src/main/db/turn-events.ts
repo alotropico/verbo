@@ -30,6 +30,7 @@ const toolResultPayload = z
     toolName: z.string().min(1).max(128),
     content: z.string(),
     toolCallId: z.string().min(1).max(128).optional(),
+    guard: z.object({ priorToolCallId: z.string().min(1).max(128), stateRevision: z.number().int().nonnegative() }).strict().optional(),
     attribution: attributionSchema.optional(),
   })
   .strict();
@@ -110,7 +111,7 @@ export function loadTurnEvents(
   const rows = database
     .prepare(
       `SELECT seq, kind, payload_json, created_at, attribution_json
-       FROM turn_events WHERE message_id = ? ORDER BY seq ASC`,
+       FROM turn_events WHERE message_id = ? AND kind NOT IN ('model_exchange','exchange_trace') ORDER BY seq ASC`,
     )
     .all(messageId) as EventRow[];
   const events: StoredEvent[] = [];

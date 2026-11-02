@@ -122,6 +122,26 @@ describe("versioned workflows (v1 and v2)", () => {
     expect(checkpoint.outputs["web-lookup"]).toBeUndefined();
   });
 
+  it("allows vault discovery, content search and paging without admitting mutations or CLI passthrough", () => {
+    const local = createWorkflowRegistry()
+      .get("conversational", 2)
+      .steps.find((step) => step.id === "local-lookup");
+    if (local?.type !== "agent") throw new Error("expected local lookup");
+    const { policy } = resolveCTS({
+      invocationId: "vault-lookup",
+      agentId: "commander",
+      capabilities: local.capabilities,
+      ceiling: { modules: ["files", "obsidian", "memory", "environment", "projects"], actions: [] },
+      sources: [],
+    });
+    expect(policy.allowed.actions).toEqual(
+      expect.arrayContaining(["files.scopes", "files.search", "files.next", "files.read", "obsidian.read"]),
+    );
+    expect(policy.allowed.modules).toEqual([]);
+    expect(policy.allowed.actions).not.toEqual(expect.arrayContaining(["obsidian.cli"]));
+    expect(policy.allowed.actions.some((action) => /\.(create|edit|move|rename|delete|trash)$/u.test(action))).toBe(false);
+  });
+
   it("executes conversational v2 clarify branch", async () => {
     const registry = createWorkflowRegistry();
     const v2 = registry.get("conversational", 2);

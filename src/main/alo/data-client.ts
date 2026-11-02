@@ -5,7 +5,7 @@ import type { ActionResult } from "../../shared/action-contract";
 import type { MemoryFailure, MemoryStore, MemorySuccess } from "../db/memory";
 import type { RootStore } from "../db/registered-roots";
 import type { ScopeStore } from "../db/scopes";
-import { aloCallSync } from "./client";
+import { aloCall, aloCallSync } from "./client";
 import { aloContext } from "./context";
 import type { BridgeRequest } from "./contracts";
 
@@ -19,6 +19,19 @@ export function aloData<T>(
     args,
     context: { actor: "ui", threadId },
   });
+  return dataResult<T>(method, result);
+}
+
+/** Presentation reads must not block Electron's main event loop on an owner process. */
+export async function aloDataAsync<T>(
+  method: BridgeRequest["method"],
+  args: unknown = {},
+  threadId = "alo-settings",
+): Promise<T> {
+  return dataResult<T>(method, await aloCall({ method, args, context: { actor: "ui", threadId } }, AbortSignal.timeout(10_000)));
+}
+
+function dataResult<T>(method: BridgeRequest["method"], result: unknown): T {
   if (
     method !== "operations.decide" &&
     result &&

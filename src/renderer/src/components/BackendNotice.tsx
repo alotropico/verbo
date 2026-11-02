@@ -16,7 +16,7 @@ export function BackendNotice({
   return (
     <StatusMessage
       className={styles.notice}
-      display="outline"
+      display="plain"
       size="sm"
       tone={notice.severity}
     >
@@ -45,7 +45,7 @@ export function FinalizationNotice({
   return (
     <StatusMessage
       className={styles.notice}
-      display="outline"
+      display="plain"
       size="sm"
       tone="error"
     >

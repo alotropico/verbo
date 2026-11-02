@@ -2,21 +2,10 @@ import type { ActionResult } from "./action-contract";
 import type { ChatSettings } from "./config";
 import type { BackendNotice } from "./backend-notice";
 import type { ExecutionTrace } from "./execution-trace";
-import type {
-  WorkflowStage,
-  ExecutionSummary,
-  RoutingStage,
-  WorkflowAttribution,
-} from "./workflows";
+import type { GuardEvidence } from "./model-exchange";
+import type { WorkflowStage, ExecutionSummary, RoutingStage, WorkflowAttribution } from "./workflows";
 
-export type ChatTurnStop =
-  | "completed"
-  | "paused"
-  | "cancelled"
-  | "limit"
-  | "capacity"
-  | "no_progress"
-  | "failed";
+export type ChatTurnStop = "completed" | "paused" | "cancelled" | "limit" | "capacity" | "no_progress" | "failed";
 
 export const USER_ABORT_NOTICE = "You stopped this reply.";
 
@@ -81,6 +70,10 @@ export type ChatEvent = (
       args: unknown;
       result: ActionResult;
       attribution?: WorkflowAttribution;
+      startedAt?: number;
+      finishedAt?: number;
+      durationMs?: number;
+      guard?: GuardEvidence;
     }
   | {
       type: "approval";
@@ -99,6 +92,8 @@ export type ChatEvent = (
       reporting?: boolean;
       resultReadyAt?: number;
       stop?: ChatTurnStop;
+      replyProducer?: "conversational" | "responder" | "controller";
+      replyInvocationId?: string;
     }
   | { type: "execution_trace"; trace: ExecutionTrace }
   | { type: "local_command"; newThread?: boolean; openMemory?: boolean }
@@ -123,8 +118,5 @@ export type LatestInteraction = {
 };
 
 export type AssistantAI = {
-  streamChat(
-    request: ChatRequest,
-    onEvent: (event: ChatEvent) => void,
-  ): () => void;
+  streamChat(request: ChatRequest, onEvent: (event: ChatEvent) => void): () => void;
 };

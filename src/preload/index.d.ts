@@ -71,6 +71,14 @@ type MemoryMutation = (
 ) & { usage: MemoryUsage };
 
 type VerboApi = {
+  diagnostics: {
+    onChanged: (listener: () => void) => () => void;
+    status: () => Promise<import("../shared/diagnostic-settings").DiagnosticStatus>;
+    configure: (input: import("../shared/diagnostic-settings").DiagnosticSettingsPatch) => Promise<import("../shared/diagnostic-settings").DiagnosticStatus>;
+    clear: () => Promise<import("../shared/diagnostic-settings").DiagnosticStatus & { deletedRows: number; protectedTurns: number }>;
+    exchanges: (identity: { threadId: string; messageId: string }) => Promise<import("../shared/model-exchange").ExchangeInspection>;
+  };
+  runner: import("../shared/visual-runner").VisualRunnerApi;
   notifications: {
     onReply: (listener: () => void) => () => void;
   };

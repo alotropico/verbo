@@ -1,5 +1,5 @@
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./config";
-import { chatSettingsSchema } from "./storage-ipc";
+import { chatSettingsSchema, inferenceRoleSchema } from "./storage-ipc";
 
 export const CONTEXT_PRESETS = [
   2048, 4096, 8192, 16384, 32768, 65536, 131072,
@@ -75,7 +75,15 @@ export function recoverSettings(raw: unknown): SettingsRecovery {
       ? raw.keepAlive
       : DEFAULT_CHAT_SETTINGS.keepAlive;
 
-  return { settings: { model, think, temperature, numCtx, keepAlive }, issues };
+  const roles: NonNullable<ChatSettings["roles"]> = {};
+  if (isRecord(raw.roles)) {
+    for (const [id, value] of Object.entries(raw.roles).slice(0, 64)) {
+      const role = inferenceRoleSchema.safeParse(value);
+      if (/^[a-z][a-z0-9-]{0,79}$/u.test(id) && role.success) roles[id] = role.data;
+      else issues.push(`Saved role ${id.slice(0, 80)} was invalid; other roles were kept.`);
+    }
+  }
+  return { settings: { model, think, temperature, numCtx, keepAlive, ...(Object.keys(roles).length ? { roles } : {}) }, issues };
 }
 
 export function contextChoices(

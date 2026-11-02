@@ -11,8 +11,11 @@ import type { CommandMetadata } from "../../../shared/command-metadata";
 import type { ReceiptEvidence, ReferenceExcerpt } from "./task-projection";
 import type { ProjectRoutingProjection } from "./project-projector";
 import type { CapabilityAvailability } from "../routing";
+import type { RuntimeFact } from "./runtime-facts";
+import type { ClosingTask } from "../../runtime/prelimit-closing";
 
-export type PreparationPurpose = "routing" | "decision" | "conversational" | "writer" | "commander" | "responder" | "repair" | "compat";
+export type PreparationPurpose =
+  "routing" | "decision" | "conversational" | "writer" | "commander" | "responder" | "repair" | "closing" | "compat";
 
 export type RoutingPreparationRequest = {
   purpose: "routing";
@@ -102,6 +105,8 @@ export type CommanderPreparationRequest = {
   stepContext?: ContextPatch;
   capabilities?: CapabilityPatch;
   ceiling?: CapabilityGrant;
+  /** Main-owned exact-action restriction, intersected after ordinary role/workflow admission. */
+  actionCeiling?: readonly string[];
   trustedInstructions?: string;
   sources?: ContextSource[];
   invocationId?: string;
@@ -174,6 +179,7 @@ export type PreparationRequest =
   | CommanderPreparationRequest
   | ResponderPreparationRequest
   | RepairPreparationRequest
+  | { purpose: "closing"; menu: ClosingTask; invocationId?: string }
   | CompatPreparationRequest;
 
 export type PreparedPackage<T = unknown> = {
@@ -192,4 +198,5 @@ export type PreparedPackage<T = unknown> = {
   omissions?: Record<string, number>;
   renderValue?: (history: readonly ContextMessage[]) => unknown;
   terminalOutput?: (result: ActionResult) => T | undefined;
+  runtimeFacts?: RuntimeFact[];
 };

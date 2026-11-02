@@ -13,6 +13,22 @@ const call = (): Promise<unknown[]> =>
   streamOllamaTurn([{ role: "user", content: "hi" }], DEFAULT_CHAT_SETTINGS, new AbortController().signal, () => undefined);
 
 describe("Ollama tool-call parse failures", () => {
+  it.each([
+    ["XML syntax error on line 3", "model_tool_call_parse"],
+    ["model unavailable", "model_provider_error"],
+  ])("classifies a streamed provider error (%s) without retrying", async (message, code) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: message }) + "\n"));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(call()).rejects.toMatchObject({ code });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("classifies a provider tool decoder failure separately from invalid workflow output", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{"error":"XML syntax error on line 3"}', { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const failure: unknown = await call().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: "model_tool_call_parse", summary: expect.stringContaining("could not decode a tool call") });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it("reports a parser failure without an unbudgeted generation or sampling change", async () => {
     const fetchMock = vi
       .fn()

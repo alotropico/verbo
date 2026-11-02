@@ -20,6 +20,7 @@ type Session = {
 
 const sessions = new Map<string, Session>();
 const byThread = new Map<string, string>();
+export function liveTurnIds(): string[] { return [...sessions.keys()]; }
 const eventListeners = new Set<(turnId: string, event: ChatEvent) => void>();
 let cancelHandler: ((turnId: string) => void) | null = null;
 

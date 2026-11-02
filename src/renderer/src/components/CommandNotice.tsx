@@ -24,7 +24,7 @@ export function CommandNotice(): ReactElement | null {
           Dismiss
         </button>
       }
-      display="outline"
+      display="plain"
       size="sm"
       tone={current.status === "error" ? "error" : "success"}
     >

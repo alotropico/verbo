@@ -18,7 +18,8 @@ import {
   Textarea,
   TextInput,
 } from "@mantine/core";
-import { startTransition, useCallback, useEffect, useState, type ReactElement } from "react";
+import { useCallback, useDeferredValue, useEffect, type ReactElement } from "react";
+import { useSettingsResource } from "@/hooks/use-settings-resource";
 import {
   applicationRegistrationSchema,
   type EntitySettings,
@@ -549,7 +550,12 @@ export function EntityCommandSettings({
 }: {
   module: "projects" | "software";
 }): ReactElement {
-  const [data, setData] = useState<EntitySettings | null>(null);
+  const { data: snapshot, error: loadError, reload } = useSettingsResource<EntitySettings>(
+    "entities/registrations",
+    () => window.verbo.commands.entities(),
+  );
+  // Keep the large table render interruptible while the shared resource rejects stale loads.
+  const data = useDeferredValue(snapshot, null);
   const [error, setError] = useSettingsDraft(`${module}/error`, "");
   const [alias, setAlias] = useSettingsDraft(`${module}/alias`, "");
   const [busy, setBusy] = useSettingsDraft(`${module}/busy`, false);
@@ -557,24 +563,10 @@ export function EntityCommandSettings({
     "software/manual-open",
     false,
   );
-  const load = useCallback((): void => {
-    void window.verbo.commands
-      .entities()
-      .then((result) => {
-        // A large project table renders as a transition so it is time-sliced instead of one long task.
-        startTransition(() => setData(result));
-        setError("");
-      })
-      .catch(() => setError("Registrations could not be loaded."));
-  }, [setData, setError]);
+  const load = useCallback((): void => { void reload(); }, [reload]);
   const changed = useCallback((): void => {
     window.dispatchEvent(new Event("verbo:entities-changed"));
   }, []);
-  useEffect(() => {
-    load();
-    window.addEventListener("verbo:entities-changed", load);
-    return () => window.removeEventListener("verbo:entities-changed", load);
-  }, [load]);
   return (
     <SettingsSection
       title={module === "software" ? "Applications" : "Projects"}
@@ -589,7 +581,13 @@ export function EntityCommandSettings({
           {error}
         </StatusMessage>
       ) : null}
-      {!data && !error ? (
+      {loadError ? (
+        <StatusMessage display="plain" tone="error">
+          Registrations could not be loaded.
+          <Button variant="subtle" size="xs" onClick={load}>Retry loading registrations</Button>
+        </StatusMessage>
+      ) : null}
+      {!data && !loadError ? (
         <Text size="sm" c="dimmed">
           Loading registrations…
         </Text>

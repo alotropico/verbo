@@ -1,15 +1,9 @@
-import {
-  conversationalWorkflowV1,
-  conversationalWorkflowV2,
-} from "./definitions/conversational";
-import {
-  commanderWorkflowV1,
-  commanderWorkflowV2,
-} from "./definitions/commander";
+import { conversationalWorkflowV1, conversationalWorkflowV2 } from "./definitions/conversational";
+import { commanderWorkflowV1, commanderWorkflowV2 } from "./definitions/commander";
 import { obsidianWorkflow } from "./definitions/obsidian";
 import { validateWorkflow } from "./validate";
 import { createSchemaRegistry, type SchemaRegistry } from "./schemas";
-import type { WorkflowDefinition } from "./definition";
+import { computeWorkflowDefinitionHash, type WorkflowDefinition } from "./definition";
 import { MODEL_PROFILES } from "../agents/profiles";
 
 export function createWorkflowRegistry(
@@ -21,11 +15,14 @@ export function createWorkflowRegistry(
     obsidianWorkflow,
   ],
   schemas: SchemaRegistry = createSchemaRegistry(),
+  modelProfileIds: string[] = Object.keys(MODEL_PROFILES),
 ): {
   get(id: string, version?: number): WorkflowDefinition;
+  hash(id: string, version?: number): string;
   cards: () => {
     id: string;
     version: number;
+    definitionHash: string;
     description: string;
     routing: string;
   }[];
@@ -35,18 +32,19 @@ export function createWorkflowRegistry(
   };
 } {
   const byKey = new Map<string, WorkflowDefinition>();
+  const hashByKey = new Map<string, string>();
   for (const definition of definitions) {
     const key = `${definition.id}@${definition.version}`;
     if (byKey.has(key)) throw new Error(`Duplicate workflow version: ${key}`);
     byKey.set(key, definition);
+    hashByKey.set(key, computeWorkflowDefinitionHash(definition));
   }
-  const find = (id: string, version: number): WorkflowDefinition | undefined =>
-    byKey.get(`${id}@${version}`);
+  const find = (id: string, version: number): WorkflowDefinition | undefined => byKey.get(`${id}@${version}`);
   for (const definition of definitions)
     validateWorkflow(definition, {
       schemas,
       workflow: find,
-      modelProfiles: Object.keys(MODEL_PROFILES),
+      modelProfiles: modelProfileIds,
     });
   return {
     get(id: string, version?: number): WorkflowDefinition {
@@ -60,6 +58,10 @@ export function createWorkflowRegistry(
       if (!definition) throw new Error("Workflow version is unavailable.");
       return structuredClone(definition);
     },
+    hash(id: string, version?: number): string {
+      const def = this.get(id, version);
+      return hashByKey.get(`${def.id}@${def.version}`) ?? computeWorkflowDefinitionHash(def);
+    },
     cards: () => {
       const latestById = new Map<string, WorkflowDefinition>();
       for (const d of definitions) {
@@ -68,14 +70,13 @@ export function createWorkflowRegistry(
           latestById.set(d.id, d);
         }
       }
-      return Array.from(latestById.values()).map(
-        ({ id, version, description, routing }) => ({
-          id,
-          version,
-          description,
-          routing,
-        }),
-      );
+      return Array.from(latestById.values()).map(({ id, version, description, routing }) => ({
+        id,
+        version,
+        definitionHash: hashByKey.get(`${id}@${version}`) ?? computeWorkflowDefinitionHash(byKey.get(`${id}@${version}`)!),
+        description,
+        routing,
+      }));
     },
     schemas,
   };

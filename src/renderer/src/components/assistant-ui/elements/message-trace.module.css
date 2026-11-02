@@ -1,0 +1,21 @@
+.mark {
+  align-items: center;
+  block-size: rem(14px);
+  color: var(--muted-foreground);
+  display: inline-flex;
+  flex: none;
+  inline-size: rem(14px);
+  justify-content: center;
+}
+
+.mark[data-severity="error"] {
+  color: var(--destructive);
+}
+
+.mark[data-severity="success"] {
+  color: var(--success);
+}
+
+.mark[data-severity="warning"] {
+  color: var(--warning);
+}

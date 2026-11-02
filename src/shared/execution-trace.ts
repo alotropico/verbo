@@ -1,42 +1,15 @@
 import { z } from "zod";
-import {
-  actionResultSchema,
-  type ActionResult,
-  type ActionSubject,
-  type ActivityCategory,
-} from "./action-contract";
-import {
-  routingStageSchema,
-  stageEventSchema,
-  type ExecutionStatus,
-} from "./workflows";
+import { actionResultSchema, type ActionResult, type ActionSubject, type ActivityCategory } from "./action-contract";
+import { routingStageSchema, stageEventSchema, type ExecutionStatus } from "./workflows";
+import type { GuardEvidence } from "./model-exchange";
+import { redactDiagnostics } from "./diagnostic-redaction";
 
 export const EXECUTION_TRACE_VERSION = 1 as const;
 
-export const traceLifecycles = [
-  "pending",
-  "running",
-  "waiting",
-  "finished",
-] as const;
-export const traceOutcomes = [
-  "succeeded",
-  "blocked",
-  "failed",
-  "partial",
-  "cancelled",
-  "skipped",
-  "uncertain",
-  "unverified",
-] as const;
-export const traceSeverities = [
-  "success",
-  "warning",
-  "error",
-  "muted",
-  "info",
-] as const;
-export const traceDispositions = ["executed", "reused", "unattempted"] as const;
+export const traceLifecycles = ["pending", "running", "waiting", "finished"] as const;
+export const traceOutcomes = ["succeeded", "blocked", "failed", "partial", "cancelled", "skipped", "uncertain", "unverified"] as const;
+export const traceSeverities = ["success", "warning", "error", "muted", "info"] as const;
+export const traceDispositions = ["executed", "reused", "blocked", "rejected", "unattempted"] as const;
 export const traceReadiness = ["working", "reporting", "ready"] as const;
 
 export type TraceLifecycle = (typeof traceLifecycles)[number];
@@ -48,12 +21,19 @@ export type TraceReadiness = (typeof traceReadiness)[number];
 const correlationSchema = z
   .object({
     executionId: z.string().max(128).optional(),
+    workflowId: z.string().max(80).optional(),
+    definitionVersion: z.number().int().positive().optional(),
+    definitionHash: z.string().max(64).optional(),
     stepRunId: z.string().max(128).optional(),
     stepId: z.string().max(80).optional(),
     invocationId: z.string().max(128).optional(),
+    agentId: z.string().max(40).optional(),
+    modelProfileId: z.string().max(80).optional(),
     toolCallId: z.string().max(128).optional(),
     receiptId: z.string().max(128).optional(),
     attemptId: z.string().max(128).optional(),
+    priorToolCallId: z.string().max(128).optional(),
+    stateRevision: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -78,11 +58,38 @@ export const traceNodeSchema = z
     reasonCategory: z.string().max(40).optional(),
     reasonCode: z.string().max(64).optional(),
     summary: z.string().max(2000).optional(),
+    startedAt: z.number().optional(),
+    finishedAt: z.number().optional(),
+    durationMs: z.number().int().nonnegative().optional(),
+    toolName: z.string().max(160).optional(),
+    actionId: z.string().max(160).optional(),
+    argsJson: z.string().max(4000).optional(),
+    detailJson: z.string().max(4000).optional(),
+    resolution: z.object({
+      scope: z.string().max(1024).optional(),
+      origin: z.enum(["explicit", "unique-kind", "unique", "default"]).optional(),
+      argsJson: z.string().max(4000).optional(),
+      argumentSource: z.literal("owner-admission").optional(),
+    }).strict().optional(),
     activity: z.enum(["search", "read", "change", "other"]).optional(),
     support: z.enum(["requested", "discovery"]).optional(),
     effect: z.enum(["completed", "none", "uncertain"]),
     child: z.boolean().optional(),
     superseded: z.boolean().optional(),
+    /** Paging facts from the full result, captured before `detailJson` is clipped: a page is not a total. */
+    collection: z
+      .object({
+        returned: z.number().int().nonnegative().optional(),
+        hasMore: z.boolean(),
+        total: z.number().int().nonnegative().optional(),
+      })
+      .strict()
+      .optional(),
+    /** Web providers that were tried and not used (sequential fallback diagnostics). */
+    providerIssues: z
+      .array(z.object({ engine: z.string().max(40), outcome: z.string().max(40) }).strict())
+      .max(8)
+      .optional(),
     subjects: z
       .array(
         z
@@ -155,19 +162,16 @@ function reportLabel(label: string): string {
 }
 
 /** Keep turn phases as peers, including traces saved before this presentation. */
-export function normalizeTracePresentation(
-  trace: ExecutionTrace,
-): ExecutionTrace {
+export function normalizeTracePresentation(trace: ExecutionTrace): ExecutionTrace {
   const workflowLabels: Record<string, string> = {
     commander: "Commands",
     conversational: "Conversation",
     obsidian: "Notes",
   };
-  return {
+  return redactDiagnostics({
     ...trace,
     nodes: trace.nodes.map((node) => {
-      if (node.kind === "step")
-        return { ...node, label: reportLabel(node.label) };
+      if (node.kind === "step") return { ...node, label: reportLabel(node.label) };
       if (node.kind === "call") return node;
       const phase = { ...node };
       delete phase.parentId;
@@ -178,11 +182,10 @@ export function normalizeTracePresentation(
             ? "Decision"
             : node.kind === "reply"
               ? "Reply"
-              : (workflowLabels[node.label.toLowerCase()] ??
-                reportLabel(node.label)),
+              : (workflowLabels[node.label.toLowerCase()] ?? reportLabel(node.label)),
       };
     }),
-  };
+  });
 }
 
 export type TraceClock = {
@@ -192,30 +195,35 @@ export type TraceClock = {
   reporting?: boolean;
   resultReadyAt?: number;
   assumeReady?: boolean;
-  stop?:
-    | "completed"
-    | "paused"
-    | "cancelled"
-    | "limit"
-    | "capacity"
-    | "no_progress"
-    | "failed";
+  replyProducer?: "conversational" | "responder" | "controller";
+  replyInvocationId?: string;
+  stop?: "completed" | "paused" | "cancelled" | "limit" | "capacity" | "no_progress" | "failed";
 };
 
 export type TraceCallInput = {
   id: string;
+  guard?: GuardEvidence;
   parentId?: string;
   toolName: string;
   order: number;
+  args?: unknown;
   result?: ActionResult;
   child?: boolean;
   uncertainAttempt?: boolean;
   supersedes?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
   attribution?: {
     executionId?: string;
+    workflowId?: string;
+    definitionVersion?: number;
+    definitionHash?: string;
     stepRunId?: string;
     stepId?: string;
     invocationId?: string;
+    agentId?: string;
+    modelProfileId?: string;
     attemptId?: string;
   };
 };
@@ -229,53 +237,33 @@ export type TraceStageInput = {
   parentId?: string;
   executionId?: string;
   workflowId?: string;
+  definitionVersion?: number;
+  definitionHash?: string;
   stepId?: string;
   summary?: string;
+  reasonCode?: string;
+  agentId?: string;
   modelProfileId?: string;
   invocationId?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
 };
 
-const LIMITS = new Set([
-  "too_large",
-  "capacity",
-  "match_count",
-  "limit",
-  "command_limit",
-  "turn_limit",
-]);
-const FORBIDDEN = new Set([
-  "denied",
-  "write_denied",
-  "read_denied",
-  "outside_scope",
-  "protected",
-  "invocation_forbidden",
-  "wrong_thread",
-]);
+const LIMITS = new Set(["too_large", "capacity", "match_count", "limit", "command_limit", "turn_limit"]);
+const FORBIDDEN = new Set(["denied", "write_denied", "read_denied", "outside_scope", "protected", "invocation_forbidden", "wrong_thread"]);
 const UNSUPPORTED = new Set([
   "not_supported",
   "unsupported",
   "use_move",
   "unknown_action",
+  "unknown_tool",
   "ambiguous_command",
   "obsidian_unqualified",
 ]);
-const INVALID = new Set([
-  "invalid_args",
-  "invalid",
-  "invalid_reference",
-  "invalid_json",
-  "invalid_query",
-  "malformed",
-  "encoding",
-]);
+const INVALID = new Set(["invalid_args", "invalid", "invalid_reference", "invalid_json", "invalid_query", "malformed", "encoding"]);
 const UNCERTAIN = new Set(["effect_uncertain", "receipt_failed"]);
-const EXECUTOR = new Set([
-  "execution_failed",
-  "interrupted",
-  "failed",
-  "trash_failed",
-]);
+const EXECUTOR = new Set(["execution_failed", "interrupted", "failed", "trash_failed"]);
 const CONSTRAINT = new Set([
   "collision",
   "cycle",
@@ -301,20 +289,9 @@ export function activityForCommand(input: {
   effect?: "read" | "write" | "launch" | "process";
   kind?: "read" | "mutation";
 }): ActivityCategory | undefined {
-  if (
-    input.id === "capabilities.search" ||
-    input.id === "capabilities.list" ||
-    input.id.endsWith(".search")
-  )
-    return "search";
+  if (input.id === "capabilities.search" || input.id === "capabilities.list" || input.id.endsWith(".search")) return "search";
   if (input.id === "capabilities.describe") return "read";
-  const effect =
-    input.effect ??
-    (input.kind === "read"
-      ? "read"
-      : input.kind === "mutation"
-        ? "write"
-        : undefined);
+  const effect = input.effect ?? (input.kind === "read" ? "read" : input.kind === "mutation" ? "write" : undefined);
   if (effect === "write") return "change";
   if (effect === "read") return "read";
   if (effect === "launch" || effect === "process") return "other";
@@ -333,24 +310,27 @@ type Classified = {
 function severityFor(outcome: TraceOutcome): TraceSeverity {
   if (outcome === "succeeded") return "success";
   if (outcome === "failed") return "error";
-  if (outcome === "blocked" || outcome === "partial" || outcome === "uncertain")
-    return "warning";
+  if (outcome === "blocked" || outcome === "partial" || outcome === "uncertain") return "warning";
   if (outcome === "unverified") return "info";
   return "muted";
 }
 
 /** One classification of a recorded action result. Transport completion is not success. */
-export function classifyActionResult(
-  result: ActionResult,
-  uncertainAttempt = false,
-): Classified {
+export function classifyActionResult(result: ActionResult, uncertainAttempt = false): Classified {
   const code = result.code;
   if (code === "duplicate_feedback") {
-    const underlying = classifyActionResult(
-      { ...result, code: undefined },
-      uncertainAttempt,
-    );
+    const underlying = classifyActionResult({ ...result, code: undefined }, uncertainAttempt);
     return { ...underlying, disposition: "reused", effect: "none" };
+  }
+  if (code === "guard_blocked" || code === "blocked_by_guard") {
+    return {
+      lifecycle: "finished",
+      outcome: "blocked",
+      severity: "warning",
+      disposition: "blocked",
+      reasonCategory: "constraint",
+      effect: "none",
+    };
   }
   if (code === "unattempted") {
     return {
@@ -464,9 +444,7 @@ export function classifyActionResult(
   };
 }
 
-function stageLifecycle(
-  state: string,
-): Pick<TraceNode, "lifecycle" | "outcome" | "severity" | "effect"> {
+function stageLifecycle(state: string): Pick<TraceNode, "lifecycle" | "outcome" | "severity" | "effect"> {
   if (state === "started") {
     return {
       lifecycle: "running",
@@ -480,6 +458,14 @@ function stageLifecycle(
       lifecycle: "finished",
       outcome: "succeeded",
       severity: "success",
+      effect: "none",
+    };
+  }
+  if (state === "partial") {
+    return {
+      lifecycle: "finished",
+      outcome: "partial",
+      severity: "warning",
       effect: "none",
     };
   }
@@ -528,32 +514,24 @@ function callLabel(toolName: string, result: ActionResult | undefined): string {
   if (toolName === "capabilities.search") return "Searching commands";
   if (toolName === "capabilities.list") return "Listing commands";
   if (toolName === "capabilities.describe") return "Reading command details";
-  if (toolName === "actions.invoke" && result?.action)
-    return `Invoking ${result.action}`;
+  if (toolName === "actions.invoke" && result?.action) return `Invoking ${result.action}`;
   if (result?.action) return result.action;
   return toolName || "Command";
 }
 
-function callActivity(
-  toolName: string,
-  result: ActionResult | undefined,
-): ActivityCategory | undefined {
-  if (toolName === "capabilities.search" || toolName === "capabilities.list")
-    return "search";
+function callActivity(toolName: string, result: ActionResult | undefined): ActivityCategory | undefined {
+  if (toolName === "capabilities.search" || toolName === "capabilities.list") return "search";
   if (toolName === "capabilities.describe") return "read";
   if (result?.activity) return result.activity;
   if (result?.action) return activityForCommand({ id: result.action });
   return undefined;
 }
 
-function supportFor(toolName: string): "requested" | "discovery" {
-  return toolName.startsWith("capabilities.") ? "discovery" : "requested";
+function supportFor(toolName: string, result?: ActionResult): "requested" | "discovery" {
+  return toolName.startsWith("capabilities.") && (!result || result.action.startsWith("capabilities.")) ? "discovery" : "requested";
 }
 
-function effectOf(
-  outcome: TraceOutcome,
-  effect: Classified["effect"],
-): Classified["effect"] {
+function effectOf(outcome: TraceOutcome, effect: Classified["effect"]): Classified["effect"] {
   if (outcome === "uncertain") return "uncertain";
   if (outcome === "succeeded" || outcome === "partial") return "completed";
   return effect;
@@ -565,11 +543,7 @@ function rollup(calls: TraceNode[]): TraceOutcome {
   const has = (outcome: TraceOutcome): boolean => outcomes.includes(outcome);
   if (has("uncertain") && has("succeeded")) return "partial";
   if (has("uncertain")) return "uncertain";
-  if (
-    has("succeeded") &&
-    (has("failed") || has("blocked") || has("partial") || has("cancelled"))
-  )
-    return "partial";
+  if (has("succeeded") && (has("failed") || has("blocked") || has("partial") || has("cancelled"))) return "partial";
   if (has("failed")) return "failed";
   if (has("blocked")) return "blocked";
   if (has("partial")) return "partial";
@@ -586,8 +560,7 @@ function applyWorkflowStatus(
   workflowId: string | undefined,
   requested: number,
 ): { lifecycle: TraceLifecycle; outcome: TraceOutcome } {
-  if (status === "cancelled")
-    return { lifecycle: "finished", outcome: "cancelled" };
+  if (status === "cancelled") return { lifecycle: "finished", outcome: "cancelled" };
   if (status === "awaiting_input" || status === "suspended") {
     return {
       lifecycle: "waiting",
@@ -600,8 +573,7 @@ function applyWorkflowStatus(
       outcome: workflowId === "conversational" ? "succeeded" : "blocked",
     };
   }
-  if (status === "failed" && outcome === "succeeded")
-    return { lifecycle: "finished", outcome: "failed" };
+  if (status === "failed" && outcome === "succeeded") return { lifecycle: "finished", outcome: "failed" };
   if (status === "running")
     return {
       lifecycle: "running",
@@ -624,16 +596,10 @@ function countLabel(count: number, singular: string, plural: string): string {
 
 export function activitySummaryText(summary: ActivitySummary): string {
   const figures = [
-    summary.searches
-      ? countLabel(summary.searches, "search", "searches")
-      : undefined,
+    summary.searches ? countLabel(summary.searches, "search", "searches") : undefined,
     summary.reads ? countLabel(summary.reads, "read", "reads") : undefined,
-    summary.changeAttempts
-      ? countLabel(summary.changeAttempts, "change attempt", "change attempts")
-      : undefined,
-    summary.otherCommands
-      ? countLabel(summary.otherCommands, "other command", "other commands")
-      : undefined,
+    summary.changeAttempts ? countLabel(summary.changeAttempts, "change attempt", "change attempts") : undefined,
+    summary.otherCommands ? countLabel(summary.otherCommands, "other command", "other commands") : undefined,
   ].filter((figure): figure is string => Boolean(figure));
   const verb =
     summary.state === "finished"
@@ -658,28 +624,23 @@ export function evaluateTrace(input: {
   workflow?: {
     executionId: string;
     workflowId: string;
+    definitionVersion?: number;
+    definitionHash?: string;
     status: string;
   };
 }): ExecutionTrace {
   const stages = input.stages ?? [];
   const calls = input.calls ?? [];
   const clock = input.clock ?? {};
-  const superseded = new Set(
-    calls.flatMap((call) => (call.supersedes ? [call.supersedes] : [])),
-  );
+  const superseded = new Set(calls.flatMap((call) => (call.supersedes ? [call.supersedes] : [])));
   const nodes: TraceNode[] = [];
   for (const stage of stages) {
     const visual = stageLifecycle(stage.state);
     const technical = [
-      stage.executionId
-        ? { label: "Execution", value: stage.executionId }
-        : undefined,
-      stage.invocationId
-        ? { label: "Invocation", value: stage.invocationId }
-        : undefined,
-      stage.modelProfileId
-        ? { label: "Model profile", value: stage.modelProfileId }
-        : undefined,
+      stage.executionId ? { label: "Execution", value: stage.executionId } : undefined,
+      stage.invocationId ? { label: "Invocation", value: stage.invocationId } : undefined,
+      stage.modelProfileId ? { label: "Model profile", value: stage.modelProfileId } : undefined,
+      stage.definitionHash ? { label: "Definition hash", value: stage.definitionHash } : undefined,
     ].filter((item): item is { label: string; value: string } => Boolean(item));
     nodes.push({
       id: stage.id,
@@ -689,22 +650,25 @@ export function evaluateTrace(input: {
       order: stage.order,
       ...visual,
       disposition: "executed",
+      ...(stage.reasonCode ? { reasonCode: stage.reasonCode } : {}),
       ...(stage.summary ? { summary: stage.summary } : {}),
+      ...(stage.startedAt !== undefined ? { startedAt: stage.startedAt } : {}),
+      ...(stage.finishedAt !== undefined ? { finishedAt: stage.finishedAt } : {}),
+      ...(stage.durationMs !== undefined ? { durationMs: stage.durationMs } : {}),
       ...(technical.length ? { technical } : {}),
       correlation: {
         ...(stage.executionId ? { executionId: stage.executionId } : {}),
+        ...(stage.workflowId ? { workflowId: stage.workflowId } : {}),
+        ...(stage.definitionVersion !== undefined ? { definitionVersion: stage.definitionVersion } : {}),
+        ...(stage.definitionHash ? { definitionHash: stage.definitionHash } : {}),
         ...(stage.stepId ? { stepId: stage.stepId } : {}),
         ...(stage.invocationId ? { invocationId: stage.invocationId } : {}),
+        ...(stage.agentId ? { agentId: stage.agentId } : {}),
+        ...(stage.modelProfileId ? { modelProfileId: stage.modelProfileId } : {}),
       },
     });
   }
-  if (
-    input.workflow &&
-    !nodes.some(
-      (node) =>
-        node.kind === "workflow" && node.id === input.workflow?.executionId,
-    )
-  ) {
+  if (input.workflow && !nodes.some((node) => node.kind === "workflow" && node.id === input.workflow?.executionId)) {
     nodes.push({
       id: input.workflow.executionId,
       kind: "workflow",
@@ -715,17 +679,21 @@ export function evaluateTrace(input: {
       severity: "info",
       disposition: "executed",
       effect: "none",
-      correlation: { executionId: input.workflow.executionId },
+      correlation: {
+        executionId: input.workflow.executionId,
+        workflowId: input.workflow.workflowId,
+        ...(input.workflow.definitionVersion !== undefined ? { definitionVersion: input.workflow.definitionVersion } : {}),
+        ...(input.workflow.definitionHash ? { definitionHash: input.workflow.definitionHash } : {}),
+      },
       technical: [
         { label: "Execution", value: input.workflow.executionId },
         { label: "Workflow", value: input.workflow.workflowId },
+        ...(input.workflow.definitionHash ? [{ label: "Definition hash", value: input.workflow.definitionHash }] : []),
       ],
     });
   }
   calls.forEach((call, index) => {
-    const parsed = call.result
-      ? actionResultSchema.safeParse(call.result)
-      : undefined;
+    const parsed = call.result ? actionResultSchema.safeParse(call.result) : undefined;
     const result = parsed?.success ? parsed.data : call.result;
     const classified = result
       ? classifyActionResult(result, call.uncertainAttempt)
@@ -738,26 +706,33 @@ export function evaluateTrace(input: {
           effect: "none" as const,
         };
     const activity = callActivity(call.toolName, result);
-    const support = supportFor(call.toolName);
+    const support = supportFor(call.toolName, parsed?.success ? parsed.data : undefined);
     const technical = [
       result?.code ? { label: "Reason code", value: result.code } : undefined,
-      result?.receiptId
-        ? { label: "Receipt", value: result.receiptId }
-        : undefined,
-      call.attribution?.attemptId
-        ? { label: "Attempt", value: call.attribution.attemptId }
-        : undefined,
-      call.attribution?.stepRunId
-        ? { label: "Step run", value: call.attribution.stepRunId }
-        : undefined,
+      result?.receiptId ? { label: "Receipt", value: result.receiptId } : undefined,
+      call.attribution?.attemptId ? { label: "Attempt", value: call.attribution.attemptId } : undefined,
+      call.attribution?.stepRunId ? { label: "Step run", value: call.attribution.stepRunId } : undefined,
     ].filter((item): item is { label: string; value: string } => Boolean(item));
+    const argsJson = call.args !== undefined ? JSON.stringify(redactDiagnostics(call.args)).slice(0, 4000) : undefined;
+    const detailJson =
+      result?.detail !== undefined
+        ? redactDiagnostics(result.detail).slice(0, 4000)
+        : result?.data !== undefined
+          ? JSON.stringify(redactDiagnostics(result.data)).slice(0, 4000)
+          : undefined;
+    const collection = result ? collectionFacts(result) : undefined;
+    const providerIssues = result ? providerIssuesOf(result) : undefined;
+    const searchData = result && isRecord(result.data) && isRecord(result.data.search) ? result.data.search : undefined;
+    const searched = searchData && Array.isArray(searchData.searched) ? searchData.searched[0] : undefined;
+    const resolution = traceNodeSchema.shape.resolution.safeParse(isRecord(searched) && typeof searched.scope === "string" ? {
+      scope: searched.scope,
+      ...(typeof searched.resolutionOrigin === "string" ? { origin: searched.resolutionOrigin } : {}),
+      ...(isRecord(searched.resolvedArgs) && JSON.stringify(searched.resolvedArgs).length <= 4000
+        ? { argsJson: JSON.stringify(redactDiagnostics(searched.resolvedArgs)) } : {}),
+    } : undefined);
     nodes.push({
       id: call.id,
-      ...(call.parentId
-        ? { parentId: call.parentId }
-        : call.attribution?.stepRunId
-          ? { parentId: call.attribution.stepRunId }
-          : {}),
+      ...(call.parentId ? { parentId: call.parentId } : call.attribution?.stepRunId ? { parentId: call.attribution.stepRunId } : {}),
       kind: "call",
       label: callLabel(call.toolName, result),
       order: call.order ?? stages.length + index,
@@ -768,6 +743,16 @@ export function evaluateTrace(input: {
       reasonCategory: classified.reasonCategory,
       ...(result?.code ? { reasonCode: result.code } : {}),
       ...(result?.summary ? { summary: result.summary.slice(0, 2000) } : {}),
+      ...(call.startedAt !== undefined ? { startedAt: call.startedAt } : {}),
+      ...(call.finishedAt !== undefined ? { finishedAt: call.finishedAt } : {}),
+      ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+      toolName: call.toolName.slice(0, 160),
+      ...(result?.action ? { actionId: result.action.slice(0, 160) } : {}),
+      ...(argsJson ? { argsJson } : {}),
+      ...(detailJson ? { detailJson } : {}),
+      ...(resolution.success && resolution.data ? { resolution: resolution.data } : {}),
+      ...(collection ? { collection } : {}),
+      ...(providerIssues?.length ? { providerIssues } : {}),
       ...(activity ? { activity } : {}),
       support,
       effect: effectOf(classified.outcome, classified.effect),
@@ -775,23 +760,19 @@ export function evaluateTrace(input: {
       ...(superseded.has(call.id) ? { superseded: true } : {}),
       ...(result?.subjects?.length ? { subjects: result.subjects } : {}),
       correlation: {
-        ...(call.attribution?.executionId
-          ? { executionId: call.attribution.executionId }
-          : {}),
-        ...(call.attribution?.stepRunId
-          ? { stepRunId: call.attribution.stepRunId }
-          : {}),
-        ...(call.attribution?.stepId
-          ? { stepId: call.attribution.stepId }
-          : {}),
-        ...(call.attribution?.invocationId
-          ? { invocationId: call.attribution.invocationId }
-          : {}),
+        ...(call.attribution?.executionId ? { executionId: call.attribution.executionId } : {}),
+        ...(call.attribution?.workflowId ? { workflowId: call.attribution.workflowId } : {}),
+        ...(call.attribution?.definitionVersion !== undefined ? { definitionVersion: call.attribution.definitionVersion } : {}),
+        ...(call.attribution?.definitionHash ? { definitionHash: call.attribution.definitionHash } : {}),
+        ...(call.attribution?.stepRunId ? { stepRunId: call.attribution.stepRunId } : {}),
+        ...(call.attribution?.stepId ? { stepId: call.attribution.stepId } : {}),
+        ...(call.attribution?.invocationId ? { invocationId: call.attribution.invocationId } : {}),
+        ...(call.attribution?.agentId ? { agentId: call.attribution.agentId } : {}),
+        ...(call.attribution?.modelProfileId ? { modelProfileId: call.attribution.modelProfileId } : {}),
         toolCallId: call.id,
+        ...(call.guard ? call.guard : {}),
         ...(result?.receiptId ? { receiptId: result.receiptId } : {}),
-        ...(call.attribution?.attemptId
-          ? { attemptId: call.attribution.attemptId }
-          : {}),
+        ...(call.attribution?.attemptId ? { attemptId: call.attribution.attemptId } : {}),
       },
       ...(technical.length ? { technical } : {}),
     });
@@ -803,12 +784,29 @@ export function evaluateTrace(input: {
         node.kind === "call" &&
         node.parentId === step.id &&
         node.support !== "discovery" &&
-        node.disposition === "executed" &&
+        (node.disposition === "executed" || node.disposition === "blocked") &&
         !node.child &&
         !node.superseded,
     );
     if (children.length === 0) continue;
-    const outcome = rollup(children);
+    const rolled = rollup(children);
+    const stepAlreadyProblem =
+      step.outcome === "failed" ||
+      step.outcome === "blocked" ||
+      step.outcome === "cancelled" ||
+      step.outcome === "partial" ||
+      step.outcome === "uncertain" ||
+      (step.summary !== undefined &&
+        /reached its time limit|stopped before its hard limit|could not decode|no progress|do not fit the context budget/i.test(
+          step.summary,
+        ));
+    const outcome = stepAlreadyProblem
+      ? step.outcome === "succeeded"
+        ? "failed"
+        : step.outcome === "partial" && (rolled === "failed" || rolled === "blocked")
+          ? rolled
+          : step.outcome
+      : rolled;
     const waiting = children.some((node) => node.lifecycle === "waiting");
     const running = children.some((node) => node.lifecycle === "running");
     const index = nodes.indexOf(step);
@@ -826,19 +824,13 @@ export function evaluateTrace(input: {
   }
   const workflowNode = nodes.find((node) => node.kind === "workflow");
   const requested = nodes.filter(
-    (node) =>
-      node.kind === "call" &&
-      node.support !== "discovery" &&
-      node.disposition === "executed" &&
-      !node.child &&
-      !node.superseded,
+    (node) => node.kind === "call" && node.support !== "discovery" && node.disposition === "executed" && !node.child && !node.superseded,
   );
   if (workflowNode) {
     const rolled = rollup(requested);
     const applied = applyWorkflowStatus(
       requested.length ? rolled : "unverified",
-      input.workflow?.status ??
-        (workflowNode.lifecycle === "waiting" ? "awaiting_input" : undefined),
+      input.workflow?.status ?? (workflowNode.lifecycle === "waiting" ? "awaiting_input" : undefined),
       input.workflow?.workflowId ?? workflowNode.label,
       requested.length,
     );
@@ -857,20 +849,10 @@ export function evaluateTrace(input: {
     nodes[index] = next;
   }
 
-  const readiness: TraceReadiness =
-    clock.resultReadyAt || clock.assumeReady
-      ? "ready"
-      : clock.reporting
-        ? "reporting"
-        : "working";
+  const readiness: TraceReadiness = clock.resultReadyAt || clock.assumeReady ? "ready" : clock.reporting ? "reporting" : "working";
   if (clock.reporting || clock.resultReadyAt || clock.assumeReady) {
     const stop = clock.stop;
-    const outcome: TraceOutcome =
-      stop === "cancelled"
-        ? "cancelled"
-        : stop === "failed"
-          ? "failed"
-          : "succeeded";
+    const outcome: TraceOutcome = stop === "cancelled" ? "cancelled" : stop === "failed" ? "failed" : "succeeded";
     const finished = Boolean(clock.resultReadyAt || clock.assumeReady);
     nodes.push({
       id: `${input.turnId}:reply`,
@@ -882,6 +864,14 @@ export function evaluateTrace(input: {
       severity: finished ? severityFor(outcome) : "info",
       disposition: "executed",
       effect: "none",
+      ...(clock.replyProducer
+        ? {
+            correlation: {
+              agentId: clock.replyProducer,
+              ...(clock.replyInvocationId ? { invocationId: clock.replyInvocationId } : {}),
+            },
+          }
+        : {}),
     });
   }
 
@@ -891,12 +881,7 @@ export function evaluateTrace(input: {
     .filter((node) => ["routing", "workflow", "reply"].includes(node.kind))
     .sort((left, right) => left.order - right.order)
     .at(-1);
-  if (
-    readiness !== "ready" &&
-    nodes.length > 0 &&
-    lastPhase?.lifecycle !== "running" &&
-    lastPhase?.lifecycle !== "waiting"
-  ) {
+  if (readiness !== "ready" && nodes.length > 0 && lastPhase?.lifecycle !== "running" && lastPhase?.lifecycle !== "waiting") {
     const routing = stages.findLast((stage) => stage.kind === "routing");
     nodes.push({
       id: `${input.turnId}:handoff`,
@@ -913,21 +898,9 @@ export function evaluateTrace(input: {
 
   const incidents: TraceIncident[] = [];
   for (const node of nodes) {
-    if (
-      node.kind !== "call" ||
-      node.disposition === "reused" ||
-      node.superseded
-    )
-      continue;
-    if (
-      node.outcome !== "blocked" &&
-      node.outcome !== "failed" &&
-      node.outcome !== "partial" &&
-      node.outcome !== "uncertain"
-    )
-      continue;
-    const id =
-      node.correlation?.receiptId ?? node.correlation?.toolCallId ?? node.id;
+    if (node.kind !== "call" || node.disposition === "reused" || node.superseded) continue;
+    if (node.outcome !== "blocked" && node.outcome !== "failed" && node.outcome !== "partial" && node.outcome !== "uncertain") continue;
+    const id = node.correlation?.receiptId ?? node.correlation?.toolCallId ?? node.id;
     if (incidents.some((incident) => incident.id === id)) continue;
     const severity = node.severity === "error" ? "error" : "warning";
     incidents.push({
@@ -937,17 +910,14 @@ export function evaluateTrace(input: {
       lifecycle: readiness === "ready" ? "terminal" : "active",
       code: (node.reasonCode ?? node.outcome).slice(0, 64),
       message: (node.summary ?? node.label).slice(0, 500),
-      relatedIds: node.correlation?.attemptId
-        ? [node.correlation.attemptId]
-        : [],
+      relatedIds: node.correlation?.attemptId ? [node.correlation.attemptId] : [],
     });
   }
 
   const counts = { search: 0, read: 0, change: 0, other: 0 };
   const seen = new Set<string>();
   for (const node of nodes) {
-    if (node.kind !== "call" || node.disposition !== "executed" || node.child)
-      continue;
+    if (node.kind !== "call" || node.disposition !== "executed" || node.child) continue;
     if (!node.activity) continue;
     const key = node.correlation?.toolCallId ?? node.id;
     if (seen.has(key)) continue;
@@ -967,9 +937,7 @@ export function evaluateTrace(input: {
     ...(counts.other ? { otherCommands: counts.other } : {}),
     ...(workMs !== undefined ? { workMs } : {}),
     ...(waitMs > 0 ? { waitMs } : {}),
-    durationAvailable:
-      workMs !== undefined ||
-      (clock.workStartedAt !== undefined && readiness !== "ready"),
+    durationAvailable: workMs !== undefined || (clock.workStartedAt !== undefined && readiness !== "ready"),
   };
   return normalizeTracePresentation(
     executionTraceSchema.parse({
@@ -978,19 +946,12 @@ export function evaluateTrace(input: {
       revision: input.revision ?? nodes.length,
       readiness,
       // Preserve the active/reporting tail even for long bounded traces.
-      nodes:
-        nodes.length > 80
-          ? [...nodes.slice(0, 79), nodes[nodes.length - 1]]
-          : nodes,
+      nodes: nodes.length > 80 ? [...nodes.slice(0, 79), nodes[nodes.length - 1]] : nodes,
       incidents: incidents.slice(0, 30),
       summary,
       timing: {
-        ...(clock.workStartedAt !== undefined
-          ? { workStartedAt: clock.workStartedAt }
-          : {}),
-        ...(clock.resultReadyAt !== undefined
-          ? { resultReadyAt: clock.resultReadyAt }
-          : {}),
+        ...(clock.workStartedAt !== undefined ? { workStartedAt: clock.workStartedAt } : {}),
+        ...(clock.resultReadyAt !== undefined ? { resultReadyAt: clock.resultReadyAt } : {}),
         ...(waitMs > 0 ? { approvalWaitMs: waitMs } : {}),
       },
       ...(input.question ? { question: input.question } : {}),
@@ -1004,8 +965,13 @@ export type RecordedPart = {
   data?: unknown;
   toolCallId?: string;
   toolName?: string;
+  args?: unknown;
   text?: string;
   result?: ActionResult;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
+  guard?: GuardEvidence;
   attribution?: TraceCallInput["attribution"];
 };
 
@@ -1023,8 +989,16 @@ export function evaluateRecordedParts(input: {
   const stages: TraceStageInput[] = [];
   const calls: TraceCallInput[] = [];
   let workflow:
-    { executionId: string; workflowId: string; status: string } | undefined;
+    | {
+        executionId: string;
+        workflowId: string;
+        definitionVersion?: number;
+        definitionHash?: string;
+        status: string;
+      }
+    | undefined;
   let question = input.question;
+  let clock = input.clock;
   let order = 0;
   for (const part of input.parts) {
     if (part.type === "data" && part.name === "routing-stage") {
@@ -1038,7 +1012,13 @@ export function evaluateRecordedParts(input: {
         state: parsed.data.state,
         workflowId: parsed.data.workflowId,
         invocationId: parsed.data.invocationId,
+        agentId: "decider",
         modelProfileId: parsed.data.modelProfileId,
+        ...(parsed.data.reasonCode ? { reasonCode: parsed.data.reasonCode } : {}),
+        ...(parsed.data.summary ? { summary: parsed.data.summary } : {}),
+        ...(parsed.data.startedAt !== undefined ? { startedAt: parsed.data.startedAt } : {}),
+        ...(parsed.data.finishedAt !== undefined ? { finishedAt: parsed.data.finishedAt } : {}),
+        ...(parsed.data.durationMs !== undefined ? { durationMs: parsed.data.durationMs } : {}),
       });
       order += 1;
       continue;
@@ -1047,6 +1027,17 @@ export function evaluateRecordedParts(input: {
       const parsed = stageEventSchema.safeParse(part.data);
       if (!parsed.success) continue;
       const stepId = parsed.data.attribution.stepId;
+      const existing = stages.find((stage) => stage.kind === "step" && stage.id === parsed.data.attribution.stepRunId);
+      if (existing) {
+        existing.state = parsed.data.state;
+        if (parsed.data.label) existing.label = parsed.data.label;
+        if (parsed.data.summary) existing.summary = parsed.data.summary;
+        if (parsed.data.reasonCode) existing.reasonCode = parsed.data.reasonCode;
+        if (parsed.data.startedAt !== undefined) existing.startedAt = parsed.data.startedAt;
+        if (parsed.data.finishedAt !== undefined) existing.finishedAt = parsed.data.finishedAt;
+        if (parsed.data.durationMs !== undefined) existing.durationMs = parsed.data.durationMs;
+        continue;
+      }
       stages.push({
         id: parsed.data.attribution.stepRunId,
         kind: "step",
@@ -1056,42 +1047,43 @@ export function evaluateRecordedParts(input: {
         parentId: parsed.data.attribution.executionId,
         executionId: parsed.data.attribution.executionId,
         workflowId: parsed.data.attribution.workflowId,
+        definitionVersion: parsed.data.attribution.definitionVersion,
+        ...(parsed.data.attribution.definitionHash ? { definitionHash: parsed.data.attribution.definitionHash } : {}),
         stepId,
+        ...(parsed.data.reasonCode ? { reasonCode: parsed.data.reasonCode } : {}),
         ...(parsed.data.summary ? { summary: parsed.data.summary } : {}),
+        agentId: parsed.data.attribution.agentId,
         modelProfileId: parsed.data.attribution.modelProfileId,
         invocationId: parsed.data.attribution.invocationId,
+        ...(parsed.data.startedAt !== undefined ? { startedAt: parsed.data.startedAt } : {}),
+        ...(parsed.data.finishedAt !== undefined ? { finishedAt: parsed.data.finishedAt } : {}),
+        ...(parsed.data.durationMs !== undefined ? { durationMs: parsed.data.durationMs } : {}),
       });
       order += 1;
       continue;
     }
-    if (
-      part.type === "data" &&
-      part.name === "workflow-execution" &&
-      isRecord(part.data)
-    ) {
+    if (part.type === "data" && part.name === "workflow-execution" && isRecord(part.data)) {
       const id = typeof part.data.id === "string" ? part.data.id : "";
-      const workflowId =
-        typeof part.data.workflowId === "string" ? part.data.workflowId : "";
-      const status =
-        typeof part.data.status === "string" ? part.data.status : "";
+      const workflowId = typeof part.data.workflowId === "string" ? part.data.workflowId : "";
+      const status = typeof part.data.status === "string" ? part.data.status : "";
+      const definitionVersion = typeof part.data.definitionVersion === "number" ? part.data.definitionVersion : undefined;
+      const definitionHash = typeof part.data.definitionHash === "string" ? part.data.definitionHash : undefined;
       if (!id || !workflowId) continue;
-      workflow = { executionId: id, workflowId, status };
-      const existing = stages.find(
-        (stage) => stage.kind === "workflow" && stage.id === id,
-      );
+      workflow = {
+        executionId: id,
+        workflowId,
+        ...(definitionVersion !== undefined ? { definitionVersion } : {}),
+        ...(definitionHash ? { definitionHash } : {}),
+        status,
+      };
+      const existing = stages.find((stage) => stage.kind === "workflow" && stage.id === id);
       const questionText =
-        isRecord(part.data.question) &&
-        typeof part.data.question.text === "string"
-          ? part.data.question.text
-          : undefined;
+        isRecord(part.data.question) && typeof part.data.question.text === "string" ? part.data.question.text : undefined;
       if (questionText) question = questionText;
       if (existing) {
-        existing.state =
-          status === "running"
-            ? "started"
-            : status === "completed"
-              ? "succeeded"
-              : status;
+        existing.state = status === "running" ? "started" : status === "completed" ? "succeeded" : status;
+        if (definitionVersion !== undefined) existing.definitionVersion = definitionVersion;
+        if (definitionHash) existing.definitionHash = definitionHash;
         continue;
       }
       stages.push({
@@ -1099,16 +1091,19 @@ export function evaluateRecordedParts(input: {
         kind: "workflow",
         label: workflowId,
         order,
-        state:
-          status === "running"
-            ? "started"
-            : status === "completed"
-              ? "succeeded"
-              : status,
+        state: status === "running" ? "started" : status === "completed" ? "succeeded" : status,
         executionId: id,
         workflowId,
+        ...(definitionVersion !== undefined ? { definitionVersion } : {}),
+        ...(definitionHash ? { definitionHash } : {}),
       });
       order += 1;
+      continue;
+    }
+    if (part.type === "data" && part.name === "backend-notice" && isRecord(part.data)) {
+      if (part.data.code === "turn_cancelled") {
+        clock = { ...clock, stop: "cancelled" };
+      }
       continue;
     }
     if (part.type === "tool-call" && part.toolCallId && part.toolName) {
@@ -1116,21 +1111,20 @@ export function evaluateRecordedParts(input: {
         id: part.toolCallId,
         toolName: part.toolName,
         order,
+        ...(part.args !== undefined ? { args: part.args } : {}),
         ...(part.result ? { result: part.result } : {}),
+        ...(part.startedAt !== undefined ? { startedAt: part.startedAt } : {}),
+        ...(part.finishedAt !== undefined ? { finishedAt: part.finishedAt } : {}),
+        ...(part.durationMs !== undefined ? { durationMs: part.durationMs } : {}),
+        ...(part.guard ? { guard: part.guard } : {}),
         ...(part.attribution ? { attribution: part.attribution } : {}),
       });
       order += 1;
     }
   }
-  const stepIds = new Set(
-    stages.filter((stage) => stage.kind === "step").map((stage) => stage.id),
-  );
+  const stepIds = new Set(stages.filter((stage) => stage.kind === "step").map((stage) => stage.id));
   for (const call of calls) {
-    if (
-      !call.parentId &&
-      call.attribution?.stepRunId &&
-      stepIds.has(call.attribution.stepRunId)
-    )
+    if (!call.parentId && call.attribution?.stepRunId && stepIds.has(call.attribution.stepRunId))
       call.parentId = call.attribution.stepRunId;
     else if (!call.parentId && workflow) call.parentId = workflow.executionId;
   }
@@ -1139,37 +1133,30 @@ export function evaluateRecordedParts(input: {
     revision: order,
     stages,
     calls,
-    ...(input.clock ? { clock: input.clock } : {}),
+    ...(clock ? { clock } : {}),
     ...(question ? { question } : {}),
     ...(workflow ? { workflow } : {}),
   });
 }
 
-export function liveWorkMs(
-  trace: ExecutionTrace,
-  now: number,
-): number | undefined {
+export function liveWorkMs(trace: ExecutionTrace, now: number): number | undefined {
   if (trace.summary.workMs !== undefined) return trace.summary.workMs;
   const started = trace.timing.workStartedAt;
   if (started === undefined || trace.readiness === "ready") return undefined;
   return Math.max(0, now - started - (trace.timing.approvalWaitMs ?? 0));
 }
 
-const OPAQUE_ID =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+const OPAQUE_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 
 export function reportParagraphs(trace: ExecutionTrace): string[] {
-  const root =
-    trace.nodes.find((node) => node.kind === "workflow") ??
-    trace.nodes.find((node) => node.kind === "call" && !node.child);
+  const root = trace.nodes.find((node) => node.kind === "workflow") ?? trace.nodes.find((node) => node.kind === "call" && !node.child);
   const status = {
     succeeded: "The requested work completed.",
     partial: "Some requested work completed; the rest needs attention.",
     blocked: "The requested work could not complete.",
     failed: "The requested work stopped with an error.",
     cancelled: "You stopped this work. Completed effects are retained.",
-    uncertain:
-      "Some effects are uncertain. Inspect their receipts before retrying; they will not be replayed automatically.",
+    uncertain: "Some effects are uncertain. Inspect their receipts before retrying; they will not be replayed automatically.",
     skipped: "The requested work was not attempted.",
     unverified: "The result could not be verified from the recorded evidence.",
   }[root?.outcome ?? "unverified"];
@@ -1192,9 +1179,7 @@ export function reportParagraphs(trace: ExecutionTrace): string[] {
       : trace.nodes.some((node) => node.outcome === "uncertain")
         ? "Some effects are uncertain. Inspect their receipts before retrying; they will not be replayed automatically."
         : undefined;
-  const paragraphs = [status, ...details, uncertain].filter(
-    (paragraph): paragraph is string => Boolean(paragraph),
-  );
+  const paragraphs = [status, ...details, uncertain].filter((paragraph): paragraph is string => Boolean(paragraph));
   if (trace.question) paragraphs.push(trace.question);
   return paragraphs.slice(0, 4);
 }
@@ -1262,8 +1247,7 @@ export function fileResultRows(result: ActionResult): Array<{
     });
   }
   if (rows.length > 0) return rows;
-  const fileCommand =
-    result.action.startsWith("files.") || result.action.startsWith("obsidian.");
+  const fileCommand = result.action.startsWith("files.") || result.action.startsWith("obsidian.");
   return [
     {
       id: result.receiptId ?? result.action,
@@ -1278,4 +1262,39 @@ export function fileResultRows(result: ActionResult): Array<{
         : {}),
     },
   ];
+}
+
+export * from "./execution-story";
+
+function resultPayload(result: { detail?: unknown; data?: unknown }): Record<string, unknown> | undefined {
+  if (result.data && typeof result.data === "object" && !Array.isArray(result.data)) return result.data as Record<string, unknown>;
+  if (typeof result.detail !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(result.detail);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function collectionFacts(result: { detail?: unknown; data?: unknown; totalItems?: unknown }): TraceNode["collection"] {
+  const payload = resultPayload(result);
+  const page = payload?.page && typeof payload.page === "object" ? (payload.page as Record<string, unknown>) : undefined;
+  const hasMore = typeof page?.hasMore === "boolean" ? page.hasMore : typeof payload?.hasMore === "boolean" ? payload.hasMore : undefined;
+  if (hasMore === undefined) return undefined;
+  const count = (value: unknown): number | undefined => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined);
+  const returned = count(page?.returned) ?? count(payload?.returnedCount);
+  const total = count(result.totalItems) ?? count(page?.totalKnown) ?? count(payload?.totalKnown);
+  return { hasMore, ...(returned !== undefined ? { returned } : {}), ...(total !== undefined ? { total } : {}) };
+}
+
+function providerIssuesOf(result: { detail?: unknown; data?: unknown }): TraceNode["providerIssues"] {
+  const payload = resultPayload(result);
+  const attempts = Array.isArray(payload?.providerAttempts) ? payload.providerAttempts : [];
+  return attempts
+    .filter((item): item is { engine: string; outcome: string } =>
+      Boolean(item) && typeof item.engine === "string" && typeof item.outcome === "string" && item.outcome !== "usable",
+    )
+    .slice(0, 8)
+    .map((item) => ({ engine: item.engine.slice(0, 40), outcome: item.outcome.slice(0, 40) }));
 }

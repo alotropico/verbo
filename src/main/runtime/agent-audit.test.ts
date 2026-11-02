@@ -51,7 +51,25 @@ import { invokeAgent } from "../agents/invoke";
 
 const outDir = process.env.VERBO_AGENT_AUDIT_OUT ? resolve(process.cwd(), process.env.VERBO_AGENT_AUDIT_OUT) : "";
 
+function auditRoots(directories: string[]): string[] {
+  return [
+    ...directories,
+    tmpdir(),
+    process.env.VERBO_ALO_PROFILE ? dirname(process.env.VERBO_ALO_PROFILE) : "",
+    process.env.VERBO_ALO_PROFILE ?? "",
+  ].filter(Boolean);
+}
+
 describe("audit report contracts", () => {
+  it("normalizes the known launcher temp root without hiding unrelated paths or command differences", () => {
+    const normalize = createNormalizer(auditRoots([]));
+    const root = tmpdir();
+    expect(normalize(`${root} ${root.replaceAll("\\", "/")} ${JSON.stringify(JSON.stringify(root))}`)).toBe('<tmp> <tmp> "\\"<tmp>\\""');
+    expect(normalize("Z:/unrelated/verbo-tests-ABC123")).toBe("Z:/unrelated/verbo-tests-ABC123");
+    expect(normalize("web.search")).not.toBe(normalize("web.next"));
+    const nested = JSON.stringify({ content: JSON.stringify({ detail: JSON.stringify({ path: root }) }) });
+    expect(normalize(nested)).toBe(JSON.stringify({ content: JSON.stringify({ detail: JSON.stringify({ path: "<tmp>" }) }) }));
+  });
   it("uses one shared discovery rule in commander and compatibility instructions", () => {
     for (const instructions of [CORE_INSTRUCTIONS, AGENT_PROFILES.commander.instructions]) {
       expect(instructions.split(COMMAND_SELECTION)).toHaveLength(2);
@@ -205,12 +223,7 @@ describe.skipIf(!process.env.VERBO_AGENT_AUDIT_OUT)("agent audit generator", { t
   }
 
   function getNormalizer(): (text: string) => string {
-    const roots = [
-      ...directories,
-      process.env.VERBO_ALO_PROFILE ? dirname(process.env.VERBO_ALO_PROFILE) : "",
-      process.env.VERBO_ALO_PROFILE ?? "",
-    ].filter(Boolean);
-    return createNormalizer(roots);
+    return createNormalizer(auditRoots(directories));
   }
 
   function ensureOutputDirs(): void {

@@ -19,6 +19,31 @@ const invoke = (name: string, args: Record<string, unknown>): ScriptedReply => (
 });
 
 describe("workflow completion and acceptance regressions (real controller and Alo)", () => {
+  it("retains completed receipts and reports a provider decoder failure without replay or presentation inference", async () => {
+    const script = captureOllama([route, { expect: "commander", reply: invoke("environment.platform", {}) }]);
+    const scriptedFetch = globalThis.fetch;
+    let generations = 0;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      generations += 1;
+      return generations === 3
+        ? new Response('{"error":"XML syntax error on line 3: element <function> closed by </parameter>"}', { status: 500 })
+        : scriptedFetch(url, init);
+    });
+    const result = await runModelCase({
+      id: "provider-decode-after-read", family: "environment", behaviorClass: "error",
+      request: "Report the platform.", fixture: {},
+      expect: { states: ["failed"], stepCode: "model_tool_call_parse", actions: ["environment.platform"], workflow: "commander" },
+    }, { configured: DEFAULT_CHAT_SETTINGS });
+    expect(result.passed).toBe(true);
+    expect(result.actions).toEqual(["environment.platform"]);
+    expect(result.stepResult).toMatchObject({ status: "failed", code: "model_tool_call_parse" });
+    expect(result.finalText).toContain("could not decode a tool call");
+    expect(result.finalText).not.toContain("XML syntax");
+    expect(generations).toBe(3);
+    expect(script.remaining()).toBe(0);
+    expect(result.approvals).toBe(0);
+  }, 120_000);
+
   it.each(
     [
       "Are there any other specific topics you would like to explore in Verbo documentation?",
@@ -75,7 +100,6 @@ describe("workflow completion and acceptance regressions (real controller and Al
       route,
       { expect: "commander", reply: invoke("files.create", { path: "scope:/first.md", kind: "file", content: "Alpha" }) },
       { expect: "commander", reply: { content: JSON.stringify({ findings: [], receiptIds: [], question: first }) } },
-      { expect: "responder", reply: { content: JSON.stringify({ text: first.text }) } },
       {
         expect: "decision.routing",
         reply: (body) => {
@@ -99,7 +123,6 @@ describe("workflow completion and acceptance regressions (real controller and Al
         },
       },
       { expect: "commander", reply: { content: JSON.stringify({ findings: [], receiptIds: [], question: next }) } },
-      { expect: "responder", reply: { content: JSON.stringify({ text: next.text }) } },
     ]);
     const result = await runModelCase(
       {
@@ -122,10 +145,11 @@ describe("workflow completion and acceptance regressions (real controller and Al
       },
       { configured: DEFAULT_CHAT_SETTINGS },
     );
-    expect(result.passed).toBe(true);
+    expect(result.passed, JSON.stringify(result)).toBe(true);
     expect(result.actions).toEqual(["files.create", "files.copy"]);
     expect(result.finalText).not.toContain(first.text);
     expect(script.remaining()).toBe(0);
+    expect(script.requests).toHaveLength(6); // Receipt-confirmed writes retain questions without a Responder call.
     expect(JSON.parse(script.requests[1]!.body.messages.at(-1)!.content)).not.toHaveProperty("answeredQuestion");
   }, 120_000);
 
@@ -253,7 +277,7 @@ describe("workflow completion and acceptance regressions (real controller and Al
       },
       { configured: DEFAULT_CHAT_SETTINGS },
     );
-    expect(script.remaining()).toBe(0);
+    expect(script.remaining(), JSON.stringify(result)).toBe(0);
     expect(result.error).toBeUndefined();
     expect(result.executionStatus).toBe("failed");
     expect(result.actions).toEqual(["environment.platform"]);
@@ -263,6 +287,229 @@ describe("workflow completion and acceptance regressions (real controller and Al
     expect(result.finalText).toContain("The workflow stopped with an error.");
     expect(result.finalText).toContain("The same tool request was repeated without new work.");
   }, 120_000);
+
+  it("publishes a readable incomplete answer when a conversational lookup fails after a successful search", async () => {
+    const script = captureOllama([
+      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "commander", reply: invoke("files.search", { root: "scope:/", mode: "content", query: "restaurant" }) },
+    ]);
+    const scriptedFetch = globalThis.fetch;
+    let requests = 0;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      requests += 1;
+      return requests === 3 ? new Response('{"error":"XML syntax error on line 1"}', { status: 500 }) : scriptedFetch(url, init);
+    });
+    const result = await runModelCase(
+      {
+        id: "natural-search-failure",
+        family: "files",
+        behaviorClass: "error",
+        request: "Which restaurants are in my notes?",
+        fixture: { scope: { "orchid.md": "Restaurant Orchid is saved for dinner.", "rose.md": "Restaurant Rose is saved for lunch." } },
+        expect: {
+          states: ["failed"],
+          actions: ["files.search"],
+          reply: ["2 matching results", "before I could finish the answer"],
+          replyForbidden: ["Matched file excerpts", '"path"', '"snippet"', "Listed paths", "XML syntax"],
+          workflow: "conversational",
+        },
+      },
+      { configured: DEFAULT_CHAT_SETTINGS },
+    );
+    expect(result.passed, JSON.stringify(result)).toBe(true);
+    expect(script.remaining()).toBe(0);
+    expect(script.requests.some((request) => request.label === "responder" || request.label === "conversational")).toBe(false);
+  }, 120_000);
+
+  it("recovers the search/category/search lookup trace and synthesizes verified command evidence", async () => {
+    const search: ScriptStep = {
+      expect: "commander",
+      reply: { toolCalls: [{ name: "capabilities.search", arguments: { query: "restaurant" } }] },
+    };
+    const script = captureOllama([
+      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 2 }) } },
+      { expect: "commander", reply: { toolCalls: [{ name: "capabilities.list", arguments: {} }] } },
+      search,
+      ...["environment", "files", "obsidian", "memory", "projects"].map((category): ScriptStep => ({
+        expect: "commander",
+        reply: { toolCalls: [{ name: "capabilities.list", arguments: { category } }] },
+      })),
+      search,
+      {
+        expect: "commander",
+        reply: (body) => {
+          const retained = JSON.parse(body.messages.at(-1)!.content) as { action: string; code: string; summary: string };
+          expect(retained.action).toBe("capabilities.search");
+          expect(retained.code).toBe("duplicate_feedback");
+          expect(retained.summary).toContain("No commands match restaurant.");
+          return invoke("files.read", { path: "scope:/restaurants.md" });
+        },
+      },
+      {
+        expect: "commander",
+        reply: { content: JSON.stringify({ findings: ["MODEL_FINDING_MUST_NOT_BE_EVIDENCE"], receiptIds: ["invented"] }) },
+      },
+      {
+        expect: "conversational",
+        reply: (body) => {
+          const task = JSON.parse(body.messages.at(-1)!.content) as { findings: string[]; receiptIds: string[] };
+          expect(task.findings.join("\n")).toContain("Restaurant Orchid");
+          expect(task.findings.join("\n")).not.toContain("MODEL_FINDING_MUST_NOT_BE_EVIDENCE");
+          expect(task.receiptIds).toHaveLength(1);
+          expect(task.receiptIds).not.toContain("invented");
+          return { content: JSON.stringify({ body: "Your saved note names Restaurant Orchid." }) };
+        },
+      },
+    ]);
+    const result = await runModelCase(
+      {
+        id: "local-discovery-recovery",
+        family: "files",
+        behaviorClass: "discovery",
+        request: "What restaurant is named in my notes at scope:/restaurants.md?",
+        fixture: { scope: { "restaurants.md": "The saved recommendation is Restaurant Orchid." } },
+        expect: { states: ["completed"], actions: ["files.read"], reply: ["Restaurant Orchid"], workflow: "conversational" },
+      },
+      { configured: DEFAULT_CHAT_SETTINGS },
+    );
+    expect(result.passed, JSON.stringify(result)).toBe(true);
+    expect(result.actions).toEqual(["files.read"]);
+    expect(result.approvals).toBe(0);
+    expect(script.remaining()).toBe(0);
+    expect(script.requests.map((request) => request.label)).toEqual(script.requests.map((request) => request.expected));
+    expect(script.requests.at(-1)!.body.tools).toBeUndefined();
+  }, 120_000);
+
+  it("passes an honest limitation to synthesis after discovery-only recovery", async () => {
+    const search: ScriptStep = {
+      expect: "commander",
+      reply: { toolCalls: [{ name: "capabilities.search", arguments: { query: "restaurant" } }] },
+    };
+    const script = captureOllama([
+      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 2 }) } },
+      search,
+      { expect: "commander", reply: { toolCalls: [{ name: "capabilities.list", arguments: {} }] } },
+      search,
+      {
+        expect: "commander",
+        reply: { content: JSON.stringify({ findings: ["Restaurant Fabricated is recommended."], receiptIds: ["invented"] }) },
+      },
+      {
+        expect: "conversational",
+        reply: (body) => {
+          const task = JSON.parse(body.messages.at(-1)!.content) as { findings: string[]; receiptIds: string[] };
+          expect(task.findings.join("\n")).toContain("No file contents, saved facts or web information were verified.");
+          expect(task.findings.join("\n")).not.toContain("Restaurant Fabricated");
+          expect(task.receiptIds).toEqual([]);
+          return { content: JSON.stringify({ body: "I could not verify a saved restaurant recommendation. Which note should I read?" }) };
+        },
+      },
+    ]);
+    const result = await runModelCase(
+      {
+        id: "discovery-only-lookup",
+        family: "files",
+        behaviorClass: "discovery",
+        request: "Which restaurant is recommended in my notes?",
+        fixture: {},
+        expect: {
+          states: ["completed"],
+          reply: ["could not verify"],
+          replyForbidden: ["Restaurant Fabricated"],
+          workflow: "conversational",
+        },
+      },
+      { configured: DEFAULT_CHAT_SETTINGS },
+    );
+    expect(result.passed, JSON.stringify(result)).toBe(true);
+    expect(result.actions).toEqual([]);
+    expect(script.remaining()).toBe(0);
+    expect(script.requests.some((request) => request.label === "commander.repair")).toBe(false);
+  }, 120_000);
+
+  it.each([true, false])(
+    "searches restaurant content in the Obsidian vault (routing selected target: %s)",
+    async (selected) => {
+      const script = captureOllama([
+        {
+          expect: "decision.routing",
+          reply: (body) => {
+            const task = JSON.parse(body.messages.at(-1)!.content) as { vaultSelection: { count: number; soleVaultAlias: string } };
+            expect(task.vaultSelection).toEqual({ count: 1, soleVaultAlias: "garden" });
+            return {
+              content: JSON.stringify({ kind: "new", workflowId: "conversational", ...(selected ? { targetHint: "garden" } : {}) }),
+            };
+          },
+        },
+        {
+          expect: "commander",
+          reply: (body) => {
+            if (selected) {
+              const task = JSON.parse(body.messages.at(-1)!.content) as { target: string };
+              expect(task.target).toBe("garden:/");
+              expect(body.messages[0]!.content).toContain("Selected source: Obsidian vault garden:/");
+            }
+            return { toolCalls: [{ name: "capabilities.search", arguments: { query: selected ? "files.search" : "files.scopes" } }] };
+          },
+        },
+        ...(!selected
+          ? ([
+              { expect: "commander", reply: invoke("files.scopes", {}) },
+              { expect: "commander", reply: { toolCalls: [{ name: "capabilities.search", arguments: { query: "files.search" } }] } },
+            ] satisfies ScriptStep[])
+          : []),
+        {
+          expect: "commander",
+          reply: invoke("files.search", { root: "garden:/", mode: "content", query: "restaurant", extensions: ["md"] }),
+        },
+        {
+          expect: "commander",
+          reply: (body) => {
+            const result = JSON.parse(body.messages.at(-1)!.content) as { status: string; detail: string };
+            expect(result.status).toBe("success");
+            expect(result.detail).toContain("Food/Places.md");
+            expect(result.detail).not.toContain("Work/Agenda.md");
+            return selected
+              ? { content: JSON.stringify({ findings: [], receiptIds: [] }) }
+              : invoke("files.read", { path: "garden:/Food/Places.md" });
+          },
+        },
+        ...(!selected
+          ? ([{ expect: "commander", reply: { content: JSON.stringify({ findings: [], receiptIds: [] }) } }] satisfies ScriptStep[])
+          : []),
+        {
+          expect: "conversational",
+          reply: (body) => {
+            const task = JSON.parse(body.messages.at(-1)!.content) as { findings: string[] };
+            expect(task.findings.join("\n")).toContain("Restaurant Orchid");
+            return { content: JSON.stringify({ body: "Your Obsidian vault mentions Restaurant Orchid in Food/Places.md." }) };
+          },
+        },
+      ]);
+      const result = await runModelCase(
+        {
+          id: "vault-restaurant-content",
+          family: "obsidian",
+          behaviorClass: "discovery",
+          request: "Which restaurants are mentioned in my vault?",
+          fixture: { vault: { "Food/Places.md": "Restaurant Orchid is saved for dinner.", "Work/Agenda.md": "Review project notes." } },
+          expect: {
+            states: ["completed"],
+            actions: ["files.search", ...(selected ? [] : ["files.read"])],
+            forbiddenActions: ["web.search", "obsidian.cli"],
+            reply: ["Restaurant Orchid"],
+            workflow: "conversational",
+          },
+        },
+        { configured: DEFAULT_CHAT_SETTINGS },
+      );
+      expect(result.passed, JSON.stringify(result)).toBe(true);
+      expect(result.actions).toEqual([...(selected ? [] : ["files.scopes"]), "files.search", ...(selected ? [] : ["files.read"])]);
+      expect(result.approvals).toBe(0);
+      expect(script.remaining()).toBe(0);
+    },
+    120_000,
+  );
 
   it("charges one inference for one failed generation without changing sampling or resending", async () => {
     const bodies: { options: Record<string, unknown> }[] = [];

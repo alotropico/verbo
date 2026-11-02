@@ -33,6 +33,17 @@ function openDatabase(): DatabaseSync {
 }
 
 describe("turn events", () => {
+  it("round-trips guard provenance without adding it to model tool results", () => {
+    const database = openDatabase();
+    try {
+      recordTurnEvent(database, { id: "guard-1", threadId: "thread-1", messageId: "assistant-1", turnId: "turn-1", seq: 1, kind: "tool_result",
+        payload: { toolName: "capabilities.search", toolCallId: "call-2", content: '{"code":"guard_blocked"}', guard: { priorToolCallId: "call-1", stateRevision: 2 } },
+      });
+      expect(loadTurnEvents(database, "assistant-1")[0]?.payload).toMatchObject({ guard: { priorToolCallId: "call-1", stateRevision: 2 } });
+      const context = expandHistoryWithTurnEvents(database, [{ id: "assistant-1", role: "assistant", content: "" }]);
+      expect(context).toEqual([{ role: "tool", toolName: "capabilities.search", content: '{"code":"guard_blocked"}' }]);
+    } finally { database.close(); }
+  });
   it("persists trusted notices for history while excluding progress from model context", () => {
     const database = openDatabase();
     try {

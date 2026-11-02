@@ -1,15 +1,12 @@
 import { Tooltip } from "@mantine/core";
 import { useAuiState } from "@assistant-ui/react";
-import {
-  formatEstimatedTokens,
-  meterLevel,
-  type ContextMeters as MeterSnapshot,
-} from "@shared/memory";
+import { formatEstimatedTokens, meterLevel, type ContextMeters as MeterSnapshot } from "@shared/memory";
 import { isPersistedThreadId } from "@shared/thread-identity";
 import { BrainIcon, GaugeIcon } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
 import styles from "./ContextMeters.module.css";
 import type { AgentId } from "@shared/workflows";
+import { startContextMeterRefresh } from "@/runtime/context-meter-refresh";
 
 const EMPTY: MeterSnapshot = {
   memoryTokens: 0,
@@ -40,47 +37,25 @@ export function ContextMeters({
     audience: AgentId;
     meters: MeterSnapshot;
   }>();
-  const meters =
-    snapshot?.threadId === threadId && snapshot.audience === audience
-      ? snapshot.meters
-      : EMPTY;
+  const meters = snapshot?.threadId === threadId && snapshot.audience === audience ? snapshot.meters : EMPTY;
 
   useEffect(() => {
     if (paused) return;
-    let cancelled = false;
-    let latestLoad = 0;
-    const load = (): void => {
-      const loadId = ++latestLoad;
-      void window.verbo.context
-        .estimate({
+    return startContextMeterRefresh({
+      read: () =>
+        window.verbo.context.estimate({
           audience,
           ...(isPersistedThreadId(threadId) ? { threadId } : {}),
-        })
-        .then((next) => {
-          if (!cancelled && loadId === latestLoad)
-            setSnapshot({ threadId, audience, meters: next });
-        })
-        .catch(() => undefined);
-    };
-    load();
-    const onChange = (): void => load();
-    window.addEventListener("verbo:memory-changed", onChange);
-    const timer = window.setInterval(load, 5000);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("verbo:memory-changed", onChange);
-      window.clearInterval(timer);
-    };
+        }),
+      publish: (meters) => setSnapshot({ threadId, audience, meters }),
+      visible: () => document.visibilityState !== "hidden",
+      events: window,
+      visibilityEvents: document,
+    });
   }, [threadId, audience, paused]);
 
-  const memoryPercent =
-    meters.memoryBudget > 0
-      ? Math.round((meters.memoryTokens / meters.memoryBudget) * 100)
-      : 0;
-  const contextPercent =
-    meters.contextWindow > 0
-      ? Math.round((meters.contextTokens / meters.contextWindow) * 100)
-      : 0;
+  const memoryPercent = meters.memoryBudget > 0 ? Math.round((meters.memoryTokens / meters.memoryBudget) * 100) : 0;
+  const contextPercent = meters.contextWindow > 0 ? Math.round((meters.contextTokens / meters.contextWindow) * 100) : 0;
   const memoryLabel = [
     `${audience} context notes: about ${memoryPercent}% of the global always-on budget (${meters.memoryTokens} of ${meters.memoryBudget} estimated tokens).`,
     "Only notes explicitly assigned to this recipient are counted. Unassigned and other recipients' notes are excluded.",
@@ -122,8 +97,7 @@ export function ContextMeters({
         >
           <GaugeIcon aria-hidden="true" className={styles.icon} />
           <span>
-            {formatEstimatedTokens(meters.contextTokens)} /{" "}
-            {formatEstimatedTokens(meters.contextWindow)}
+            {formatEstimatedTokens(meters.contextTokens)} / {formatEstimatedTokens(meters.contextWindow)}
           </span>
         </span>
       </Tooltip>

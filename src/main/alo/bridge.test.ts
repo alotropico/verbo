@@ -196,7 +196,7 @@ describe("Alo subprocess extraction slice", () => {
           context,
         )
       ).code,
-    ).toBe("unknown_action");
+    ).toBe("invocation_forbidden");
     expect(
       (
         await dispatchModelTool(

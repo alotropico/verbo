@@ -139,8 +139,15 @@ export type SearchMatch = {
   id: string;
   description: string;
   kind: "read" | "mutation" | "command";
+  effect?: "read" | "write" | "launch" | "process";
+  approval?: "none" | "required";
   syntax?: string;
   example?: Record<string, unknown>;
+  suggestedInvocation?: {
+    name: "actions.invoke";
+    args: { name: string; args: Record<string, unknown> };
+  };
+  mutuallyExclusive?: string[][];
   aliases?: string[];
   reasons?: string[];
 };
@@ -232,13 +239,68 @@ function listDetail(
 
 const searchArgsSchema = z
   .object({
-    query: z
-      .string()
-      .trim()
-      .min(2, "Search needs at least two characters.")
-      .max(64),
+    query: z.string().trim().max(128).optional(),
+    target: z
+      .enum(["auto", "command", "note", "file", "project", "code", "web", "obsidian"])
+      .optional(),
+    scope: z.string().trim().max(200).optional(),
+    operation: z
+      .enum(["find", "enumerate", "inspect", "act", "discover", "read", "write", "create", "edit", "move", "rename", "delete"])
+      .optional(),
+    profile: z
+      .enum(["documents", "rich-documents", "code", "data"])
+      .optional(),
+    matchOn: z
+      .array(
+        z.enum([
+          "id",
+          "alias",
+          "title",
+          "path",
+          "frontmatter",
+          "tags",
+          "content",
+          "description",
+          "syntax",
+        ]),
+      )
+      .max(9)
+      .optional(),
+    entity: z
+      .object({
+        kind: z.string().max(100).optional(),
+        role: z
+          .enum(["entity", "template", "schema", "document", "any"])
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    hints: z
+      .object({
+        action: z.string().max(128).optional(),
+        keywords: z.array(z.string().max(100)).max(10).optional(),
+      })
+      .strict()
+      .optional(),
+    cursor: z.string().max(256).optional(),
   })
   .strict();
+
+function resolveSearchQuery(
+  data: z.infer<typeof searchArgsSchema>,
+): string | undefined {
+  const candidates = [
+    data.query,
+    data.hints?.action,
+    data.hints?.keywords?.join(" "),
+    data.entity?.kind,
+    data.target && data.target !== "auto" ? data.target : undefined,
+    data.operation,
+  ]
+    .map((item) => item?.trim())
+    .filter((item): item is string => Boolean(item && item.length > 0));
+  return candidates[0]?.slice(0, 64);
+}
 
 const describeArgsSchema = z
   .object({
@@ -255,12 +317,21 @@ const invokeArgsSchema = z
 
 const categoryDescriptions: Record<string, string> = {
   ags: "Registered AGS hosts and bounded checks",
+  cli: "Permission-gated local developer CLI inspection and tracked process control",
   environment: "Platform facts and well-known paths",
   files:
     "Queries page (files.list, files.search). Mutations (files.move, files.copy, files.trash, files.batch) take a folder selection before a path list.",
   memory: "Saved notes for later turns",
+  obsidian:
+    "Scoped Obsidian vault note operations (obsidian.read, obsidian.create, obsidian.edit, obsidian.move, obsidian.rename, obsidian.delete). Read-only vault searches use files.search.",
   projects: "Registered project summaries",
   software: "Installed program lookups",
+  web: "Bounded web search (web.search, web.next) and result page reading (web.read) when web service is enabled.",
+};
+
+const MUTUALLY_EXCLUSIVE_PARAMS: Record<string, string[][]> = {
+  "obsidian.create": [["content", "contentRef"]],
+  "obsidian.edit": [["content", "contentRef"]],
 };
 
 function omitNulls(value: unknown): unknown {
@@ -454,8 +525,16 @@ function fitSearchDetail(found: SearchResult): {
     matches: found.matches.map((match) => ({
       id: match.id,
       kind: match.kind,
+      ...(match.effect ? { effect: match.effect } : {}),
+      ...(match.approval ? { approval: match.approval } : {}),
       ...(match.syntax ? { syntax: match.syntax } : {}),
       ...(match.example ? { example: match.example } : {}),
+      ...(match.suggestedInvocation
+        ? { suggestedInvocation: match.suggestedInvocation }
+        : {}),
+      ...(match.mutuallyExclusive
+        ? { mutuallyExclusive: match.mutuallyExclusive }
+        : {}),
       ...(match.aliases ? { aliases: match.aliases } : {}),
       description: clip(match.description, 160),
     })),
@@ -468,8 +547,16 @@ function fitSearchDetail(found: SearchResult): {
       matches: found.matches.slice(0, 8).map((match) => ({
         id: match.id,
         kind: match.kind,
+        ...(match.effect ? { effect: match.effect } : {}),
+        ...(match.approval ? { approval: match.approval } : {}),
         ...(match.syntax ? { syntax: match.syntax } : {}),
         ...(match.example ? { example: match.example } : {}),
+        ...(match.suggestedInvocation
+          ? { suggestedInvocation: match.suggestedInvocation }
+          : {}),
+        ...(match.mutuallyExclusive
+          ? { mutuallyExclusive: match.mutuallyExclusive }
+          : {}),
         ...(match.aliases ? { aliases: match.aliases } : {}),
       })),
       more: true,
@@ -959,11 +1046,22 @@ function createFixtureRegistry(
       const hitAliases = aliases.filter((alias) =>
         alias.toLowerCase().includes(needle),
       );
+      const mutuallyExclusive = MUTUALLY_EXCLUSIVE_PARAMS[capability.id];
       matches.push({
         id: capability.id,
         kind: capability.kind,
+        ...(capability.effect ? { effect: capability.effect } : {}),
+        approval: capability.approval,
         syntax,
         example: capability.example,
+        suggestedInvocation: {
+          name: "actions.invoke",
+          args: {
+            name: capability.id,
+            args: capability.example,
+          },
+        },
+        ...(mutuallyExclusive ? { mutuallyExclusive } : {}),
         description: capability.description,
         reasons: (aliasPath
           ? ["alias path"]
@@ -1091,7 +1189,15 @@ async function dispatchAuthorizedModelTool(
         "Search needs a query of two to sixty-four characters.",
       );
     }
-    const found = registry.search(parsed.data.query);
+    const query = resolveSearchQuery(parsed.data);
+    if (!query || query.length < 2 || query.length > 64) {
+      return errorResult(
+        name,
+        "invalid_args",
+        "Search needs a query of two to sixty-four characters.",
+      );
+    }
+    const found = registry.search(query);
     if (found.status === "error") {
       return errorResult(
         name,
@@ -1147,6 +1253,34 @@ async function dispatchAuthorizedModelTool(
       );
     }
     return registry.invoke(parsed.data.name, parsed.data.args, context);
+  }
+  const directResolution = registry.resolve(name);
+  if (directResolution.ok) {
+    const described = registry.describe([directResolution.id]).entries[0];
+    const suppliedArgs =
+      rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
+        : undefined;
+    const invokeArgs =
+      suppliedArgs && Object.keys(suppliedArgs).length > 0
+        ? suppliedArgs
+        : (described?.example ?? {});
+    const suggestedInvocation = {
+      name: "actions.invoke" as const,
+      args: {
+        name: directResolution.id,
+        args: invokeArgs,
+      },
+    };
+    return contractResult({
+      action: name,
+      status: "error",
+      code: "unknown_tool",
+      summary: `'${name}' is a command ID, not a direct tool. Call tool 'actions.invoke' with ${JSON.stringify(suggestedInvocation.args)}. Only ${PERMANENT_MODEL_TOOLS.join(", ")} are available.`,
+      data: JSON.parse(
+        JSON.stringify({ suggestedInvocation }),
+      ) as ActionResult["data"],
+    });
   }
   return errorResult(
     name,

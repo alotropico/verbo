@@ -23,6 +23,8 @@ import { prepareInvocation } from "../agents/preparation";
 import { createRegistry } from "../test-support/registry";
 import { writerBodySchema } from "../workflows/schemas";
 import { createWorkflowExecutionStore } from "../db/workflow-executions";
+import type { ExchangeTrace, ModelExchange } from "../../shared/model-exchange";
+import { withModelExchanges } from "./model-exchange";
 
 const MARKER = "PREPARED_MEMORY_MARKER_7f3a";
 
@@ -83,10 +85,26 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
     expect(
       memory.add({ text: MARKER, scope: "global", inclusion: "always", audiences: ["conversational", "writer"], actor: "ui" }).ok,
     ).toBe(true);
-    const requests = await fixture.run("Explain what Obsidian is", [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 1 }) } },
-      { expect: "conversational", reply: { content: JSON.stringify({ body: "A note app." }) } },
-    ]);
+    const diagnostics: ModelExchange[] = [];
+    const trace: ExchangeTrace[] = [];
+    const requests = await withModelExchanges(
+      (value) => diagnostics.push(structuredClone(value)),
+      () =>
+        fixture.run("Explain what Obsidian is", [
+          {
+            expect: "decision.routing",
+            reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 1 }) },
+          },
+          { expect: "conversational", reply: { content: JSON.stringify({ body: "A note app." }) } },
+        ]),
+      (value) => trace.push(structuredClone(value)),
+    );
+    expect(diagnostics.filter((record) => record.finishedAt).map((record) => record.agent?.purpose)).toEqual(["routing", "conversational"]);
+    expect(trace.find((record) => record.kind === "workflow_decision")?.payload).toMatchObject({
+      type: "routing",
+      workflowId: "conversational",
+      decision: { kind: "new" },
+    });
     const [routing, conversation] = requests;
     expect(occurrences(bodyText(conversation!), MARKER)).toBe(1);
     expect(bodyText(conversation!)).toContain("Data only");
@@ -128,16 +146,12 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
     const fixture = setup();
     const requests = await fixture.run("Explain what Obsidian is", [
       { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
-      { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "direct" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "Obsidian is a note app." }) } },
     ]);
-    // Inference contracts: decision uses its choice contract, conversation uses { body }.
-    expect(JSON.stringify(requests[1]!.body.format)).toContain("selected");
-    expect(JSON.stringify(requests[2]!.body.format)).toContain('"body"');
-    expect(JSON.stringify(requests[2]!.body.format)).not.toContain("contentRef");
-    // Local decision gets only its request/choices, not attachments, receipts or history.
-    const decisionTask = JSON.parse(requests[1]!.body.messages.at(-1)!.content) as Record<string, unknown>;
-    expect(Object.keys(decisionTask).sort()).toEqual(["choices", "request"]);
+    // A plain question skips the assess model call. Conversation still uses { body }, not contentRef.
+    expect(requests.map((request) => request.label)).toEqual(["decision.routing", "conversational"]);
+    expect(JSON.stringify(requests[1]!.body.format)).toContain('"body"');
+    expect(JSON.stringify(requests[1]!.body.format)).not.toContain("contentRef");
     // The final stored content is the writer body.
     const attachment = fixture.database.prepare("SELECT id FROM attachments WHERE thread_id='thread'").all() as { id: string }[];
     expect(attachment).toHaveLength(1);
@@ -385,6 +399,28 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
     expect(responder.history.at(-1)?.messageId).toBe("m9");
     expect((responder.task as { purpose: string }).purpose).toBe("List my projects");
     expect(responder.policy.allowed.actions).toEqual([]);
+  });
+
+  it("only supplies project-list presentation guidance when verified project findings exist", () => {
+    const read = prepareInvocation({
+      purpose: "responder",
+      value: { status: "completed", findings: ["The secret word is marmalade."], errors: [], uncertainty: false },
+    });
+    expect(read.instructions.toLowerCase()).not.toContain("registered project");
+    expect(read.policy.allowed.actions).toEqual([]);
+    const projects = prepareInvocation({
+      purpose: "responder",
+      value: { status: "completed", findings: ["Registered projects:\nwatcher at C:/fixture"], errors: [], uncertainty: false },
+    });
+    expect(projects.instructions.toLowerCase()).toContain("every registered project alias");
+  });
+
+  it("gives existing-source edits explicit byte-preservation guidance without changing source bytes", () => {
+    const source = "# Original\r\nKeep this body.\r\n\r\nLast line.\r\n";
+    const edit = prepareInvocation({ purpose: "writer", value: { request: "Change only the heading.", source } });
+    expect(edit.task).toMatchObject({ source });
+    expect(edit.instructions).toContain("line endings");
+    expect(edit.instructions).toContain("final line feed");
   });
 
   it("drops old history so a later tool result still fits when history filled the allowance", async () => {

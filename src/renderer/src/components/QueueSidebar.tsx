@@ -1,7 +1,6 @@
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { ActionIcon, Text, UnstyledButton } from "@mantine/core";
 import { isPersistedThreadId } from "@shared/thread-identity";
-import type { AttachmentRef } from "@shared/attachments";
 import type { QueuedTurn } from "@shared/turn-queue";
 import {
   ArrowDownIcon,
@@ -19,6 +18,7 @@ import {
 } from "react";
 import { appendUserTurn } from "@/runtime/attachment-message";
 import { holdQueueLease, takeQueueLease } from "@/runtime/queue-lease";
+import { subscribeQueuePromotions } from "@/runtime/queue-promotion";
 import {
   suppressHistoryAppends,
   clearQueueEdit,
@@ -137,43 +137,27 @@ export function QueueLifecycleProvider({
   }, [threadId]);
   useEffect(() => {
     if (!isPersistedThreadId(threadId)) return undefined;
-    let pending: {
-      queueItemId: string;
-      text: string;
-      attachmentRefs: AttachmentRef[];
-    } | null = null;
-    const appendPending = (): void => {
-      if (!pending || aui.thread().getState().isRunning) return;
-      const next = pending;
-      pending = null;
-      suppressHistoryAppends(2);
-      holdQueueLease(next.queueItemId);
-      try {
+    return subscribeQueuePromotions({
+      threadId,
+      getState: () => aui.thread().getState(),
+      subscribe: (listener) => aui.subscribe(listener),
+      onRunStart: (listener) => aui.on("thread.runStart", listener),
+      onRunEnd: (listener) => aui.on("thread.runEnd", listener),
+      onStarted: (listener) => window.verbo.turns.onStarted(listener),
+      append: (next) => {
+        suppressHistoryAppends(2);
+        holdQueueLease(next.queueItemId);
         aui.thread().append(appendUserTurn(next.text, next.attachmentRefs));
-      } catch {
+      },
+      onError: (next) => {
         takeQueueLease();
         void window.verbo.queue.release(next.queueItemId);
         publishCommandStatus({
           status: "error",
           summary: "The promoted queued message could not be displayed.",
         });
-      }
-    };
-    const stopStarted = window.verbo.turns.onStarted((payload) => {
-      if (payload.event || payload.threadId !== threadId || !payload.text)
-        return;
-      pending = {
-        queueItemId: payload.queueItemId,
-        text: payload.text,
-        attachmentRefs: payload.attachmentRefs ?? [],
-      };
-      appendPending();
+      },
     });
-    const stopRun = aui.on("thread.runEnd", appendPending);
-    return () => {
-      stopStarted();
-      stopRun();
-    };
   }, [aui, threadId]);
   const visible =
     snapshot.threadId === threadId

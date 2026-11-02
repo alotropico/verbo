@@ -20,11 +20,9 @@ import {
   Volume2Icon,
 } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
-import type { ChatSettings } from "@shared/config";
+import { inferenceRoles, type ChatSettings, type InferenceRole } from "@shared/config";
 import {
   contextChoices,
-  legacyTemperatureNotice,
-  sliderTemperature,
   type SettingsRecovery,
 } from "@shared/settings-recovery";
 import {
@@ -42,6 +40,7 @@ import {
   writeAdvancedExport,
 } from "@/runtime/advanced-export";
 import { SettingsSessionProvider } from "./SettingsSessionProvider";
+import { DiagnosticSettings } from "./DiagnosticSettings";
 import { ChoiceInput } from "./ChoiceInput";
 import { SettingsLabel } from "./SettingsLabel";
 import { SettingsSection } from "./SettingsSection";
@@ -78,6 +77,7 @@ export function SettingsPanel(): ReactElement {
 
 function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
   const [draft, setDraft] = useSettingsDraft("model/draft", report.settings);
+  const [roleId, setRoleId] = useSettingsDraft("model/role", "conversational");
   const [models, setModels] = useState<string[]>([]);
   const [error, setError] = useState("");
   const baselineRef = useSettingsRef("model/baseline", report.settings);
@@ -101,6 +101,7 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
           current.keepAlive === previous.keepAlive
             ? incoming.keepAlive
             : current.keepAlive,
+        roles: JSON.stringify(current.roles) === JSON.stringify(previous.roles) ? incoming.roles : current.roles,
       }));
       baselineRef.current = incoming;
     };
@@ -138,6 +139,11 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
     setDraft((current) => ({ ...current, ...patch }));
     autosave.controller.schedule(patch);
   };
+  const roles = inferenceRoles(draft);
+  const selectedRole = roles[roleId] ?? roles.conversational!;
+  const changeRole = (patch: Partial<Pick<InferenceRole, "think" | "temperature" | "numCtx">>): void => {
+    change({ roles: { ...roles, [roleId]: { ...selectedRole, ...patch } } });
+  };
   const modelData = [...new Set([...models, draft.model])].map((model) => ({
     value: model,
     label:
@@ -145,22 +151,16 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
         ? `${model} (not installed)`
         : model,
   }));
-  const notice = legacyTemperatureNotice(report.settings.temperature);
   return (
     <SettingsSection
       title="Model behavior"
-      description="Choose the model and tune how it responds."
+      description="Choose a shared model, then tune thinking, temperature and context independently for each role."
     >
       {report.issues.map((issue) => (
         <StatusMessage key={issue} display="outline" tone="warning">
           {issue}
         </StatusMessage>
       ))}
-      {notice ? (
-        <StatusMessage display="outline" tone="warning">
-          {notice}
-        </StatusMessage>
-      ) : null}
       {error ? (
         <StatusMessage display="plain" tone="error">
           {error}
@@ -189,17 +189,24 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
           }}
         />
         <ChoiceInput
+          label="Role"
+          data={Object.entries(roles).map(([value, role]) => ({ value, label: role.label }))}
+          allowDeselect={false}
+          value={roleId}
+          onChange={(value) => { if (value) setRoleId(value); }}
+        />
+        <ChoiceInput
           label={
             <SettingsLabel
               label="Context window"
               tip="How much conversation the model can use at once. Larger windows use more memory."
             />
           }
-          data={contextChoices(draft.numCtx)}
+          data={contextChoices(selectedRole.numCtx)}
           allowDeselect={false}
-          value={String(draft.numCtx)}
+          value={String(selectedRole.numCtx)}
           onChange={(value) => {
-            if (value) change({ numCtx: Number(value) });
+            if (value) changeRole({ numCtx: Number(value) });
           }}
         />
         <Switch
@@ -209,18 +216,18 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
               tip="Let supported models reason before answering."
             />
           }
-          checked={draft.think}
-          onChange={(event) => change({ think: event.currentTarget.checked })}
+          checked={selectedRole.think}
+          onChange={(event) => changeRole({ think: event.currentTarget.checked })}
         />
         <SettingsSlider
           label="Temperature"
           description="Lower values give more consistent answers. Higher values add variety."
-          display={sliderTemperature(draft.temperature).toFixed(1)}
+          display={selectedRole.temperature.toFixed(1)}
           min={0}
-          max={1}
+          max={2}
           step={0.1}
-          value={sliderTemperature(draft.temperature)}
-          onChange={(temperature) => change({ temperature })}
+          value={selectedRole.temperature}
+          onChange={(temperature) => changeRole({ temperature })}
         />
       </SimpleGrid>
       <AutosaveStatus
@@ -382,6 +389,7 @@ function SettingsWorkspace(): ReactElement {
                   </Text>
                 )}
                 <ExportSettings />
+                <DiagnosticSettings />
               </Stack>
             </Tabs.Panel>
           ) : null}

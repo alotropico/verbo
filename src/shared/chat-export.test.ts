@@ -39,6 +39,15 @@ const messages: ChatExportMessage[] = [
 ];
 
 describe("chat export", () => {
+  it("redacts diagnostic credentials/images and discloses omitted persisted telemetry", () => {
+    const text = messageExportJson({ id: "assistant", role: "assistant", content: [{ type: "text", text: "Saved." }] }, {
+      assistantMessageId: "assistant", rounds: [{ request: { authorization: "Bearer private-export", images: ["private-image"] } }],
+    });
+    expect(text).not.toContain("private-export"); expect(text).not.toContain("private-image");
+    expect(JSON.parse(text).exportPolicy).toMatchObject({ diagnosticView: "redacted" });
+    expect(JSON.parse(text).exportPolicy.persistedTelemetry).toContain("omitted");
+    expect(text).toContain("Saved.");
+  });
   it("keeps the active branch and leaves sibling edits out", () => {
     expect(activeBranch(messages, "next").map((message) => message.id)).toEqual(
       ["user", "next"],

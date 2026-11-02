@@ -124,6 +124,38 @@ describe("verified web findings (R-03 unit)", () => {
     expect(joined).not.toContain("SECRET-BYTES");
   });
 
+  it.each(["files.search", "files.next"])("carries verified content-search excerpts into synthesis for %s", (action) => {
+    const result: ActionResult = {
+      action,
+      status: "success",
+      summary: "Found 1 matching note.",
+      detail: JSON.stringify({
+        items: [
+          {
+            path: "garden:/Food/Places.md",
+            type: "file",
+            line: 7,
+            snippet: "Restaurant Orchid is saved for dinner.",
+            ignored: "NOT_EVIDENCE",
+          },
+          { path: "garden:/Work/Agenda.md", type: "file" },
+        ],
+      }),
+    };
+    const findings = commandResultFindings(result);
+    expect(findings.join("\n")).toContain("Matched file excerpts (partial text):");
+    expect(findings.join("\n")).toContain('"line":7');
+    expect(findings.join("\n")).toContain("Restaurant Orchid");
+    expect(findings.join("\n")).not.toContain("NOT_EVIDENCE");
+    expect(commandResultFindings({ ...result, status: "error", summary: "Search failed." })).toEqual(["Search failed."]);
+    const bounded = commandResultFindings({
+      ...result,
+      detail: JSON.stringify({ items: [{ path: "garden:/Long.md", type: "file", snippet: "x".repeat(5000) }] }),
+    });
+    expect(bounded.every((finding) => finding.length <= 2000)).toBe(true);
+    expect(bounded.join("\n")).not.toContain("x".repeat(601));
+  });
+
   it("carries the bounded text of a successful file read into the findings", () => {
     const findings = commandResultFindings({
       action: "files.read",
@@ -297,7 +329,6 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
 
   const v2Web = (body: string): ScriptStep[] => [
     { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
-    { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "web" }) } },
     {
       expect: "commander",
       reply: { toolCalls: [{ name: "actions.invoke", arguments: { name: "web.search", args: { query: "Verbo documentation" } } }] },
@@ -311,16 +342,15 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
 
   it("v2 conversational web: the real runner publishes a reply citing a verified source", async () => {
     const fixture = setup();
-    const requests = await fixture.run("What do the Verbo docs say?", v2Web(`According to ${VERIFIED}, the documented fact holds.`));
+    const requests = await fixture.run("Search the web for what the Verbo docs say", v2Web(`According to ${VERIFIED}, the documented fact holds.`));
     expect(requests.map((request) => request.label)).toEqual([
       "decision.routing",
-      "decision.step",
       "commander",
       "commander",
       "conversational",
     ]);
     // Synthesis is tool-free and received the verified source identities (and not the model-invented finding).
-    const synthesis = requests[4]!;
+    const synthesis = requests[3]!;
     expect(synthesis.body.tools).toBeUndefined();
     const task = JSON.parse(synthesis.body.messages.at(-1)!.content) as { findings: string[] };
     expect(task.findings.join("\n")).toContain(VERIFIED);
@@ -333,13 +363,13 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
 
   it("v2 conversational web: an invented or missing source triggers the truthful verified fallback with partial status", async () => {
     const invented = setup();
-    await invented.run("What do the Verbo docs say?", v2Web(`See https://invented.example/fake for details.`));
+    await invented.run("Search the web for what the Verbo docs say", v2Web(`See https://invented.example/fake for details.`));
     const text = invented.finalText();
     expect(text).toContain(VERIFIED);
     expect(text).not.toContain("invented.example");
-    expect(text).toContain("results are partial");
+    expect(text).not.toContain("results are partial");
     const omitted = setup();
-    await omitted.run("What do the Verbo docs say?", v2Web("The docs say it works, no link provided."));
+    await omitted.run("Search the web for what the Verbo docs say", v2Web("The docs say it works, no link provided."));
     expect(omitted.finalText()).toContain(VERIFIED);
   }, 180_000);
 
@@ -347,10 +377,9 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
     const fixture = setup();
     const requests = await fixture.run("Say hello", [
       { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
-      { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "direct" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "Hello!" }) } },
     ]);
-    expect(requests.map((request) => request.label)).toEqual(["decision.routing", "decision.step", "conversational"]);
+    expect(requests.map((request) => request.label)).toEqual(["decision.routing", "conversational"]);
     expect(host).toBeUndefined();
     expect(fixture.finalText()).toBe("Hello!");
   }, 90_000);
@@ -384,12 +413,12 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
     const invented = await run(`Found: ${VERIFIED} https://example.com/second https://invented.example/x`);
     expect(invented.text).not.toContain("invented.example");
     const partial = await run();
-    expect(partial.status).toBe("partial");
+    expect(partial.status).toBe("completed");
     expect(partial.requests.some((request) => request.label === "responder")).toBe(false);
-    expect(partial.text).toContain("Some work completed");
     expect(partial.text).toContain(VERIFIED);
     expect(partial.text).toContain("https://example.com/second");
-    expect(partial.text).toContain("Engines unavailable (results are partial): bing (timeout)");
+    expect(partial.text).not.toContain("Engines unavailable");
+    expect(partial.text).not.toContain("results are partial");
   }, 240_000);
 
   it("local lookup uses real permissions: a granted path reads, an ungranted path is denied", async () => {
@@ -403,9 +432,8 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
         additions: [{ alias: "docs", path: fixture.directory, read: true, write: false, defaultSave: false }],
       }).ok,
     ).toBe(true);
-    await fixture.run("What does my note say?", [
+    await fixture.run("What does the local file say?", [
       { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
-      { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "local" }) } },
       {
         expect: "commander",
         reply: { toolCalls: [{ name: "actions.invoke", arguments: { name: "files.read", args: { path: "docs:/note.md" } } }] },

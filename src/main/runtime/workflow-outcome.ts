@@ -5,9 +5,42 @@ import { evaluateTrace } from "../../shared/execution-trace";
 import { verifiedOutcomeSchema, type VerifiedOutcome } from "../../shared/workflows";
 import { aloExecutionReceipts } from "../alo/data-client";
 import type { WorkflowExecution } from "../db/workflow-executions";
+import { missingLookupFields } from "./answer-completion";
 
 const LISTED_PATHS = "Listed paths:\n";
 const REGISTERED_PROJECTS = "Registered projects:\n";
+const FILE_EXCERPTS = "Matched file excerpts (partial text):\n";
+const CONFIRMED_WRITE = "Confirmed write:\n";
+const ENTITY_INVENTORY = "Entity inventory:\n";
+const entityInventorySchema = z.object({
+  exactTotal: z.number().int().nonnegative().nullable(),
+  names: z.array(z.string().min(1).max(200)).max(20),
+  more: z.boolean(),
+});
+function entityInventory(finding: string): z.infer<typeof entityInventorySchema> | undefined {
+  if (!finding.startsWith(ENTITY_INVENTORY)) return;
+  try {
+    const parsed = entityInventorySchema.safeParse(JSON.parse(finding.slice(ENTITY_INVENTORY.length)));
+    return parsed.success ? parsed.data : undefined;
+  } catch { return; }
+}
+const confirmedWriteSchema = z.object({
+  path: z.string().min(1).max(1024),
+  content: z.string().max(1200).optional(),
+  contentSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  contentLength: z.number().int().nonnegative(),
+  contentOmitted: z.boolean().optional(),
+});
+function confirmedWrite(finding: string): z.infer<typeof confirmedWriteSchema> | undefined {
+  if (!finding.startsWith(CONFIRMED_WRITE)) return;
+  try {
+    const parsed = confirmedWriteSchema.safeParse(JSON.parse(finding.slice(CONFIRMED_WRITE.length)));
+    return parsed.success ? parsed.data : undefined;
+  } catch { return; }
+}
+export function hasConfirmedWrites(outcome: VerifiedOutcome): boolean {
+  return outcome.findings.some((finding) => confirmedWrite(finding) !== undefined);
+}
 export const WEB_SOURCES = "Web sources:\n";
 export const RECYCLE_BIN_NOTICE = "Deleted items were sent to the Recycle Bin.";
 
@@ -95,6 +128,13 @@ const webResultData = z
   })
   .passthrough();
 
+/** Cache exhaustion is meaningful only on a successful, schema-validated web result. */
+export function hasExhaustedWebCache(result: ActionResult): boolean {
+  if (result.status !== "success" || !["web.search", "web.next"].includes(result.action)) return false;
+  const parsed = webResultData.safeParse(result.data);
+  return parsed.success && parsed.data.hasMore === false;
+}
+
 /**
  * Verified web facts from the owner's `ActionResult.data.results` (not from `detail` or the generic
  * summary): complete source URLs, bounded snippets, returned/cached counts, whether more is cached,
@@ -113,7 +153,7 @@ function webFindings(result: ActionResult): string[] {
   ].filter(Boolean);
   findings.push(`${facts.join("; ")}.`);
   const failures = (data.failures ?? []).filter((failure) => failure.error !== "unsupported_category");
-  if (failures.length)
+  if (failures.length && result.status === "partial")
     findings.push(
       `Engines unavailable (results are partial): ${failures.map((failure) => `${failure.engine} (${failure.error.slice(0, 80)})`).join(", ")}.`,
     );
@@ -150,29 +190,108 @@ export function verifiedWebUrls(findings: readonly string[]): string[] {
     );
 }
 
+export type GroundedReplyValidation =
+  | { ok: true; text: string }
+  | {
+      ok: false;
+      code: string;
+      reason: string;
+      unverifiedUrls?: string[];
+      verifiedUrls?: string[];
+    };
+
+export function checkGroundedReply(text: string, findings: readonly string[]): GroundedReplyValidation {
+  for (const finding of findings) {
+    const inventory = entityInventory(finding);
+    if (!inventory) continue;
+    if (inventory.names.some((name) => !text.includes(name)))
+      return { ok: false, code: "missing_entity_name", reason: "Reply omitted a returned entity name" };
+    if (inventory.exactTotal !== null && !new RegExp(`(?:^|[^\\d])${inventory.exactTotal}(?!\\d)`, "u").test(text))
+      return { ok: false, code: "missing_entity_count", reason: "Reply omitted the verified exact entity count" };
+  }
+  const verified = verifiedWebUrls(findings);
+  if (verified.length === 0) return { ok: true, text };
+  const mentioned = (text.match(URL_PATTERN) ?? []).map(trimUrl);
+  const unverified = mentioned.filter((url) => !verified.includes(url));
+  if (unverified.length > 0) {
+    return {
+      ok: false,
+      code: "unverified_url_cited",
+      reason: `Cited unverified URL ${unverified[0]}`,
+      unverifiedUrls: unverified,
+      verifiedUrls: verified,
+    };
+  }
+  if (!verified.some((url) => mentioned.includes(url))) {
+    return {
+      ok: false,
+      code: "missing_verified_url",
+      reason: "Reply did not cite any verified source URL",
+      verifiedUrls: verified,
+    };
+  }
+  return { ok: true, text };
+}
+
 /**
  * A sourced reply must cite at least one verified URL and may not introduce a URL no verified receipt
  * returned. Returns the text when acceptable.
  */
 export function validateGroundedReply(text: string, findings: readonly string[]): string | undefined {
-  const verified = verifiedWebUrls(findings);
-  if (verified.length === 0) return text;
-  const mentioned = (text.match(URL_PATTERN) ?? []).map(trimUrl);
-  if (mentioned.some((url) => !verified.includes(url))) return undefined;
-  return verified.some((url) => mentioned.includes(url)) ? text : undefined;
+  const checked = checkGroundedReply(text, findings);
+  return checked.ok ? checked.text : undefined;
 }
 
 /** Deterministic, truthful reply from verified findings when a candidate fails validation. */
 export function groundedFallback(findings: readonly string[]): string {
-  return findings.join("\n\n");
+  return fallbackFindings(findings).join("\n\n");
+}
+
+/** Search excerpt records are evidence for synthesis and inspection, never fallback reply prose. */
+function fallbackFindings(findings: readonly string[]): string[] {
+  return [...new Set(findings)]
+    .filter((finding) => !finding.replace(/^Recorded result: /u, "").startsWith(FILE_EXCERPTS))
+    .map((finding) => {
+      const inventory = entityInventory(finding);
+      if (inventory) return [
+        inventory.exactTotal === null ? "Entity total is not established (partial scan)." : `Verified entity total: ${inventory.exactTotal}.`,
+        ...inventory.names.map((name) => `- ${name}`),
+        ...(inventory.more ? ["More entity records remain; these names are a bounded page."] : []),
+      ].join("\n");
+      const write = confirmedWrite(finding);
+      if (!write) return finding;
+      const header = `Saved ${write.path} (${write.contentLength} characters).`;
+      if (write.content === undefined || write.content.length === 0) return header;
+      const fence = "`".repeat(Math.max(3, ...(write.content.match(/`+/gu) ?? []).map((run) => run.length + 1)));
+      return `${header}\n\nExact content:\n${fence}text\n${write.content}\n${fence}`;
+    });
 }
 
 /** Preserve query facts from verified receipts instead of trusting model prose. */
 export function commandResultFindings(result: ActionResult): string[] {
   const findings = [result.summary.slice(0, 2000)];
   if (!["success", "partial"].includes(result.status)) return findings;
+  const writes = z.object({ confirmedWrites: z.array(confirmedWriteSchema).max(8) }).safeParse(result.data);
+  if (writes.success) {
+    for (const write of writes.data.confirmedWrites) {
+      const fact = `${CONFIRMED_WRITE}${JSON.stringify(write)}`;
+      if (fact.length <= 2000) findings.push(fact);
+    }
+  }
   if (["files.trash", "obsidian.delete"].includes(result.action)) findings.push(RECYCLE_BIN_NOTICE);
   if (result.action === "web.search" || result.action === "web.next") return [...findings, ...webFindings(result)];
+  if (result.action === "web.read") {
+    const page = z
+      .object({ url: z.string(), title: z.string().optional(), content: z.string(), truncated: z.boolean().optional() })
+      .passthrough()
+      .safeParse(result.data);
+    if (page.success) {
+      const title = (page.data.title ?? "").replace(/\s+/gu, " ").slice(0, 200);
+      findings.push(`${WEB_SOURCES}${page.data.url}${title ? ` — ${title}` : ""}`);
+      findings.push(`Page text of ${page.data.url}${page.data.truncated ? " (truncated)" : ""}:\n${page.data.content.slice(0, 1500)}`);
+    }
+    return findings;
+  }
   try {
     const detail = JSON.parse(result.detail ?? "{}");
     if (
@@ -185,6 +304,16 @@ export function commandResultFindings(result: ActionResult): string[] {
     )
       findings.push(RECYCLE_BIN_NOTICE);
     if (["files.list", "files.search", "files.next", "projects.files"].includes(result.action)) {
+      if (detail.operation === "enumerate" && Array.isArray(detail.items) && detail.items.every(
+        (item: Record<string, unknown>) => item && item.documentRole === "entity" && typeof item.title === "string",
+      )) {
+        const inventory = entityInventorySchema.safeParse({
+          exactTotal: detail.page?.totalKnown ?? null,
+          names: detail.items.slice(0, 20).map((item: { title: string }) => item.title),
+          more: detail.page?.hasMore === true || detail.items.length > 20,
+        });
+        if (inventory.success) findings.push(ENTITY_INVENTORY + JSON.stringify(inventory.data));
+      }
       const paths: unknown[] = Array.isArray(detail.paths)
         ? detail.paths
         : Array.isArray(detail.items)
@@ -193,6 +322,42 @@ export function commandResultFindings(result: ActionResult): string[] {
               .map((item: { path?: unknown }) => item.path)
           : [];
       pushGroups(findings, LISTED_PATHS, paths);
+      const roles =
+        detail.counts &&
+        typeof detail.counts === "object" &&
+        "roles" in detail.counts &&
+        detail.counts.roles &&
+        typeof detail.counts.roles === "object"
+          ? (detail.counts.roles as Record<string, unknown>)
+          : undefined;
+      if (roles) {
+        const entityCount = typeof roles.entity === "number" ? roles.entity : 0;
+        const schemaCount = typeof roles.schema === "number" ? roles.schema : 0;
+        const templateCount = typeof roles.template === "number" ? roles.template : 0;
+        if (entityCount > 0 || schemaCount > 0 || templateCount > 0) {
+          findings.push(
+            `Document role counts: ${entityCount} entity note(s), ${schemaCount} schema note(s), ${templateCount} template note(s).`,
+          );
+        }
+      }
+      if (["files.search", "files.next"].includes(result.action) && Array.isArray(detail.items)) {
+        const excerpts = detail.items.flatMap((item: unknown): string[] => {
+          if (!item || typeof item !== "object") return [];
+          const { path, snippet, line, documentRole, entityKind, title } = item as Record<string, unknown>;
+          if (typeof path !== "string" || typeof snippet !== "string" || !snippet) return [];
+          return [
+            JSON.stringify({
+              path,
+              ...(typeof title === "string" ? { title } : {}),
+              ...(typeof documentRole === "string" ? { documentRole } : {}),
+              ...(typeof entityKind === "string" ? { entityKind } : {}),
+              ...(Number.isInteger(line) && Number(line) > 0 ? { line } : {}),
+              snippet: snippet.slice(0, 600),
+            }),
+          ];
+        });
+        pushGroups(findings, FILE_EXCERPTS, excerpts);
+      }
     } else if (["files.inspect_image", "files.stat", "files.hash"].includes(result.action) && Array.isArray(detail.items)) {
       // Facts about files the user asked for (dimensions, size, hashes), bounded and without any image payload.
       const lines = (detail.items as unknown[]).flatMap((item) => {
@@ -221,7 +386,7 @@ export function commandResultFindings(result: ActionResult): string[] {
 }
 
 /** Only an explicit optional offer is dispensable; missing arguments remain required input. */
-export function isOptionalCompletionOffer(question: string, request: string): boolean {
+export function isOptionalCompletionOffer(question: string, request: string, lastResult?: ActionResult): boolean {
   if (
     /\b(?:ask|question|confirm|confirmation|yes\/no|yes or no|summary|summari[sz]e|overview|breakdown|explore|discuss|cover|details?|focus|sections?|analy[sz]e|analysis|explain|explanation)\b/iu.test(
       request,
@@ -230,6 +395,19 @@ export function isOptionalCompletionOffer(question: string, request: string): bo
     return false;
   // A target/choice clause can make a summary question necessary to the requested work.
   if (/\b(?:which|where|what|whether|or)\b/iu.test(question)) return false;
+  // A new-topic search offer cannot supply input for pages that have already been exhausted.
+  // Keep it if more pages remain, the result is uncertain, or the user requested this additional search.
+  if (
+    /^would you like (?:me |us )?to search for (?:more|other|additional)(?: specific)? [^?]{1,160} (?:topics|subjects)\?$/iu.test(
+      question.trim(),
+    ) &&
+    !/\b(?:more|further|additional|specific|topics?|subjects?)\b/iu.test(request) &&
+    lastResult?.status === "success" &&
+    ["web.search", "web.next"].includes(lastResult.action)
+  ) {
+    const parsed = webResultData.safeParse(lastResult.data);
+    return parsed.success && parsed.data.hasMore === false;
+  }
   // Extra explanation or a new reading focus is an offer, not missing input for the completed lookup.
   if (
     /^(?:would you like|do you (?:want|need))\s+(?:(?:me|us)\s+to\s+(?:provide|give|show)\s+)?(?:more|further|additional)\s+details\b/iu.test(
@@ -365,47 +543,64 @@ export function repeatsAnsweredQuestion(text: string, answeredQuestion: string):
   return answeredQuestion.trim().length > 0 && normalize(text).includes(normalize(answeredQuestion));
 }
 
-/** Admit phrasing that keeps the required question and leaks no diagnostic identifier. */
-export function validatePresentation(
+export type PresentationValidation = { ok: true; text: string } | { ok: false; code: string; reason: string };
+
+export function checkPresentation(
   outcome: VerifiedOutcome,
   candidate: unknown,
-  context?: { answeredQuestion?: string },
-): string | undefined {
+  context?: { answeredQuestion?: string; originalPurpose?: string },
+): PresentationValidation {
   const parsed = presentationSchema.safeParse(candidate);
-  if (!parsed.success) return;
+  if (!parsed.success) return { ok: false, code: "invalid_schema", reason: "Presentation did not match schema" };
   const text = parsed.data.text;
-  if (/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i.test(text)) return;
+  if (context?.originalPurpose) {
+    const missing = missingLookupFields(context.originalPurpose, text);
+    if (missing.length) return { ok: false, code: "missing_requested_fields", reason: `Reply omitted ${missing.join(", ")}` };
+  }
+  const grounded = checkGroundedReply(text, outcome.findings);
+  if (!grounded.ok) return grounded;
+  if (/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i.test(text))
+    return { ok: false, code: "leaked_uuid", reason: "Presentation leaked an internal UUID" };
   const identifiers = [outcome.executionId, ...outcome.receiptIds, ...outcome.uncertainReceiptIds].filter((id) => id.length >= 8);
-  if (identifiers.some((id) => text.toLowerCase().includes(id.toLowerCase()))) return;
-  if (outcome.question && !text.includes(outcome.question.text)) return;
+  if (identifiers.some((id) => text.toLowerCase().includes(id.toLowerCase())))
+    return { ok: false, code: "leaked_identifier", reason: "Presentation leaked an internal identifier" };
+  if (outcome.question && !text.includes(outcome.question.text))
+    return { ok: false, code: "missing_question", reason: "Presentation omitted the required pending question" };
   if (
     outcome.findings.includes(RECYCLE_BIN_NOTICE) &&
     (!text.includes(RECYCLE_BIN_NOTICE) ||
       /\b(?:deleted from (?:the )?(?:trash|recycle bin)|permanently (?:deleted|removed|erased))\b/iu.test(text))
   )
-    return;
+    return { ok: false, code: "missing_recycle_bin_notice", reason: "Presentation omitted or contradicted the Recycle Bin notice" };
   if (
     !outcome.question &&
     context?.answeredQuestion &&
     !outcome.findings.some((finding) => repeatsAnsweredQuestion(finding, context.answeredQuestion!)) &&
     repeatsAnsweredQuestion(text, context.answeredQuestion)
   )
-    return;
+    return { ok: false, code: "repeated_answered_question", reason: "Presentation repeated an already settled question" };
   const replyWords = new Set(text.toLowerCase().match(/[a-z0-9-]+/gu) ?? []);
-  // Verified sources: every returned URL must survive complete, and no URL may be invented.
   const sourceUrls = verifiedWebUrls(outcome.findings);
   if (sourceUrls.length) {
-    if (sourceUrls.some((url) => !text.includes(url))) return;
-    if ((text.match(URL_PATTERN) ?? []).map(trimUrl).some((url) => !sourceUrls.includes(url))) return;
+    if (sourceUrls.some((url) => !text.includes(url)))
+      return { ok: false, code: "omitted_source_url", reason: "Presentation omitted a verified source URL" };
+    if ((text.match(URL_PATTERN) ?? []).map(trimUrl).some((url) => !sourceUrls.includes(url)))
+      return { ok: false, code: "unverified_url_cited", reason: "Presentation cited an unverified URL" };
   }
   for (const finding of outcome.findings) {
+    const write = confirmedWrite(finding);
+    if (write && !text.includes(write.path))
+      return { ok: false, code: "omitted_written_path", reason: "Presentation omitted the canonical written path" };
+    if (write?.content !== undefined && !text.includes(write.content))
+      return { ok: false, code: "mismatched_written_content", reason: "Presentation did not preserve the exact written content" };
     if (finding.startsWith(REGISTERED_PROJECTS)) {
       const aliases = finding
         .slice(REGISTERED_PROJECTS.length)
         .split("\n")
         .map((line) => line.split(" ", 1)[0])
         .filter((alias): alias is string => !!alias);
-      if (aliases.some((alias) => !replyWords.has(alias.toLowerCase()))) return;
+      if (aliases.some((alias) => !replyWords.has(alias.toLowerCase())))
+        return { ok: false, code: "omitted_project_alias", reason: "Presentation omitted a listed project alias" };
     }
     if (!finding.startsWith(LISTED_PATHS)) continue;
     if (
@@ -414,9 +609,19 @@ export function validatePresentation(
         .split("\n")
         .some((path) => !text.includes(path))
     )
-      return;
+      return { ok: false, code: "omitted_listed_path", reason: "Presentation omitted a listed path" };
   }
-  return text;
+  return { ok: true, text };
+}
+
+/** Admit phrasing that keeps the required question and leaks no diagnostic identifier. */
+export function validatePresentation(
+  outcome: VerifiedOutcome,
+  candidate: unknown,
+  context?: { answeredQuestion?: string; originalPurpose?: string },
+): string | undefined {
+  const checked = checkPresentation(outcome, candidate, context);
+  return checked.ok ? checked.text : undefined;
 }
 
 /** Model-facing facts. Diagnostic identifiers stay out of this object. */
@@ -454,6 +659,32 @@ export function readableReportInput(
 }
 
 export function deterministicPresentation(outcome: VerifiedOutcome): string {
+  const lookupFindings = outcome.findings.map((finding) => finding.replace(/^Recorded result: /u, ""));
+  // A failed lookup never reached synthesis; explain the interruption instead of copying its evidence.
+  if (
+    outcome.workflowId === "conversational" &&
+    !["completed", "awaiting_input"].includes(outcome.status) &&
+    lookupFindings.some((finding) => finding.startsWith(LISTED_PATHS) || finding.startsWith(FILE_EXCERPTS))
+  ) {
+    const paths = new Set(
+      lookupFindings
+        .filter((finding) => finding.startsWith(LISTED_PATHS))
+        .flatMap((finding) => finding.slice(LISTED_PATHS.length).split("\n").filter(Boolean)),
+    );
+    const results = paths.size ? `I found **${paths.size} matching result${paths.size === 1 ? "" : "s"}**, but ` : "";
+    const timedOut = outcome.errors.some((error) => /time limit|timed out|deadline/iu.test(error.summary));
+    const explanation =
+      outcome.status === "cancelled"
+        ? `The lookup was cancelled${paths.size ? ` after returning **${paths.size} result${paths.size === 1 ? "" : "s"}**` : ""}.`
+        : `${results}${timedOut ? "the lookup timed out" : "the lookup stopped"} before I could finish the answer.`;
+    return [
+      explanation.charAt(0).toUpperCase() + explanation.slice(1),
+      ...(outcome.uncertainReceiptIds.length ? ["Some dispatched effects are uncertain. They will not be replayed automatically."] : []),
+      outcome.question?.text,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
   const status = {
     completed: "The requested work completed.",
     awaiting_input: "The workflow is waiting for your input.",
@@ -464,7 +695,7 @@ export function deterministicPresentation(outcome: VerifiedOutcome): string {
   }[outcome.status];
   return [
     status,
-    ...outcome.findings,
+    ...fallbackFindings(outcome.findings),
     ...outcome.errors.filter((error) => !outcome.findings.includes(error.summary)).map((error) => error.summary),
     ...(outcome.uncertainReceiptIds.length
       ? ["Some dispatched effects are uncertain. Inspect their receipts before retrying; they will not be replayed automatically."]

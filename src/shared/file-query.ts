@@ -22,6 +22,62 @@ export const FILE_QUERY_LIMITS = {
   maxWarnings: 8,
 } as const;
 
+export const DOCUMENT_EXTENSIONS = ["md", "markdown", "txt"] as const;
+
+export const RICH_DOCUMENT_EXTENSIONS = [
+  "md",
+  "markdown",
+  "txt",
+  "pdf",
+  "docx",
+  "pptx",
+  "xlsx",
+] as const;
+
+export const CODE_EXTENSIONS = [
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "json",
+  "yaml",
+  "yml",
+  "toml",
+  "py",
+  "rs",
+  "go",
+  "java",
+  "c",
+  "cpp",
+  "h",
+  "hpp",
+  "cs",
+  "css",
+  "scss",
+  "html",
+  "sql",
+  "sh",
+  "ps1",
+  "md",
+  "markdown",
+  "txt",
+  "xml",
+  "ini",
+] as const;
+
+export const DATA_EXTENSIONS = [
+  "json",
+  "yaml",
+  "yml",
+  "toml",
+  "csv",
+  "tsv",
+  "xml",
+  "ini",
+] as const;
+
 export const TEXT_EXTENSIONS = [
   "md",
   "markdown",
@@ -29,8 +85,32 @@ export const TEXT_EXTENSIONS = [
   "json",
   "yaml",
   "yml",
+  "toml",
   "csv",
   "tsv",
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "py",
+  "rs",
+  "go",
+  "java",
+  "c",
+  "cpp",
+  "h",
+  "hpp",
+  "cs",
+  "css",
+  "scss",
+  "html",
+  "sql",
+  "sh",
+  "ps1",
+  "xml",
+  "ini",
 ] as const;
 
 export const IMAGE_EXTENSIONS = [
@@ -41,6 +121,36 @@ export const IMAGE_EXTENSIONS = [
   "webp",
   "bmp",
 ] as const;
+
+export const fileSearchProfileSchema = z.enum([
+  "documents",
+  "rich-documents",
+  "code",
+  "data",
+]);
+
+export type FileSearchProfile = z.infer<typeof fileSearchProfileSchema>;
+
+export const documentRoleSchema = z.enum([
+  "entity",
+  "template",
+  "schema",
+  "document",
+  "unknown",
+]);
+
+export type DocumentRole = z.infer<typeof documentRoleSchema>;
+
+export const entityFilterSchema = z
+  .object({
+    kind: z.string().trim().min(1).max(100).optional(),
+    role: z
+      .enum(["entity", "template", "schema", "document", "any"])
+      .optional(),
+  })
+  .strict();
+
+export type EntityFilter = z.infer<typeof entityFilterSchema>;
 
 const sortSchema = z
   .object({
@@ -58,10 +168,14 @@ const queryFields = {
   name: z.string().trim().min(1).max(256).optional(),
   glob: z.string().trim().min(1).max(256).optional(),
   extensions: z.array(z.string().trim().min(1).max(32)).max(32).optional(),
+  profile: fileSearchProfileSchema.optional(),
   minSize: z.number().int().nonnegative().optional(),
   maxSize: z.number().int().nonnegative().optional(),
   modifiedAfter: z.string().datetime().optional(),
   modifiedBefore: z.string().datetime().optional(),
+  maxDepth: z.number().int().min(1).max(64).optional(),
+  createdAfter: z.string().datetime().optional(),
+  createdBefore: z.string().datetime().optional(),
   sort: sortSchema.optional(),
   pageSize: z
     .number()
@@ -71,16 +185,31 @@ const queryFields = {
     .default(FILE_QUERY_LIMITS.defaultPageSize),
   cursor: z.string().trim().min(16).max(80).optional(),
   includeHidden: z.boolean().default(false),
+  includeIgnored: z.boolean().default(false),
 };
 
-export const filesListArgsSchema = z.object(queryFields).strict();
+export const filesListArgsSchema = z
+  .object({
+    ...queryFields,
+    view: z.enum(["metadata", "paths", "tree"]).optional(),
+  })
+  .strict();
 
 export const filesSearchArgsSchema = z
   .object({
     ...queryFields,
-    mode: z.enum(["filename", "content"]),
+    mode: z.enum(["filename", "content"]).default("content"),
+    operation: z.enum(["find", "enumerate"]).default("find"),
     query: z.string().trim().min(1).max(200).optional(),
+    entity: entityFilterSchema.optional(),
+    matchOn: z
+      .array(
+        z.enum(["title", "path", "frontmatter", "tags", "content", "filename"]),
+      )
+      .max(6)
+      .optional(),
     caseSensitive: z.boolean().default(false),
+    regex: z.boolean().default(false),
     groupBy: z.enum(["file", "match"]).default("file"),
     snippetChars: z
       .number()

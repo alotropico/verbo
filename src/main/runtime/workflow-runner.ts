@@ -9,7 +9,7 @@ import { createActionLedger } from "../agents/action-ledger";
 import type { ContextSource } from "../agents/cts";
 import { constrainedDecision, localDecisionSchema } from "../agents/decision";
 import { guidanceConfigurationVersion, resolveAssignedGuidance, type GuidanceAssignment } from "../agents/guidance";
-import { createTurnBudget, invokeAgent } from "../agents/invoke";
+import { AgentInvocationError, createTurnBudget, invokeAgent } from "../agents/invoke";
 import { prepareInvocation, type PreparedPackage } from "../agents/preparation";
 import { routeGlobalRequest } from "../agents/routing";
 import { buildProjectProjection, type ProjectSnapshot } from "../agents/preparation/project-projector";
@@ -25,6 +25,7 @@ import type { AssetStore } from "../files/asset-store";
 import type { RoutingInventory } from "../files/routing-inventory";
 import type { WorkflowStep } from "../workflows/definition";
 import { interpretWorkflow, type WorkflowCheckpoint } from "../workflows/interpreter";
+import { OllamaChatError } from "../services/ollama-turn-stream";
 import { createWorkflowRegistry } from "../workflows/registry";
 import { commanderOutputSchema, writerBodySchema } from "../workflows/schemas";
 import type { TurnWork } from "./controller";
@@ -33,17 +34,23 @@ import type { RequestGate } from "./request-gate";
 import type { TurnUpdate } from "./turn";
 import { applyExecutionDisposition, executionOnBranch } from "./workflow-continuation";
 import {
+  checkGroundedReply,
+  checkPresentation,
   commandResultFindings,
   isListingCompletionStatement,
   isOptionalCompletionOffer,
   deterministicPresentation,
   freezeWorkflowOutcome,
   groundedFallback,
+  hasConfirmedWrites,
   readableReportInput,
-  validateGroundedReply,
-  validatePresentation,
 } from "./workflow-outcome";
 import { resolveWorkflowTarget } from "./workflow-target";
+import { recordExchangeTrace } from "./model-exchange";
+import { inferenceRoles } from "../../shared/config";
+import { missingLookupFields, lookupEvidenceLimitation } from "./answer-completion";
+import { PrelimitStop, PRELIMIT_SUMMARY } from "./prelimit";
+import { closingTask, validateClosingSelection } from "./prelimit-closing";
 
 function plainText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -81,6 +88,7 @@ function executionSummary(execution: WorkflowExecution): import("../../shared/wo
     id: execution.id,
     workflowId: execution.workflowId,
     definitionVersion: execution.definitionVersion,
+    ...(execution.definitionHash ? { definitionHash: execution.definitionHash } : {}),
     revision: execution.revision,
     status: execution.status,
     branchAnchorId: execution.branchAnchorId,
@@ -107,11 +115,13 @@ export async function runWorkflowTurn(
     guidance?: GuidanceAssignment[];
     /** Main-owned lazy web readiness; absent in tests and compatibility chat, so web is unavailable there. */
     resolveWebBinding?: ResolveWebBinding;
+    /** Main-owned isolation ceiling; never populated from a renderer request. */
+    actionCeiling?: readonly string[];
   },
 ): Promise<{ stop: ChatTurnStop; summary?: string }> {
   const { envelope, database, emit, persist } = input;
   const store = createWorkflowExecutionStore(database);
-  const workflows = createWorkflowRegistry();
+  const workflows = createWorkflowRegistry(undefined, undefined, Object.keys(inferenceRoles(input.settings)));
   const scopes = createScopeStore(database);
   const budget = createTurnBudget({ signal: input.signal });
   const invoke = input.invoke ?? invokeAgent;
@@ -169,21 +179,33 @@ export async function runWorkflowTurn(
       );
   }
   const routingInvocationId = randomUUID();
+  const routingStartedAt = Date.now();
   const routingStage = (
     state: "started" | "succeeded" | "failed" | "cancelled",
     selected?: Awaited<ReturnType<typeof routeGlobalRequest>>["value"],
+    failure?: { summary?: string; reasonCode?: string },
   ): void => {
+    const finishedAt = state === "started" ? undefined : Date.now();
     const stage = {
       invocationId: routingInvocationId,
       agentId: "decision" as const,
       modelProfileId: "decision" as const,
       state,
+      startedAt: routingStartedAt,
+      ...(finishedAt !== undefined
+        ? {
+            finishedAt,
+            durationMs: Math.max(0, finishedAt - routingStartedAt),
+          }
+        : {}),
       ...(selected
         ? {
             disposition: selected.kind,
             ...(selected.kind === "new" ? { workflowId: selected.workflowId } : {}),
           }
         : {}),
+      ...(failure?.summary ? { summary: failure.summary.slice(0, 2000) } : {}),
+      ...(failure?.reasonCode ? { reasonCode: failure.reasonCode } : {}),
     };
     persist("stage", stage);
     emit({ type: "routing_stage", stage });
@@ -192,18 +214,20 @@ export async function runWorkflowTurn(
   let routed: Awaited<ReturnType<typeof routeGlobalRequest>>;
   let projects: ReturnType<typeof buildProjectProjection> | undefined;
   let projectsUnavailable: "stale_state" | "unavailable" | undefined;
-  try {
-    const snapshot = await (input.projectSnapshot ?? (() => readOwnerProjectSnapshot(input.signal)))();
-    if (snapshot.status === "ok")
-      projects = buildProjectProjection({
-        scopes: snapshot.scopes,
-        projects: snapshot.projects,
-        generation: snapshot.generation,
-        request: envelope.text,
-      });
-    else projectsUnavailable = "stale_state";
-  } catch {
-    projectsUnavailable = "unavailable";
+  if (input.projectSnapshot || !input.route) {
+    try {
+      const snapshot = await (input.projectSnapshot ?? (() => readOwnerProjectSnapshot(input.signal)))();
+      if (snapshot.status === "ok")
+        projects = buildProjectProjection({
+          scopes: snapshot.scopes,
+          projects: snapshot.projects,
+          generation: snapshot.generation,
+          request: envelope.text,
+        });
+      else projectsUnavailable = "stale_state";
+    } catch {
+      projectsUnavailable = "unavailable";
+    }
   }
   try {
     routed = await (input.route ?? routeGlobalRequest)({
@@ -225,18 +249,46 @@ export async function runWorkflowTurn(
       budget,
     });
   } catch (error) {
-    routingStage(input.signal.aborted ? "cancelled" : "failed");
+    const reasonCode =
+      error instanceof AgentInvocationError
+        ? error.code
+        : error instanceof OllamaChatError
+          ? error.code
+          : input.signal.aborted
+            ? "cancelled"
+            : "routing_failed";
+    const summary = error instanceof Error ? error.message : "Decision failed";
+    routingStage(input.signal.aborted ? "cancelled" : "failed", undefined, {
+      summary,
+      reasonCode,
+    });
     throw error;
   }
   routingStage("succeeded", routed.value);
   const decision = routed.value;
+  recordExchangeTrace("workflow_decision", {
+    type: "routing",
+    decision,
+    workflowId:
+      decision.kind === "new"
+        ? decision.workflowId
+        : decision.kind === "clarify"
+          ? undefined
+          : pending.find((entry) => entry.id === decision.executionId)?.workflowId,
+  });
   const present = async (outcome: ReturnType<typeof freezeWorkflowOutcome>, stop: ChatTurnStop): Promise<string> => {
     const fallback = deterministicPresentation(outcome);
-    input.emit({ type: "trace_clock", reporting: true, stop });
+    const receiptReply = hasConfirmedWrites(outcome);
+    input.emit({ type: "trace_clock", reporting: true, stop, ...(receiptReply ? { replyProducer: "controller" as const } : {}) });
     input.checkpointPresentation(fallback, stop);
     // A terminal failure is a host-owned factual report. Generative phrasing must not override
     // its blocked/error state, deny retained work, or invent another question after a stalled worker.
     if (["failed", "blocked", "partial", "cancelled"].includes(outcome.status)) return fallback;
+    if (receiptReply) {
+      recordExchangeTrace("controller_decision", { type: "receipt_presentation", executionId: outcome.executionId, reason: "Exact write confirmation from authoritative receipt" });
+      return fallback;
+    }
+    if (budget.presentationUsed()) return fallback;
     if (budget.signal.aborted) return fallback;
     try {
       // The purpose is the execution's stored request, never the continuation ("yes"); it must be an ancestor
@@ -267,12 +319,13 @@ export async function runWorkflowTurn(
             ]
           : [],
       );
+      const replyInvocationId = randomUUID();
       const prepared = prepareInvocation({
         purpose: "responder",
         value: reportInput,
         sources: notes("writer"),
         history: branchHistory,
-        invocationId: randomUUID(),
+        invocationId: replyInvocationId,
       });
       const response = await invoke({
         prepared,
@@ -287,9 +340,35 @@ export async function runWorkflowTurn(
         budget,
         presentation: true,
       });
-      return validatePresentation(outcome, response.output, { answeredQuestion }) ?? fallback;
-    } catch {
-      /* The frozen result is sufficient; presentation never repeats effects. */
+      const checked = checkPresentation(outcome, response.output, { answeredQuestion, originalPurpose });
+      if (checked.ok) {
+        input.emit({ type: "trace_clock", reporting: true, stop, replyProducer: "responder", replyInvocationId });
+        return checked.text;
+      }
+      recordExchangeTrace("controller_decision", {
+        type: "substitution",
+        check: "presentation",
+        code: checked.code,
+        reason: checked.reason,
+        fallback: "deterministicPresentation",
+        executionId: outcome.executionId,
+      });
+      input.emit({ type: "trace_clock", reporting: true, stop, replyProducer: "controller" });
+      if (checked.code === "missing_requested_fields") {
+        return `${deterministicPresentation({ ...outcome, status: "partial" })}\n\n${checked.reason}.`;
+      }
+      return fallback;
+    } catch (error) {
+      /* The frozen result is sufficient; presentation never repeats effects. The substitution is still recorded. */
+      recordExchangeTrace("controller_decision", {
+        type: "substitution",
+        check: "presentation",
+        code: error instanceof AgentInvocationError ? error.code : "responder_failed",
+        reason: (error instanceof Error ? error.message : "The reply model did not return a usable reply.").slice(0, 500),
+        fallback: "deterministicPresentation",
+        executionId: outcome.executionId,
+      });
+      input.emit({ type: "trace_clock", reporting: true, stop, replyProducer: "controller" });
       return fallback;
     }
   };
@@ -341,9 +420,11 @@ export async function runWorkflowTurn(
       emit({ type: "execution", execution: executionSummary(suspended) });
     }
     const definition = workflows.get(decision.workflowId, decision.workflowVersion);
+    const definitionHash = workflows.hash(definition.id, definition.version);
     execution = store.create({
       workflowId: definition.id,
       definitionVersion: definition.version,
+      definitionHash,
       threadId: envelope.threadId,
       branchAnchorId: envelope.branchAnchor ?? null,
       requestMessageId: envelope.userMessageId,
@@ -352,6 +433,7 @@ export async function runWorkflowTurn(
           ? (scopes.list().find((scope) => scope.id === decision.targetHint || scope.aliases.includes(decision.targetHint!.toLowerCase()))
               ?.id ?? decision.targetHint)
           : null,
+        ...(decision.hints ? { hints: decision.hints } : {}),
         contentRefs: contentRefs.map((ref) => ref.messageId),
         attachmentIds: envelope.attachmentIds,
       },
@@ -368,6 +450,10 @@ export async function runWorkflowTurn(
     });
   }
   const definition = workflows.get(execution.workflowId, execution.definitionVersion);
+  // Provenance is what the execution recorded; an edit without a version bump must not run under the old identity.
+  const definitionHash = execution.definitionHash;
+  if (definitionHash !== undefined && definitionHash !== workflows.hash(definition.id, definition.version))
+    throw new Error("The workflow definition changed since this execution started; review is required.");
   if (execution.stateSchemaVersion !== 1) throw new Error("The execution state version is incompatible; review is required.");
   const originalMessage = byId.get(execution.requestMessageId)?.message;
   if (!originalMessage) throw new Error("The original request reference is unavailable. It will not be regenerated.");
@@ -390,24 +476,47 @@ export async function runWorkflowTurn(
     store.pin(execution.id, stored.attachment.id);
     return stored.attachment.id;
   };
+  const stepStartTimes = new Map<string, number>();
+  const lastStepRunByStepId = new Map<string, { step: WorkflowStep; stepRunId: string; attribution?: WorkflowAttribution }>();
   const stage = (
     step: WorkflowStep,
     stepRunId: string,
     state: Extract<ChatEvent, { type: "stage" }>["stage"]["state"],
     attribution?: WorkflowAttribution,
     summary?: string,
+    reasonCode?: string,
   ): void => {
+    const now = Date.now();
+    if (state === "started") {
+      stepStartTimes.set(stepRunId, now);
+    }
+    const startedAt = stepStartTimes.get(stepRunId);
+    const finishedAt = state === "started" ? undefined : now;
+    const durationMs = startedAt !== undefined && finishedAt !== undefined ? Math.max(0, finishedAt - startedAt) : undefined;
+    const resolvedAttribution: WorkflowAttribution = attribution
+      ? { ...attribution, definitionHash: attribution.definitionHash ?? definitionHash }
+      : {
+          executionId: execution.id,
+          workflowId: execution.workflowId,
+          definitionVersion: execution.definitionVersion,
+          definitionHash,
+          stepId: step.id,
+          stepRunId,
+        };
+    lastStepRunByStepId.set(step.id, {
+      step,
+      stepRunId,
+      attribution: resolvedAttribution,
+    });
     const value = {
-      attribution: attribution ?? {
-        executionId: execution.id,
-        workflowId: execution.workflowId,
-        definitionVersion: execution.definitionVersion,
-        stepId: step.id,
-        stepRunId,
-      },
+      attribution: resolvedAttribution,
       state,
       label: step.id,
       ...(summary ? { summary } : {}),
+      ...(reasonCode ? { reasonCode } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(finishedAt !== undefined ? { finishedAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
     };
     persist("stage", value);
     emit({ type: "stage", stage: value });
@@ -478,6 +587,7 @@ export async function runWorkflowTurn(
         toolName: update.toolName,
         content: update.content,
         toolCallId: update.call.id,
+        ...(update.guard ? { guard: update.guard } : {}),
         ...(activeAttribution ? { attribution: activeAttribution } : {}),
       });
       emit({
@@ -487,6 +597,10 @@ export async function runWorkflowTurn(
         args: update.call.arguments,
         result: update.result,
         ...(activeAttribution ? { attribution: activeAttribution } : {}),
+        ...(update.startedAt !== undefined ? { startedAt: update.startedAt } : {}),
+        ...(update.finishedAt !== undefined ? { finishedAt: update.finishedAt } : {}),
+        ...(update.durationMs !== undefined ? { durationMs: update.durationMs } : {}),
+        ...(update.guard ? { guard: update.guard } : {}),
       });
     }
     if (update.type === "approval") {
@@ -507,6 +621,44 @@ export async function runWorkflowTurn(
     }
   };
   let finalState: WorkflowCheckpoint;
+  let closingCandidate: { snapshot: ReturnType<typeof freezeWorkflowOutcome>; selection: unknown } | undefined;
+  let closingStarted = false;
+  const closeBeforeLimit = async (): Promise<void> => {
+    if (closingStarted || execution.status !== "running" || !activeStepRunId) return;
+    closingStarted = true;
+    // Derive the prospective failure from the same receipts/attempts used after settlement.
+    // This is a local preview, not a saved terminal transition or a reopened failed workflow.
+    const snapshot = freezeWorkflowOutcome(database, {
+      ...execution,
+      status: "failed",
+      checkpoint: {
+        ...execution.checkpoint,
+        status: "failed",
+        result: { status: "failed", code: "prelimit_closed", summary: PRELIMIT_SUMMARY },
+      },
+    });
+    input.checkpointPresentation(deterministicPresentation(snapshot), "completed");
+    const menu = closingTask(snapshot, request);
+    if (
+      !menu ||
+      budget.signal.aborted ||
+      budget.presentationUsed() ||
+      budget.remaining() < 60_000 ||
+      budget.snapshot().inferences >= 16 ||
+      completedReceipts().some(({ result }) => actionResultSchema.safeParse(result).data?.status === "requires_confirmation")
+    )
+      return;
+    const response = await invoke({
+      prepared: prepareInvocation({ purpose: "closing", menu, invocationId: randomUUID() }),
+      configured: input.settings,
+      registry: input.registry,
+      context: { actor: "model", threadId: envelope.threadId, turnId: envelope.turnId },
+      gate: input.gate,
+      budget,
+      presentation: true,
+    });
+    if (validateClosingSelection(snapshot, response.output)) closingCandidate = { snapshot, selection: response.output };
+  };
   try {
     finalState = await interpretWorkflow({
       definition,
@@ -514,6 +666,28 @@ export async function runWorkflowTurn(
       schemas: workflows.schemas,
       checkpoint: execution.checkpoint,
       signal: budget.signal,
+      onBranch: (branch) =>
+        recordExchangeTrace("workflow_decision", {
+          type: "branch",
+          workflowId: definition.id,
+          definitionVersion: definition.version,
+          definitionHash,
+          ...branch,
+          executionId: execution.id,
+        }),
+      // A user stop or the shared turn deadline is the cause, whatever the interrupted call threw.
+      classifyFailure: (error) =>
+        input.signal.aborted
+          ? { status: "cancelled", code: "cancelled", summary: "You stopped this reply." }
+          : budget.signal.aborted
+            ? { status: "failed", code: "turn_deadline", summary: "The workflow reached its shared turn deadline." }
+            : error instanceof PrelimitStop
+          ? { status: "failed", code: error.code, summary: PRELIMIT_SUMMARY }
+          : error instanceof OllamaChatError
+            ? { status: "failed", code: error.code, summary: error.summary }
+            : error instanceof AgentInvocationError
+              ? { status: error.code === "cancelled" ? "cancelled" : "failed", code: error.code, summary: error.summary }
+              : undefined,
       run: async (step, bound): Promise<StepResult> => {
         const claim = store.beginStep(execution, step.id, envelope.turnId, step.outputSchemaId);
         execution = claim.execution;
@@ -524,6 +698,7 @@ export async function runWorkflowTurn(
           executionId: execution.id,
           workflowId: execution.workflowId,
           definitionVersion: execution.definitionVersion,
+          definitionHash,
           stepId: step.id,
           stepRunId: claim.stepRunId,
           invocationId,
@@ -560,10 +735,12 @@ export async function runWorkflowTurn(
           : step.context;
         const trustedInstructions =
           execution.workflowId === "obsidian"
-            ? `Selected vault scope ID: ${selectedTarget}. Use it for every operation. Preserve supplied path/revision and contentRef. For create and edit, pass the supplied contentRef string as the command contentRef argument and the supplied revision as revision; never send an edit or create without one of content or contentRef. Writer composes body only; Commander integrates known metadata, omits optional unknown values, and never invents a taxonomy. Every obsidian command takes {"vault":"${chosen.scope?.alias ?? selectedTarget}","path":"<the note path from the user's request, relative to the vault root>"} plus its other fields (for example "to" for move or rename, "revision" and content for an edit).`
+            ? `Selected vault scope ID: ${selectedTarget}. Use it for every operation. Preserve supplied path/revision and contentRef. For create and edit, pass the supplied contentRef string as the command contentRef argument and the supplied revision as revision; never pass both content and contentRef together, and never send an edit or create without one of content or contentRef. When the user specifies exact or literal text for a note (for example 'with the text "..."'), Writer must return that exact literal text as body without paraphrasing or adding headings. Writer composes body only; Commander integrates known metadata, omits optional unknown values, and never invents a taxonomy. Every obsidian command takes {"vault":"${chosen.scope?.alias ?? selectedTarget}","path":"<the note path from the user's request, relative to the vault root>"} plus its other fields (for example "to" for move or rename, "revision" and contentRef for an edit).`
             : execution.workflowId === "commander" && chosen.scope
               ? `Selected folder root: ${chosen.scope.alias}:/. Use this root for file commands; its registration ID is internal workflow identity. For directory names, call files.list with entryType=directories, view=paths and pageSize=100 so names fit compactly. When the user requests a read-only list, follow page.nextCursor with files.next using {"cursor":page.nextCursor} while page.hasMore is true, respecting any explicit user limit. Fetching remaining pages is already authorized: never ask whether to continue a requested listing. Report the requested directory names and counts, not just a generic command-success summary. After completing the requested listing, omit question entirely. An optional offer to summarize or explore results is not a required question.`
-              : undefined;
+              : execution.workflowId === "conversational" && step.id === "local-lookup" && chosen.scope
+                ? `Selected source: ${chosen.scope.kind === "obsidian" ? "Obsidian vault" : "folder"} ${chosen.scope.alias}:/. Search its contents by calling the actions.invoke tool with name="files.search" and args containing root="${chosen.scope.alias}:/", mode="content" and query set to a short topic keyword (for restaurants, use restaurant; when enumerating entities of a type, pass operation="enumerate" and entity={"kind":"restaurant","role":"entity"} so schema/template notes are separated from real entity notes). files.search is a command ID, not a tool name. Read matching notes as needed. Its registration ID is internal identity, not a search term. Use this source rather than searching command definitions for the topic.`
+                : undefined;
         const boundData = parametersRecord(bound);
         const sourceRef = typeof boundData.sourceRef === "string" ? boundData.sourceRef : undefined;
         const source = sourceRef ? input.assets.text(envelope.threadId, sourceRef) : undefined;
@@ -599,6 +776,49 @@ export async function runWorkflowTurn(
               status: "succeeded",
               output: { value: answers.operation },
             };
+          if (execution.workflowId === "conversational" && step.id === "assess") {
+            const storedHints = parametersRecord(execution.parameters.hints);
+            const hintKind = typeof storedHints.kind === "string" ? storedHints.kind : undefined;
+            const hintTarget = typeof storedHints.target === "string" ? storedHints.target : undefined;
+            const trimmedRequest = stepRequest.trim();
+            const isAmbiguousPronounOnly =
+              /^(?:tell me about (?:it|that|this|them)|what about (?:it|that|this|them)|explain (?:it|that|this))[?.!]*$/iu.test(
+                trimmedRequest,
+              );
+            const hasWebSignal =
+              hintTarget === "web" ||
+              /\b(?:search the web|web search|search online|look up online|on the web|on the internet|latest news|current news|today's news)\b/iu.test(
+                trimmedRequest,
+              );
+            const hasLocalSignal =
+              Boolean(selectedTarget) ||
+              (hintTarget !== undefined && ["note", "file", "project", "code"].includes(hintTarget)) ||
+              /\b(?:in my vault|in my obsidian|in my notes|my vault|my obsidian|in the vault|local file|saved memory|my memories|in src\/|in this repo)\b/iu.test(
+                trimmedRequest,
+              );
+            // Retrieval-shaped wording without an explicit target is a genuinely open choice (§2): let the assessment
+            // model decide between direct, local and web instead of answering from training data by default.
+            const hasRetrievalCue =
+              /\b(?:find|search|look up|look for|official|documentation|docs|url|link|latest|current|currently|today|news|release|price|where is|which files?)\b/iu.test(
+                trimmedRequest,
+              );
+            const deterministicBranch = isAmbiguousPronounOnly
+              ? undefined
+              : hasLocalSignal && step.choices.includes("local")
+                ? "local"
+                : hasWebSignal && step.choices.includes("web")
+                  ? "web"
+                  : (hintKind === "answer" || (!hasLocalSignal && !hasWebSignal && !hasRetrievalCue && trimmedRequest.length > 0)) &&
+                      step.choices.includes("direct")
+                    ? "direct"
+                    : undefined;
+            if (deterministicBranch) {
+              return {
+                status: "succeeded",
+                output: { value: deterministicBranch },
+              };
+            }
+          }
           const schema = localDecisionSchema(step.choices);
           const result = await constrainedDecision({
             schema,
@@ -618,6 +838,7 @@ export async function runWorkflowTurn(
                   context: modelContext,
                   gate: input.gate,
                   budget,
+                  onPrelimit: closeBeforeLimit,
                 })
               ).output,
           });
@@ -679,6 +900,7 @@ export async function runWorkflowTurn(
             context: modelContext,
             gate: input.gate,
             budget,
+            onPrelimit: closeBeforeLimit,
           });
           return {
             status: "succeeded",
@@ -700,6 +922,7 @@ export async function runWorkflowTurn(
           purpose: "commander",
           ...preparation,
           capabilities: step.capabilities,
+          actionCeiling: input.actionCeiling,
           ceiling: {
             modules: input.registry
               .nodes()
@@ -719,7 +942,10 @@ export async function runWorkflowTurn(
           }),
           value: {
             ...boundData,
-            ...(execution.workflowId === "commander" && chosen.scope ? { target: `${chosen.scope.alias}:/` } : {}),
+            ...(chosen.scope &&
+            (execution.workflowId === "commander" || (execution.workflowId === "conversational" && step.id === "local-lookup"))
+              ? { target: `${chosen.scope.alias}:/` }
+              : {}),
             ...(source !== undefined ? { source } : {}),
           },
           answers,
@@ -749,6 +975,7 @@ export async function runWorkflowTurn(
           context: modelContext,
           gate: input.gate,
           budget,
+          onPrelimit: closeBeforeLimit,
           onUpdate,
           awaitDecision: input.awaitDecision,
         });
@@ -793,7 +1020,10 @@ export async function runWorkflowTurn(
           }
         }
         const output = {
-          findings: receipts.flatMap(commandResultFindings).slice(0, 30),
+          findings:
+            step.outputSchemaId === "lookup.output.v1" && receipts.length === 0
+              ? ["The lookup did not retrieve source data. No file contents, saved facts or web information were verified."]
+              : receipts.flatMap(commandResultFindings).slice(0, 30),
           receiptIds: receipts.map((receipt) => receipt.receiptId!),
           ...(typeof identity.contentRef === "string" ? { contentRef: identity.contentRef } : {}),
           ...(typeof identity.path === "string" ? { path: identity.path } : {}),
@@ -806,7 +1036,7 @@ export async function runWorkflowTurn(
         if (
           output.question?.required &&
           output.question.expected.type === "boolean" &&
-          isOptionalCompletionOffer(output.question.text, request) &&
+          isOptionalCompletionOffer(output.question.text, request, receipts.at(-1)) &&
           receipts.length > 0 &&
           receipts.every(
             (result) =>
@@ -866,12 +1096,23 @@ export async function runWorkflowTurn(
         }
         const stepRunId = activeStepRunId;
         execution = store.settle(execution, state);
+        const branchSummary =
+          step.type === "branch" && state.result?.status === "succeeded"
+            ? (() => {
+                const path = step.value.ref.split(".");
+                const stepOut = state.outputs[path[1] ?? ""];
+                const branchVal =
+                  stepOut && typeof stepOut === "object" && "value" in stepOut ? String((stepOut as { value: unknown }).value) : undefined;
+                return branchVal ? `${branchVal} branch selected` : undefined;
+              })()
+            : undefined;
         stage(
           step,
           stepRunId,
           state.result!.status,
           activeAttribution,
-          state.result!.status !== "succeeded" && state.result!.status !== "awaiting_input" ? state.result!.summary : undefined,
+          state.result!.status !== "succeeded" && state.result!.status !== "awaiting_input" ? state.result!.summary : branchSummary,
+          state.result!.status !== "succeeded" && state.result!.status !== "awaiting_input" ? state.result!.code : undefined,
         );
         activeStepRunId = undefined;
         activeAttribution = undefined;
@@ -928,7 +1169,53 @@ export async function runWorkflowTurn(
       const findings = parametersRecord(finalState.outputs[stepId]).findings;
       return Array.isArray(findings) ? findings.filter((entry): entry is string => typeof entry === "string") : [];
     });
-    const text = validateGroundedReply(body, grounding) ?? groundedFallback(grounding);
+    const purpose = plainText(byId.get(execution.requestMessageId)?.message.content) || envelope.text;
+    const isLookup = producer?.id === "web-synthesize" || producer?.id === "local-synthesize";
+    const missing = isLookup ? missingLookupFields(purpose, body) : [];
+    const citationCheck = checkGroundedReply(body, grounding);
+    const checkedReply = citationCheck.ok && missing.length
+      ? { ok: false as const, code: "missing_requested_fields", reason: `Reply omitted ${missing.join(", ")}`, verifiedUrls: undefined, unverifiedUrls: undefined }
+      : citationCheck;
+    let text: string;
+    if (checkedReply.ok) {
+      text = checkedReply.text;
+      emit({
+        type: "trace_clock",
+        reporting: false,
+        stop: "completed",
+        replyProducer: "conversational",
+        replyInvocationId: producer ? lastStepRunByStepId.get(producer.id)?.attribution?.invocationId : undefined,
+      });
+    } else {
+      text = [groundedFallback(grounding), ...(missing.length ? [`I could not verify all requested fields: ${missing.join(", ")}.`] : [])].filter(Boolean).join("\n\n");
+      const rejectionSummary = `Draft rejected: ${checkedReply.reason}; verified source list used instead.`;
+      recordExchangeTrace("controller_decision", {
+        type: "substitution",
+        check: checkedReply.code === "unverified_url_cited" || checkedReply.code === "missing_verified_url" ? "citation_check" : "answer_check",
+        code: checkedReply.code,
+        reason: checkedReply.reason,
+        unverifiedUrls: checkedReply.unverifiedUrls,
+        verifiedUrls: checkedReply.verifiedUrls,
+        fallback: "groundedFallback",
+        stepId: producer?.id,
+        executionId: execution.id,
+      });
+      if (producer) {
+        const lastRun = lastStepRunByStepId.get(producer.id);
+        if (lastRun) {
+          stage(lastRun.step, lastRun.stepRunId, "partial", lastRun.attribution, rejectionSummary,
+            checkedReply.code === "unverified_url_cited" || checkedReply.code === "missing_verified_url" ? "citation_check_rejected" : "answer_check_rejected");
+        }
+      }
+      emit({
+        type: "trace_clock",
+        reporting: false,
+        stop: "completed",
+        replyProducer: "controller",
+      });
+    }
+    const limitation = isLookup ? lookupEvidenceLimitation(grounding) : undefined;
+    if (limitation) text = `${text}\n\n${limitation}`;
     persist("assistant_text", { content: text });
     emit({ type: "delta", text });
     return { stop: "completed" };
@@ -941,7 +1228,15 @@ export async function runWorkflowTurn(
   });
   emit({ type: "execution", execution: executionSummary(execution) });
   const stop: ChatTurnStop = execution.status === "cancelled" ? "cancelled" : "completed";
-  const text = await present(outcome, stop);
+  const selectedClosing =
+    !input.signal.aborted &&
+    !budget.signal.aborted &&
+    closingCandidate &&
+    JSON.stringify(closingCandidate.snapshot) === JSON.stringify(outcome)
+      ? validateClosingSelection(outcome, closingCandidate.selection)
+      : undefined;
+  const text = selectedClosing ?? (await present(outcome, stop));
+  if (selectedClosing) input.checkpointPresentation(selectedClosing, stop);
   persist("assistant_text", { content: text });
   emit({ type: "delta", text });
   return { stop };

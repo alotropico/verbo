@@ -7,12 +7,23 @@ export { IPC_CHANNELS };
 export const threadIdSchema = persistedThreadIdSchema;
 export const titleSchema = z.string().min(1).max(200);
 
+export const inferenceRoleSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  agentId: z.enum(["decision", "conversational", "writer", "commander"]),
+  think: z.boolean(),
+  temperature: z.number().min(0).max(2),
+  numCtx: z.number().int().min(512).max(131072),
+}).strict();
+
 export const chatSettingsSchema = z.object({
   model: z.string().min(1).max(128),
   think: z.boolean(),
   temperature: z.number().min(0).max(2),
   numCtx: z.number().int().min(512).max(131072),
   keepAlive: z.string().min(1).max(32),
+  roles: z.record(z.string().regex(/^[a-z][a-z0-9-]{0,79}$/u), inferenceRoleSchema)
+    .refine((roles) => Object.keys(roles).length <= 64, "At most 64 roles are supported")
+    .optional(),
 });
 
 export const remoteThreadMetadataSchema = z.object({

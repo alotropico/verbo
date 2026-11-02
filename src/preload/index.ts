@@ -79,6 +79,24 @@ const assistantAI: AssistantAI = {
 };
 
 const verbo = {
+  diagnostics: {
+    status: () => ipcRenderer.invoke(IPC_CHANNELS.diagnosticsStatus),
+    configure: (input: import("../shared/diagnostic-settings").DiagnosticSettingsPatch) => ipcRenderer.invoke(IPC_CHANNELS.diagnosticsConfigure, input),
+    clear: () => ipcRenderer.invoke(IPC_CHANNELS.diagnosticsClear),
+    onChanged: (listener: () => void) => {
+      const changed = (): void => listener();
+      ipcRenderer.on(IPC_CHANNELS.diagnosticsChanged, changed);
+      return (): void => { ipcRenderer.removeListener(IPC_CHANNELS.diagnosticsChanged, changed); };
+    },
+    exchanges: (identity: { threadId: string; messageId: string }) => ipcRenderer.invoke(IPC_CHANNELS.modelExchanges, identity),
+  },
+  runner: {
+    available: process.argv.includes("--verbo-visible-runner"),
+    info: () => process.argv.includes("--verbo-visible-runner") ? ipcRenderer.invoke(IPC_CHANNELS.runnerInfo) : Promise.resolve(null),
+    start: (scenarioId: string) => ipcRenderer.invoke(IPC_CHANNELS.runnerStart, { scenarioId }),
+    snapshot: (runId?: string) => ipcRenderer.invoke(IPC_CHANNELS.runnerSnapshot, { runId }),
+    stop: (input: { runId: string; turnId?: string }) => ipcRenderer.invoke(IPC_CHANNELS.runnerStop, input),
+  },
   notifications: {
     onReply(listener: () => void): () => void {
       const wrapped = (): void => listener();

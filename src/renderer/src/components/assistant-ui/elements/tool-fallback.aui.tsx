@@ -53,7 +53,7 @@ import {
   OutcomeMark,
   traceNodeLabel,
   useTraceNode,
-} from "./execution-trace-view";
+} from "./message-trace";
 import { PendingIndicator } from "./pending-indicator";
 
 const ANIMATION_DURATION = 200;

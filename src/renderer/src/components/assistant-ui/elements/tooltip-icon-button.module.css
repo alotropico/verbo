@@ -2,10 +2,8 @@
   background: transparent;
   border: 0;
   color: inherit;
-  height: rem(24px);
   padding: rem(4px);
   transition: color var(--duration-fast);
-  width: rem(24px);
 }
 
 .root:not(:disabled):not([data-disabled]):hover,

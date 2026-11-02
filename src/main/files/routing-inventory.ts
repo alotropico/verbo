@@ -172,25 +172,63 @@ export function routingInventoryForDatabase(
   return inventory;
 }
 
+const GENERIC_VAULT_ALIASES = new Set([
+  "obsidian",
+  "my obsidian",
+  "vault",
+  "my vault",
+  "obsidian vault",
+  "my obsidian vault",
+  "my notes",
+  "notes vault",
+  "the vault",
+  "in obsidian",
+  "in my obsidian",
+  "in my vault",
+]);
+
+export function isSemanticVaultAlias(hint?: string | null): boolean {
+  if (!hint) return false;
+  const normalized = hint
+    .trim()
+    .toLowerCase()
+    .replace(/:$/u, "")
+    .replace(/\s+/gu, " ");
+  return GENERIC_VAULT_ALIASES.has(normalized);
+}
+
 export function resolveVaultTarget(
   scopes: FileScopeRecord[],
   hint?: string,
   purpose: "read" | "write" = "write",
 ):
-  | { status: "selected"; scope: FileScopeRecord }
+  | {
+      status: "selected";
+      scope: FileScopeRecord;
+      resolvedBy?: "explicit" | "alias" | "default" | "unique-kind";
+    }
   | { status: "clarify" | "blocked"; question: string; candidates: string[] } {
   const vaults = scopes.filter((scope) => scope.kind === "obsidian");
-  const matched = hint
-    ? vaults.filter(
-        (scope) =>
-          scope.id === hint ||
-          scope.aliases.some(
-            (alias) =>
-              alias.toLowerCase() ===
-              hint.trim().toLowerCase().replace(/:$/u, ""),
-          ),
-      )
-    : vaults;
+  const normalizedHint = hint
+    ? hint.trim().toLowerCase().replace(/:$/u, "")
+    : undefined;
+  const semanticAlias = isSemanticVaultAlias(normalizedHint);
+  const explicitMatches =
+    normalizedHint && !semanticAlias
+      ? vaults.filter(
+          (scope) =>
+            scope.id.toLowerCase() === normalizedHint ||
+            scope.aliases.some(
+              (alias) => alias.toLowerCase() === normalizedHint,
+            ),
+        )
+      : [];
+  const matched =
+    explicitMatches.length > 0
+      ? explicitMatches
+      : !normalizedHint || semanticAlias
+        ? vaults
+        : [];
   if (!matched.length)
     return {
       status: "blocked",
@@ -212,5 +250,11 @@ export function resolveVaultTarget(
       question: `The selected vault '${scope.alias}' does not allow ${purpose} access. Update its permissions or choose explicitly.`,
       candidates: [scope.alias],
     };
-  return { status: "selected", scope };
+  const resolvedBy: "explicit" | "alias" | "default" | "unique-kind" =
+    explicitMatches.length === 1
+      ? scope.id.toLowerCase() === normalizedHint
+        ? "explicit"
+        : "alias"
+      : "unique-kind";
+  return { status: "selected", scope, resolvedBy };
 }

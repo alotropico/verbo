@@ -5,10 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ChatEvent } from "../../shared/chat-ipc";
+import { executionTraceSchema } from "../../shared/execution-trace";
+import { projectExecutionStory } from "../../shared/execution-story";
 import { DEFAULT_CHAT_SETTINGS } from "../../shared/config";
 import type { GuidanceAssignment } from "../agents/guidance";
-import { invokeAgent } from "../agents/invoke";
-import { withInvocation } from "../agents/policy";
+import { invokeAgent, type TurnBudget } from "../agents/invoke";
+import { withInvocation, activeInvocation } from "../agents/policy";
 import { routeGlobalRequest } from "../agents/routing";
 import { persistCommandReceipt } from "../test-support/receipts";
 import { appendStoredMessage, loadThreadHistory } from "../db/history";
@@ -17,10 +19,12 @@ import { createScopeStore } from "../db/scopes";
 import { createWorkflowExecutionStore } from "../db/workflow-executions";
 import { createAssetStore } from "../files/asset-store";
 import { createRegistry, type Capability } from "../test-support/registry";
-import { createTurnController } from "./controller";
+import { createTurnController, type Finalization } from "./controller";
 import { createRequestGate } from "./request-gate";
 import { createTurnDispatcher } from "./turn-dispatcher";
 import { runWorkflowTurn } from "./workflow-runner";
+import type { ClosingTask } from "./prelimit-closing";
+import { liveTurnForThread } from "./turn-session";
 
 declare global {
   var __resumed: boolean | undefined;
@@ -37,6 +41,7 @@ function setup(
   guidance?: () => GuidanceAssignment[],
   capabilities: Capability[] = [],
   durable = false,
+  save?: (final: Finalization) => void,
 ): {
   database: DatabaseSync;
   effects: import("vitest").Mock<() => { action: string; status: "success"; summary: string }>;
@@ -91,6 +96,7 @@ function setup(
       database,
       dispatcher: createTurnDispatcher(database),
       retryDelays: [],
+      save,
       work: (input) =>
         runWorkflowTurn({
           ...input,
@@ -134,6 +140,239 @@ function setup(
 }
 
 describe("Controller workflow integration", { timeout: 20_000 }, () => {
+  it.each(["entity", "commands"] as const)("rejects an incomplete %s answer through the real controller and persists its warning", async (mode) => {
+    let generated = 0;
+    const invoke: typeof invokeAgent = async (input) => {
+      let rounds = 0;
+      return invokeAgent({ ...input, model: async () => {
+        generated += 1;
+        if (input.prepared.agentId === "commander") {
+          rounds += 1;
+          return rounds === 1
+            ? [{ message: { tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.search", args: {} } } }] }, done: true }]
+            : [{ message: { content: JSON.stringify({ findings: [], receiptIds: [] }) }, done: true }];
+        }
+        return [{ message: { content: JSON.stringify({ body: mode === "entity" ? "There are 3 restaurants." : "https://docs.example.org `tool help`" }) }, done: true }];
+      } });
+    };
+    const search: Capability = { id: "files.search", description: "Fixture lookup", kind: "read", approval: "none", args: z.object({}), example: {},
+      execute: () => ({ action: "files.search", status: "success", summary: "Read the requested inventory.", detail: JSON.stringify({
+        operation: "enumerate", items: [{ path: "vault:/a.md", type: "file", documentRole: "entity", title: "Cafe A" }],
+        page: { totalKnown: 2, hasMore: true }, scan: { complete: true },
+      }) }),
+    };
+    const fixture = setup(async () => ({ value: { kind: "new", workflowId: "conversational", hints: { target: "note" } }, corrections: 0 }), invoke, undefined, [search], true);
+    await fixture.controller.admitTurn({ ...fixture.envelope, text: mode === "entity" ? "Count restaurants in my notes" : "Find the docs URL and three commands in my notes" }, (event) => fixture.events.push(event)).completion;
+    const reply = fixture.events.flatMap((event) => event.type === "delta" ? [event.text] : []).join("");
+    expect(reply).toContain(mode === "entity" ? "Verified entity total: 2" : "could not verify all requested fields");
+    expect(reply).not.toContain("There are 3 restaurants.");
+    expect(generated).toBe(3);
+    const stored = loadThreadHistory(fixture.database, "thread").messages.find((item) => item.message.role === "assistant")!.message;
+    const parts = z.array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough()).parse(stored.content);
+    const story = projectExecutionStory(executionTraceSchema.parse(parts.find((part) => part.name === "execution-trace")?.data));
+    expect(story.rows.some((row) => row.label === "Answer check" && row.status === "rejected")).toBe(true);
+  });
+  it("delivers an exact write receipt without a generative confirmation that can misquote it", async () => {
+    const purposes: string[] = [];
+    let modelCalls = 0;
+    const invoke: typeof invokeAgent = async (input) => {
+      purposes.push(input.prepared.purpose);
+      return invokeAgent({ ...input, model: async () => {
+        modelCalls += 1;
+        return modelCalls === 1
+          ? [{ message: { tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.literalfixture", args: {} } } }] }, done: true }]
+          : [{ message: { content: JSON.stringify({ findings: [], receiptIds: [] }) }, done: true }];
+      } });
+    };
+    const literal: Capability = {
+      id: "files.literalfixture", description: "Save literal fixture", kind: "mutation", approval: "none", args: z.object({}).strict(), example: {},
+      execute: () => ({ action: "files.literalfixture", status: "success", summary: "Created the requested note.", data: {
+        confirmedWrites: [{ path: "nous:/verbo-command-test.md", content: "Testing note creation.", contentLength: 22, contentSha256: "a".repeat(64) }],
+      } }),
+    };
+    const fixture = setup(async () => ({ value: { kind: "new", workflowId: "commander" }, corrections: 0 }), invoke, undefined, [literal], true);
+    await fixture.controller.admitTurn(fixture.envelope, (event) => fixture.events.push(event)).completion;
+    const reply = fixture.events.flatMap((event) => event.type === "delta" ? [event.text] : []).join("");
+    expect(reply).toContain("nous:/verbo-command-test.md");
+    expect(reply).toContain("Testing note creation.");
+    expect(purposes).toEqual(["commander"]);
+    expect(fixture.events.some((event) => event.type === "trace_clock" && event.replyProducer === "controller")).toBe(true);
+    const storyFromDatabase = (database: DatabaseSync): ReturnType<typeof projectExecutionStory> => {
+      const message = loadThreadHistory(database, "thread").messages.find((item) => item.message.role === "assistant")!.message;
+      const parts = z.array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough()).parse(message.content);
+      return projectExecutionStory(executionTraceSchema.parse(parts.find((part) => part.type === "data" && part.name === "execution-trace")?.data));
+    };
+    const savedStory = storyFromDatabase(fixture.database);
+    const reopened = fixture.reopen();
+    expect(storyFromDatabase(reopened.database)).toEqual(savedStory);
+  });
+
+  it.each(["valid", "invalid", "tools", "timeout", "failed-save", "cancelled", "deadline"] as const)(
+    "closes before the hard limit with %s output and admits subsequent work without replay",
+    async (mode) => {
+      let budget: TurnBudget;
+      let saturate = true;
+      let closingCalls = 0;
+      let ordinaryCalls = 0;
+      let failSave = mode === "failed-save";
+      let fixture: ReturnType<typeof setup>;
+      let firstFinal: Finalization | undefined;
+      const closingAbort = new AbortController();
+      const sharedAbort = new AbortController();
+      const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+      const timeouts = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) =>
+          saturate && mode === "timeout" && ms === 45_000
+            ? closingAbort.signal
+            : saturate && mode === "deadline" && ms === 600_000
+              ? sharedAbort.signal
+              : originalTimeout(ms),
+        );
+      const effect = vi.fn(() => {
+        if (saturate) while (budget.snapshot().inferences < 14) budget.inference();
+        return { action: "files.prelimit_fixture", status: "success" as const, summary: "Read the fixture once." };
+      });
+      const invoke: typeof invokeAgent = async (input) => {
+        budget = input.budget;
+        let generation = 0;
+        return invokeAgent({
+          ...input,
+          model: async (_messages, hooks, options) => {
+            generation += 1;
+            if (input.prepared.purpose === "closing") {
+              closingCalls += 1;
+              expect(createWorkflowExecutionStore(fixture.database).list("thread")[0]!.status).toBe("running");
+              expect(options.tools).toBe(false);
+              expect(options.deadlineMs).toBeLessThanOrEqual(45_000);
+              expect(activeInvocation()).toMatchObject({
+                allowed: { modules: [], actions: [] },
+                discoverable: { modules: [], actions: [] },
+                exposed: false,
+              });
+              expect(input.prepared.history).toEqual([]);
+              const menu = input.prepared.task as ClosingTask;
+              expect(menu.scope.originalPurpose).toBe(fixture.envelope.text);
+              if (mode === "cancelled") liveTurnForThread("thread")!.abort.abort();
+              if (mode === "deadline") sharedAbort.abort(new DOMException("shared deadline", "TimeoutError"));
+              if (mode === "timeout")
+                return new Promise((_resolve, reject) => {
+                  hooks.signal!.addEventListener("abort", () => reject(hooks.signal!.reason), { once: true });
+                  closingAbort.abort(new DOMException("deadline", "TimeoutError"));
+                });
+              if (mode === "tools")
+                return [
+                  {
+                    message: {
+                      tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.prelimit_fixture", args: {} } } }],
+                    },
+                    done: true,
+                  },
+                ];
+              return [
+                {
+                  message: {
+                    content:
+                      mode === "invalid"
+                        ? '{"text":"Everything completed"}'
+                        : JSON.stringify({
+                            version: 1,
+                            snapshotId: menu.snapshotId,
+                            paragraphs: menu.facts.map((fact) => ({ factId: fact.factId, wordingId: "recorded" })),
+                          }),
+                  },
+                  done: true,
+                },
+              ];
+            }
+            if (input.prepared.purpose === "responder") return [{ message: { content: '{"text":"Read the fixture once."}' }, done: true }];
+            ordinaryCalls += 1;
+            return generation === 1
+              ? [
+                  {
+                    message: {
+                      tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.prelimit_fixture", args: {} } } }],
+                    },
+                    done: true,
+                  },
+                ]
+              : [{ message: { content: '{"findings":[],"receiptIds":[]}' }, done: true }];
+          },
+        });
+      };
+      try {
+        fixture = setup(
+          async () => ({ value: { kind: "new", workflowId: "commander" }, corrections: 0 }),
+          invoke,
+          undefined,
+          [
+            {
+              id: "files.prelimit_fixture",
+              description: "Read fixture",
+              kind: "read",
+              approval: "none",
+              args: z.object({}),
+              example: {},
+              execute: effect,
+            },
+          ],
+          false,
+          mode === "failed-save"
+            ? (final) => {
+                firstFinal ??= structuredClone(final);
+                if (failSave) throw new Error("disk full");
+                appendStoredMessage(fixture.database, final.envelope.threadId, final.envelope.userMessageId, {
+                  id: final.envelope.assistantMessageId,
+                  role: "assistant",
+                  content: final.content,
+                });
+              }
+            : undefined,
+        );
+        const first = fixture.controller.admitTurn(fixture.envelope, (event) => fixture.events.push(event));
+        await first.completion;
+        const execution = createWorkflowExecutionStore(fixture.database).list("thread")[0]!;
+        expect(execution.status).toBe(mode === "cancelled" ? "cancelled" : "failed");
+        if (mode !== "cancelled")
+          expect(execution.checkpoint.result).toMatchObject({ code: mode === "deadline" ? "turn_deadline" : "prelimit_closed" });
+        // A successful read alone does not turn an otherwise failed workflow into partial completion.
+        expect(execution.outcome?.status).toBe(mode === "cancelled" ? "cancelled" : "failed");
+        expect(closingCalls).toBe(1);
+        expect(effect).toHaveBeenCalledTimes(1);
+        expect(ordinaryCalls).toBe(1);
+        if (mode === "failed-save") {
+          expect(fixture.events).toContainEqual(expect.objectContaining({ type: "finalization", state: "failed" }));
+          failSave = false;
+          expect(
+            await fixture.controller.retryFinalization({ turnId: first.turnId, threadId: "thread", assistantMessageId: "assistant-one" }),
+          ).toBe(true);
+          expect(closingCalls).toBe(1);
+          expect(firstFinal!.content).toEqual(loadThreadHistory(fixture.database, "thread").messages.at(-1)!.message.content);
+        }
+        const text = JSON.stringify(loadThreadHistory(fixture.database, "thread").messages.at(-1)!.message.content);
+        expect(text).toContain(mode === "deadline" ? "shared turn deadline" : "overall task completion was not established");
+        expect(text).toContain("Read the fixture once.");
+        expect(text.includes("Recorded result:")).toBe(mode === "valid" || mode === "failed-save");
+        saturate = false;
+        await fixture.controller.admitTurn(
+          {
+            ...fixture.envelope,
+            branchAnchor: "assistant-one",
+            userMessageId: "user-two",
+            assistantMessageId: "assistant-two",
+            text: "Read a second fixture",
+          },
+          () => undefined,
+        ).completion;
+        expect(effect).toHaveBeenCalledTimes(2);
+        expect(closingCalls).toBe(1);
+      } finally {
+        timeouts.mockRestore();
+      }
+    },
+    60_000,
+  );
+
   it("gives Commander a usable folder root while retaining the selected registration ID", async () => {
     const requests: Parameters<typeof invokeAgent>[0][] = [];
     const invoke: typeof invokeAgent = async (input) => {
@@ -799,13 +1038,14 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
         receiptId: "receipt-read",
         activity: "read",
       },
+      questionText = "Would you like to explore more?",
     ): Promise<string | undefined> => {
       const invoke: typeof invokeAgent = async (input) => {
         if (viewPrepared(input).modelProfileId === "responder") throw new Error("Deterministic fallback");
         const output = {
           findings: ["The fixture platform is Windows."],
           receiptIds: ["receipt-read"],
-          question: { text: "Would you like to explore more?", required: true, expected: { type: "boolean" }, binding: "explore" },
+          question: { text: questionText, required: true, expected: { type: "boolean" }, binding: "explore" },
         };
         return {
           output: viewPrepared(input).outputSchema.parse(output),
@@ -836,5 +1076,18 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     expect(await run("Search the web for Verbo documentation", { ...stopped, code: "duplicate_feedback" })).toBe("completed");
     expect(await run("Search the web, then ask me a yes/no question", stopped)).toBe("failed");
     expect(await run("Report the platform, then ask me a yes/no question about exploring")).toBe("awaiting_input");
+    const question = "Would you like me to search for more specific Verbo documentation topics?";
+    const request = "Search the web for Verbo documentation and show me every result, including the next page.";
+    const lastPage = {
+      action: "web.next",
+      status: "success",
+      activity: "search",
+      summary: "Returned the last cached page.",
+      receiptId: "receipt-read",
+      data: { results: [], hasMore: false },
+    };
+    expect(await run(request, lastPage, question)).toBe("completed");
+    expect(await run(request + " Then ask me a yes/no question.", lastPage, question)).toBe("awaiting_input");
+    expect(await run(request, { ...lastPage, data: { results: [], hasMore: true } }, question)).toBe("awaiting_input");
   }, 60_000);
 });

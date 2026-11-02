@@ -52,10 +52,11 @@ describe("compatibility mode (S4 scenario)", () => {
     expect(prepared.policy.forbidden).toContain("powershell");
     expect(prepared.policy.forbidden).toContain("obsidian.cli");
 
-    // Dedicated compatibility instructions (no string subtraction from commander's structured JSON prose)
+    // Dedicated compatibility instructions: natural-language reply, not a raw output-schema contract.
     expect(prepared.instructions).toContain("You are Verbo, a local assistant.");
     expect(prepared.instructions).toContain("Talk freely.");
-    expect(prepared.instructions).not.toContain("JSON");
+    expect(prepared.instructions).toContain("natural-language answer");
+    expect(prepared.instructions).not.toContain("outputSchema");
   });
 
   it("performs genuine discovery and permitted read through real Alo child; denies mutations and hidden commands", async () => {

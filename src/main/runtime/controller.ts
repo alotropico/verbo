@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { ChatEvent, ChatTurnStop } from "../../shared/chat-ipc";
+import type { ActionResult } from "../../shared/action-contract";
 import {
   emptyChatProjection,
   projectChatEvent,
@@ -21,7 +22,7 @@ import {
 } from "./turn-session";
 import { fallbackProse, terminalNotices } from "./turn-report";
 import { turnEnvelopeSchema, type TurnEnvelope } from "./turn-envelope";
-import { interruptedFinalizations } from "./interrupted-turns";
+import { closeInterruptedExchanges, interruptedFinalizations, settledRecoveredApprovalTurns, settleRecoveredApprovalProjection } from "./interrupted-turns";
 export type { TurnEnvelope } from "./turn-envelope";
 
 export const finalizationSchema = z
@@ -76,6 +77,7 @@ export function createTurnController(input: {
     identity: Pick<TurnEnvelope, "turnId" | "threadId" | "assistantMessageId">,
   ) => Promise<boolean>;
   recoverFinalizations: () => void;
+  settleRecoveredApproval: (operationId: string, threadId: string, result: ActionResult) => void;
 } {
   const runs = new Map<string, Run>();
   const { database, dispatcher } = input;
@@ -515,11 +517,23 @@ export function createTurnController(input: {
     return { turnId: normalized.turnId, detach, completion };
   }
 
+  function reconcileSettledApprovals(): void {
+    for (const envelope of settledRecoveredApprovalTurns(database)) {
+      if (envelope.queueItemId) dispatcher.releaseInterrupted({ queueItemId: envelope.queueItemId, threadId: envelope.threadId, turnId: envelope.turnId });
+    }
+  }
+
+  function settleRecoveredApproval(operationId: string, threadId: string, result: ActionResult): void {
+    settleRecoveredApprovalProjection(database, operationId, threadId, result);
+    reconcileSettledApprovals();
+  }
+
   function recoverFinalizations(): void {
     if (runs.size) return;
     // Materialize interrupted observations through the same persistence owner as normal replies.
     // Recovery never runs the worker, replays commands or decides an approval.
     for (const final of interruptedFinalizations(database)) {
+      closeInterruptedExchanges(database, final.envelope.turnId);
       recordTurnEvent(database, {
         id: `${final.envelope.turnId}:interrupted`, threadId: final.envelope.threadId,
         messageId: final.envelope.assistantMessageId, turnId: final.envelope.turnId,
@@ -593,9 +607,11 @@ export function createTurnController(input: {
       // One foreground slot: retain any further pending snapshots durably until this save settles.
       break;
     }
+    // Pending response saves acquired their service hold above, before any queue promotion here.
+    reconcileSettledApprovals();
   }
 
-  return { admitTurn, retryFinalization, recoverFinalizations };
+  return { admitTurn, retryFinalization, recoverFinalizations, settleRecoveredApproval };
 }
 
 function replayFinal(
@@ -619,6 +635,7 @@ function replayFinal(
         name: part.toolName,
         args: part.args,
         result: part.result,
+        ...(part.guard ? { guard: part.guard } : {}),
       });
     if (part.type === "data" && part.name === "backend-notice")
       observe({ type: "backend_notice", notice: part.data });

@@ -16,9 +16,12 @@ export function SettingsSessionProvider({
     const flush = (): void => {
       void session.flush();
     };
+    const entitiesChanged = (): void => session.invalidateResources("entities/");
     window.addEventListener("blur", flush);
+    window.addEventListener("verbo:entities-changed", entitiesChanged);
     return () => {
       window.removeEventListener("blur", flush);
+      window.removeEventListener("verbo:entities-changed", entitiesChanged);
       flush();
     };
   }, [session]);

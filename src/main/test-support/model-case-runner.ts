@@ -39,6 +39,7 @@ import { repeatsAnsweredQuestion } from "../runtime/workflow-outcome";
 import { createWebBindingResolver } from "../web/binding";
 import { createWebClient } from "../web/client";
 import { getDefaultWebSettings } from "../../shared/web-settings";
+import { traceModelResponse } from "./model-response-trace";
 
 export type ModelCaseResult = {
   id: string;
@@ -96,6 +97,7 @@ export async function runModelCase(
   const originalFetch = globalThis.fetch;
   if (trace)
     globalThis.fetch = (async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const started = performance.now();
       const response = await originalFetch(url, init);
       if (String(url).endsWith("/api/chat")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
@@ -117,7 +119,9 @@ export async function runModelCase(
           }) + String.fromCharCode(10),
         );
       }
-      return response;
+      return String(url) === "http://127.0.0.1:11434/api/chat"
+        ? traceModelResponse(response, { file: trace, caseId: modelCase.id, profile: profileDirectory, started })
+        : response;
     }) as typeof fetch;
   const hosts: { stop: () => Promise<void> }[] = [];
   const events: ChatEvent[] = [];
@@ -340,10 +344,14 @@ export async function runModelCase(
       error: String(error),
     };
   } finally {
-    await Promise.all(hosts.map((host) => host.stop()));
-    await env.dispose();
-    // Restore only this runner's profile override; the suite-wide Alo runtime stubs must stay in place.
-    if (previousProfile === undefined) vi.unstubAllEnvs();
-    else vi.stubEnv("VERBO_ALO_PROFILE", previousProfile);
+    try {
+      await Promise.all(hosts.map((host) => host.stop()));
+      await env.dispose();
+    } finally {
+      globalThis.fetch = originalFetch;
+      // Restore only this runner's profile override; the suite-wide Alo runtime stubs must stay in place.
+      if (previousProfile === undefined) vi.unstubAllEnvs();
+      else vi.stubEnv("VERBO_ALO_PROFILE", previousProfile);
+    }
   }
 }

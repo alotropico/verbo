@@ -135,6 +135,15 @@
   width: 60%;
 }
 
+.threadShell {
+  container: thread-shell / inline-size;
+  display: flex;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+  position: relative;
+}
+
 .threadRoot {
   --thread-max-width: rem(760px);
   --composer-radius: var(--radius-panel);
@@ -700,6 +709,10 @@
   display: flex;
   min-block-size: rem(28px);
   padding-block: rem(4px);
+}
+
+.assistantProse {
+  padding-block: var(--mantine-spacing-sm);
 }
 
 .assistantFooter {

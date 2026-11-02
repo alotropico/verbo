@@ -1,3 +1,7 @@
+import { redactDiagnostics } from "./diagnostic-redaction";
+
+const diagnosticExportPolicy = { diagnosticView: "redacted", persistedTelemetry: "omitted; compact story and any supplied latest interaction only", imagePayloads: "omitted" };
+
 export type ChatExportMessage = {
   id: string;
   parentId: string | null;
@@ -90,7 +94,7 @@ export function messageExportJson(
     assistantMessageId !== undefined && assistantMessageId === record.id
       ? { ...record, interaction: exportJsonValue(interaction) }
       : record;
-  return `${JSON.stringify(body, null, 2)}\n`;
+  return `${JSON.stringify(redactDiagnostics({ ...body, exportPolicy: diagnosticExportPolicy }), null, 2)}\n`;
 }
 
 export type ChatExport = {
@@ -163,7 +167,7 @@ export function chatExportAdvanced(
   };
   if (interaction !== undefined && interaction !== null)
     body.interaction = exportJsonValue(interaction);
-  return `${JSON.stringify(body, null, 2)}\n`;
+  return `${JSON.stringify(redactDiagnostics({ ...body, exportPolicy: diagnosticExportPolicy }), null, 2)}\n`;
 }
 
 export function chatExportJson(chat: ChatExport): string {

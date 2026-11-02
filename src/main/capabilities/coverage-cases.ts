@@ -555,7 +555,7 @@ export const EXECUTABLE_CASES: readonly ExecutableCase[] = [
   {
     id: "web-search-paging",
     semantics: "pagination",
-    actions: ["web.search", "web.next"],
+    actions: ["web.search", "web.next", "web.read"],
     run: async (env) => {
       const host = await env.webHost();
       const binding = {
@@ -574,10 +574,32 @@ export const EXECUTABLE_CASES: readonly ExecutableCase[] = [
       const next = await env.invoke("web.next", { cursor: data.nextCursor }, { webBinding: binding });
       expect(next.status).toBe("success");
       expect((next.data as { results: unknown[] }).results.length).toBeGreaterThan(0);
+      // web.read only reads URLs returned by web.search in this invocation; anything else is denied before any fetch.
+      const foreign = await env.invoke("web.read", { url: "https://example.org/not-returned" }, { webBinding: binding });
+      expect(foreign).toMatchObject({ status: "denied", code: "url_not_from_search" });
+      const loopback = await env.invoke("web.read", { url: "http://127.0.0.1/secret" }, { webBinding: binding });
+      expect(loopback).toMatchObject({ status: "denied", code: "unsafe_url" });
       // Without a trusted binding web is unavailable, never guessed.
       const unbound = await env.invoke("web.search", { query: "coverage" });
       expect(unbound.status).toBe("error");
       expect(unbound.code).toBe("web_service_unconfigured");
+    },
+  },
+  {
+    id: "projects-cli-process",
+    semantics: "process",
+    actions: ["projects.cli"],
+    run: async (env) => {
+      env.registerProject();
+      const version = await env.invoke("projects.cli", { project: "watcher", commandLine: "node --version" });
+      expect(version.status).toBe("success");
+      expect(text(version)).toMatch(/v\d+\.\d+\.\d+/u);
+      // Shell interpreters, code execution, package execution and metacharacters are rejected before any process starts.
+      for (const commandLine of ["powershell -Command Get-ChildItem", "node -e 1", "node help", "npx ls", "npm version major", "git status && del x"])
+        expect((await env.invoke("projects.cli", { project: "watcher", commandLine })).status).not.toBe("success");
+      // Process control has no long-lived owner yet, so it is refused rather than started untracked.
+      const start = await env.invoke("projects.cli", { project: "watcher", tier: "process-control", script: "dev" });
+      expect(start).toMatchObject({ status: "not_supported", code: "process_control_unavailable" });
     },
   },
 ];

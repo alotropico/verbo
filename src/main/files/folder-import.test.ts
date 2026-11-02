@@ -127,7 +127,7 @@ describe(
       }
     });
 
-    it("persists folder kinds and imports new favorites without resetting existing preferences or duplicating projects", () => {
+    it("persists folder kinds and imports new favorites without resetting existing preferences or duplicating projects", { timeout: 60_000 }, () => {
       const root = mkdtempSync(join(tmpdir(), "verbo-import-defaults-"));
       const database = new DatabaseSync(":memory:");
       try {

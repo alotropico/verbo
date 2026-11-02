@@ -103,6 +103,16 @@ async function waitOllama(): Promise<boolean> {
   return false;
 }
 
+/** Constructing the visible runner is idle; only its explicit Run calls boot(). */
+export function createRunnerModelService(): ServiceManager {
+  return createServiceManager({
+    probeOllama, spawnOllama, waitOllama,
+    ensureVoice: async () => ({ mode: "unavailable", detail: "Voice is unavailable in the runner.", pid: null, owned: false }),
+    stopVoiceSpawned: () => {},
+    stopVoiceVerified: async () => ({ ok: true, summary: "No runner voice service." }),
+  });
+}
+
 export async function serviceManager(appPath: string, options: { voiceEnabled?: boolean } = {}): Promise<ServiceManager> {
   if (singleton) return singleton;
   const root = repoRoot(appPath);

@@ -1,4 +1,5 @@
 import type { MemorySnapshot } from "../../shared/memory";
+import type { ContextManifest, ContextSectionEstimate } from "../../shared/model-exchange";
 import { estimateTokens } from "../services/history-trim";
 import { CORE_INSTRUCTIONS } from "../agents/text/compat";
 import { PERMANENT_OLLAMA_TOOLS } from "./ollama-wire";
@@ -90,7 +91,19 @@ export function wireOverheadTokens(wire: WireOptions): number {
   return total;
 }
 
-export type TurnContext = { ok: true; messages: ContextMessage[]; removedCount: number } | { ok: false; code: "capacity"; summary: string };
+export type TurnContext =
+  | {
+      ok: true;
+      messages: ContextMessage[];
+      removedCount: number;
+      manifest: ContextManifest;
+    }
+  | {
+      ok: false;
+      code: "capacity";
+      summary: string;
+      manifest: ContextManifest;
+    };
 
 function messageTokens(message: ContextMessage): number {
   const calls = message.role === "assistant" && message.toolCalls ? JSON.stringify(message.toolCalls) : "";
@@ -111,8 +124,10 @@ function compactDiscoveryItem(item: unknown): Record<string, unknown> | null {
     id: row.id,
   };
   if (typeof row.kind === "string") result.kind = row.kind;
+  if (typeof row.effect === "string") result.effect = row.effect;
   if (typeof row.syntax === "string") result.syntax = row.syntax;
   if (typeof row.approval === "string") result.approval = row.approval;
+  if (Array.isArray(row.mutuallyExclusive)) result.mutuallyExclusive = row.mutuallyExclusive;
   if (typeof row.description === "string") {
     result.description = row.description.length > 200 ? `${row.description.slice(0, 197)}...` : row.description;
   }
@@ -121,6 +136,9 @@ function compactDiscoveryItem(item: unknown): Record<string, unknown> | null {
     const exampleStr = JSON.stringify(row.example);
     if (estimateTokens(exampleStr) <= 250) {
       result.example = row.example;
+      if (row.suggestedInvocation && typeof row.suggestedInvocation === "object") {
+        result.suggestedInvocation = row.suggestedInvocation;
+      }
     } else {
       result.rediscoverable = true;
     }
@@ -230,16 +248,21 @@ export function compactToolResult(content: string): string {
   }
 }
 
-export function fitToolMessages(messages: ContextMessage[], budget: number): void {
-  if (contextTokens(messages) <= budget) return;
+export function fitToolMessages(messages: ContextMessage[], budget: number): ContextToolMessage[] {
+  const compacted: ContextToolMessage[] = [];
+  if (contextTokens(messages) <= budget) return compacted;
   const toolIndexes = messages.flatMap((message, index) => (message.role === "tool" ? [index] : []));
   for (const index of [...toolIndexes.slice(0, -1), ...toolIndexes.slice(-1)]) {
     const message = messages[index];
     if (!message || message.role !== "tool") continue;
     const compact = compactToolResult(message.content);
-    if (compact.length < message.content.length) message.content = compact;
-    if (contextTokens(messages) <= budget) return;
+    if (compact.length < message.content.length) {
+      message.content = compact;
+      compacted.push(message);
+    }
+    if (contextTokens(messages) <= budget) return compacted;
   }
+  return compacted;
 }
 
 function historyGroups(history: readonly ContextMessage[]): ContextMessage[][] {
@@ -269,11 +292,23 @@ export function buildTurnContext(input: TurnContextInput): TurnContext {
       });
       if (!built.ok) return built;
       const kept = built.messages.slice(1, 1 + history.length - built.removedCount);
-      if (built.removedCount === 0) return { ...built, removedCount: input.history.length - kept.length };
+      if (built.removedCount === 0) {
+        const removedCount = input.history.length - kept.length;
+        return {
+          ...built,
+          removedCount,
+          manifest: {
+            ...built.manifest,
+            historyIncludedCount: kept.length,
+            historyOmittedCount: removedCount,
+          },
+        };
+      }
       history = kept;
     }
   }
-  const budget = Math.floor(input.numCtx * 0.75) - wireOverheadTokens({ tools: input.tools, format: input.format });
+  const wireTokens = wireOverheadTokens({ tools: input.tools, format: input.format });
+  const budget = Math.floor(input.numCtx * 0.75) - wireTokens;
   const core: ContextTextMessage = {
     role: "system",
     content: input.instructions ?? composeSystemPrompt(input.memory),
@@ -281,11 +316,84 @@ export function buildTurnContext(input: TurnContextInput): TurnContext {
   const latest: ContextTextMessage[] = input.includeUser === false ? [] : [{ role: "user", content: input.userText }];
   const mandatory = [core, ...latest, ...input.toolEvents];
   const mandatoryTokens = contextTokens(mandatory);
+  const systemTokens = messageTokens(core);
+  const userTokens = latest.reduce((sum, msg) => sum + messageTokens(msg), 0);
+  const toolTokens = input.toolEvents.reduce((sum, msg) => sum + messageTokens(msg), 0);
+  const buildManifest = (fits: boolean, keptHistory: readonly ContextMessage[]): ContextManifest => {
+    const historyToks = contextTokens(keptHistory);
+    const historyBytes = keptHistory.reduce((sum, msg) => sum + Buffer.byteLength(msg.content), 0);
+    const omittedHistoryCount = Math.max(0, input.history.length - keptHistory.length);
+    const sections: ContextSectionEstimate[] = [
+      {
+        id: "system",
+        label: "System & role instructions",
+        tokens: systemTokens,
+        bytes: Buffer.byteLength(core.content),
+      },
+      ...(latest.length > 0
+        ? [
+            {
+              id: "user",
+              label: "User / task payload",
+              tokens: userTokens,
+              bytes: Buffer.byteLength(input.userText),
+            },
+          ]
+        : []),
+      ...(input.history.length > 0 || keptHistory.length > 0
+        ? [
+            {
+              id: "history",
+              label: "Conversation history",
+              tokens: historyToks,
+              bytes: historyBytes,
+              includedCount: keptHistory.length,
+              omittedCount: omittedHistoryCount,
+            },
+          ]
+        : []),
+      ...(input.toolEvents.length > 0
+        ? [
+            {
+              id: "tools",
+              label: "Tool results",
+              tokens: toolTokens,
+              bytes: input.toolEvents.reduce((sum, msg) => sum + Buffer.byteLength(msg.content), 0),
+              includedCount: input.toolEvents.length,
+            },
+          ]
+        : []),
+      ...(wireTokens > 0
+        ? [
+            {
+              id: "wire",
+              label: "Wire schema & tool definitions",
+              tokens: wireTokens,
+              bytes: (input.tools ? Buffer.byteLength(JSON.stringify(PERMANENT_OLLAMA_TOOLS)) : 0) + (input.format ? Buffer.byteLength(JSON.stringify(input.format)) : 0),
+            },
+          ]
+        : []),
+    ];
+    return {
+      numCtx: input.numCtx,
+      budgetTokens: budget + wireTokens,
+      wireOverheadTokens: wireTokens,
+      mandatoryTokens: mandatoryTokens + wireTokens,
+      totalEstimatedTokens: mandatoryTokens + historyToks + wireTokens,
+      compactedToolCount: 0,
+      fits,
+      historyIncludedCount: keptHistory.length,
+      historyOmittedCount: omittedHistoryCount,
+      toolEventsCount: input.toolEvents.length,
+      sections,
+    };
+  };
   if (mandatoryTokens > budget) {
     return {
       ok: false,
       code: "capacity",
       summary: "The required instructions, user message, and tool results do not fit the context budget.",
+      manifest: buildManifest(false, []),
     };
   }
 
@@ -305,5 +413,6 @@ export function buildTurnContext(input: TurnContextInput): TurnContext {
     ok: true,
     messages: [core, ...kept, ...latest, ...input.toolEvents],
     removedCount: input.history.length - kept.length,
+    manifest: buildManifest(true, kept),
   };
 }

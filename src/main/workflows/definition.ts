@@ -1,15 +1,10 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentIdSchema } from "../../shared/workflows";
 
 const id = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/);
 const valueRef = z.object({ ref: z.string().min(1).max(300) }).strict();
-const boundValue = z.union([
-  valueRef,
-  z.string().max(8000),
-  z.number().finite(),
-  z.boolean(),
-  z.null(),
-]);
+const boundValue = z.union([valueRef, z.string().max(8000), z.number().finite(), z.boolean(), z.null()]);
 const bindings = z.record(id, boundValue);
 export const contextPatchSchema = z
   .object({
@@ -107,3 +102,16 @@ export type ValueRef = z.infer<typeof valueRef>;
 export type BoundValue = z.infer<typeof boundValue>;
 export type ContextPatch = z.infer<typeof contextPatchSchema>;
 export type CapabilityPatch = z.infer<typeof capabilityPatchSchema>;
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+}
+
+export function computeWorkflowDefinitionHash(definition: WorkflowDefinition): string {
+  return createHash("sha256").update(canonicalJson(definition)).digest("hex").slice(0, 16);
+}

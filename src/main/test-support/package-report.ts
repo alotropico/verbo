@@ -27,6 +27,10 @@ export function createNormalizer(roots: string[]): (text: string) => string {
       text = text.replace(new RegExp(escapeRegExp(escaped), "gi"), "<tmp>");
       text = text.replace(new RegExp(escapeRegExp(raw), "gi"), "<tmp>");
       text = text.replace(new RegExp(escapeRegExp(slash), "gi"), "<tmp>");
+      // A tool result's JSON detail can itself be serialized inside a wire message.
+      // Match any JSON-escaping depth for separators of this exact known root only.
+      const nestedPath = root.split(/[/\\]/u).map(escapeRegExp).join(String.raw`(?:\\+|/)`);
+      text = text.replace(new RegExp(nestedPath, "gi"), "<tmp>");
     }
 
     // Project-snapshot versions are digests of volatile temp paths and generated ids; presence is kept, the digest is not.

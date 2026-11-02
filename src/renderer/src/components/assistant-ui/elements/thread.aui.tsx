@@ -41,6 +41,7 @@ import { CHAT_TRANSFER_ACTIONS, transferChat } from "@/lib/chat-transfer";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useAdvancedExport } from "@/runtime/advanced-export";
 import { approvalStaysOutsideGroups } from "@/runtime/approval-notice";
+import { noticeRepresentedByStory } from "@/runtime/execution-story-view";
 import {
   interactionJson,
   readThreadInteraction,
@@ -106,7 +107,6 @@ import {
 } from "lucide-react";
 import {
   createContext,
-  Fragment,
   useContext,
   useEffect,
   useId,
@@ -118,8 +118,12 @@ import {
   type FC,
   type PropsWithChildren,
 } from "react";
+
 import { ApprovalRequests } from "./approval-region";
-import { ExecutionTraceView, useMessageTrace } from "./execution-trace-view";
+import { ExecutionStory } from "./execution-story";
+import { useMessageTrace } from "./message-trace";
+import { StoryInspectorDock } from "./story-inspector";
+import { StoryInspectorProvider } from "./story-inspector-context";
 import { ThreadFollowupSuggestions } from "./follow-up-suggestions.aui";
 import { MessageTime } from "./message-time";
 import { PendingIndicator } from "./pending-indicator";
@@ -149,6 +153,7 @@ const reasoningDuration = (
 export type ThreadComponents = {
   AssistantMessage?: ComponentType | undefined;
   Welcome?: ComponentType | undefined;
+  Footer?: ComponentType | undefined;
   ToolFallback?: ToolCallMessagePartComponent | undefined;
   ToolGroup?:
     ComponentType<PropsWithChildren<{ group: ThreadGroupPart }>> | undefined;
@@ -236,7 +241,12 @@ export const Thread: FC<ThreadProps> = ({
 
   return (
     <ThreadComponentsContext.Provider value={components}>
-      <ThreadRoot isEmpty={isEmpty} autoFocus={autoFocus} />
+      <StoryInspectorProvider>
+        <div className={styles.threadShell}>
+          <ThreadRoot isEmpty={isEmpty} autoFocus={autoFocus} />
+          <StoryInspectorDock />
+        </div>
+      </StoryInspectorProvider>
     </ThreadComponentsContext.Provider>
   );
 };
@@ -269,23 +279,15 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
   autoFocus,
 }) => {
-  const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  const { Welcome = ThreadWelcome, Footer } = useContext(ThreadComponentsContext);
   // The thread pane stays mounted but hidden while Settings is open.
   const settingsOpened = useContext(SettingsNavigationContext)?.opened ?? false;
 
   return (
-    <ThreadPrimitive.Root
-      className={cx("aui-root", "aui-thread-root", styles.threadRoot)}
-    >
+    <ThreadPrimitive.Root className={cx("aui-root", "aui-thread-root", styles.threadRoot)}>
       <ThreadActivitySync />
-      <ThreadPrimitive.Viewport
-        turnAnchor="top"
-        data-slot="aui_thread-viewport"
-        className={styles.viewport}
-      >
-        <div
-          className={cx(styles.mainColumn, isEmpty && styles.mainColumnEmpty)}
-        >
+      <ThreadPrimitive.Viewport turnAnchor="top" data-slot="aui_thread-viewport" className={styles.viewport}>
+        <div className={cx(styles.mainColumn, isEmpty && styles.mainColumnEmpty)}>
           <AuiIf condition={isNewChatView}>
             <Welcome />
           </AuiIf>
@@ -296,34 +298,34 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
           <ThreadLoadEarlier />
 
           <div data-slot="aui_message-group" className={styles.messageGroup}>
-            <ThreadPrimitive.Messages>
-              {() => <ThreadMessage />}
-            </ThreadPrimitive.Messages>
+            <ThreadPrimitive.Messages>{() => <ThreadMessage />}</ThreadPrimitive.Messages>
             <VoiceDraftPanel />
           </div>
 
           <ThreadPrimitive.ViewportFooter
-            className={cx(
-              "aui-thread-viewport-footer",
-              styles.viewportFooter,
-              !isEmpty && styles.viewportFooterDocked,
-            )}
+            className={cx("aui-thread-viewport-footer", styles.viewportFooter, !isEmpty && styles.viewportFooterDocked)}
           >
             {!isEmpty && <div aria-hidden className={styles.threadFade} />}
-            <ThreadFollowupSuggestions />
-            <CommandNotice />
-            <div className={styles.composerBlock}>
-              <QueueRows />
-              <VoiceOrb />
-              <Composer autoFocus={autoFocus} />
-              <div className={styles.composerMeta}>
-                <ContextMeters paused={settingsOpened} />
-                <ComposerChatMenu />
-              </div>
-            </div>
-            <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
-              <ThreadSuggestions />
-            </AuiIf>
+            {Footer ? (
+              <Footer />
+            ) : (
+              <>
+                <ThreadFollowupSuggestions />
+                <CommandNotice />
+                <div className={styles.composerBlock}>
+                  <QueueRows />
+                  <VoiceOrb />
+                  <Composer autoFocus={autoFocus} />
+                  <div className={styles.composerMeta}>
+                    <ContextMeters paused={settingsOpened} />
+                    <ComposerChatMenu />
+                  </div>
+                </div>
+                <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
+                  <ThreadSuggestions />
+                </AuiIf>
+              </>
+            )}
           </ThreadPrimitive.ViewportFooter>
         </div>
       </ThreadPrimitive.Viewport>
@@ -1112,7 +1114,7 @@ const MessageError: FC = () => {
       <ErrorPrimitive.Root
         className={cx("aui-message-error-root", styles.messageErrorRoot)}
       >
-        <StatusMessage display="outline" role={false} size="sm" tone="error">
+        <StatusMessage display="plain" role={false} size="sm" tone="error">
           <ErrorPrimitive.Message
             className={cx(
               "aui-message-error-message",
@@ -1165,7 +1167,8 @@ const AssistantMessage: FC = () => {
         ? taskAwareGroupBy(part, context)
         : messageGroupBy(part, context);
   const status = useAuiState((state) => state.message.status?.type);
-  const parts = useAuiState((state) => state.message.parts);
+  const messageId = useAuiState((state) => state.message.id);
+  const threadId = useAuiState((state) => state.threads.mainThreadId);
   const trace = useMessageTrace();
   const pendingApproval = useAuiState((state) =>
     state.message.content.some(
@@ -1174,7 +1177,6 @@ const AssistantMessage: FC = () => {
     ),
   );
   const ready = trace?.readiness === "ready" || status !== "running";
-  const ApprovalBoundary = trace ? Fragment : ApprovalRequests;
 
   return (
     <MessagePrimitive.Root
@@ -1186,26 +1188,10 @@ const AssistantMessage: FC = () => {
         data-slot="aui_assistant-message-content"
         className={styles.assistantMessageContent}
       >
-        <ApprovalBoundary>
-          {trace ? (
-            <ExecutionTraceView
-              trace={trace}
-              active={status === "running"}
-              renderCall={(node) => {
-                const index = parts.findIndex(
-                  (part) =>
-                    part.type === "tool-call" &&
-                    part.toolCallId === node.correlation?.toolCallId,
-                );
-                return index < 0 ? null : (
-                  <MessagePrimitive.PartByIndex
-                    index={index}
-                    components={{ tools: { Fallback: ToolFallbackComponent } }}
-                  />
-                );
-              }}
-            />
-          ) : null}
+        {trace ? (
+          <ExecutionStory trace={trace} messageId={messageId} threadId={threadId} />
+        ) : null}
+        <ApprovalRequests>
           <MessagePrimitive.GroupedParts groupBy={groupBy}>
             {({ part, children }) => {
               switch (part.type) {
@@ -1258,13 +1244,24 @@ const AssistantMessage: FC = () => {
                       {USER_ABORT_NOTICE}
                     </StatusMessage>
                   ) : (
-                    <SpeechSyncedText />
+                    <div className={styles.assistantProse}>
+                      <SpeechSyncedText />
+                    </div>
                   );
                 case "reasoning":
                   if (!ready) return null;
                   return <Reasoning {...part} />;
                 case "tool-call":
-                  if (trace) return <></>;
+                  if (trace) {
+                    // The story row stands in for the call; only its approval portal stays visible.
+                    return approvalStaysOutsideGroups(part) ? (
+                      <div hidden>
+                        <ToolFallbackComponent {...part} />
+                      </div>
+                    ) : (
+                      <></>
+                    );
+                  }
                   if (!ready && !approvalStaysOutsideGroups(part)) return null;
                   return part.toolUI ?? <ToolFallbackComponent {...part} />;
                 case "data":
@@ -1281,10 +1278,9 @@ const AssistantMessage: FC = () => {
                   if (part.name === "finalization")
                     return <FinalizationNotice data={part.data} />;
                   if (!ready) return null;
-                  return part.name === "backend-notice" ? (
+                  if (part.name !== "backend-notice") return part.dataRendererUI;
+                  return trace && noticeRepresentedByStory(part.data) ? null : (
                     <BackendNotice data={part.data} />
-                  ) : (
-                    part.dataRendererUI
                   );
                 case "file":
                 case "image":
@@ -1296,10 +1292,10 @@ const AssistantMessage: FC = () => {
               }
             }}
           </MessagePrimitive.GroupedParts>
-        </ApprovalBoundary>
+        </ApprovalRequests>
         <MessageError />
         {ready ? <TouchedFiles /> : null}
-        {status === "running" ? (
+        {status === "running" && !trace ? (
           <div
             data-slot="aui_assistant-message-indicator"
             className={styles.workingIndicator}
@@ -1372,19 +1368,15 @@ const MessageExportItem: FC = () => {
 
 const AssistantActionBar: FC = () => {
   const messageId = useAuiState((state) => state.message.id);
+  const isMessageRunning = useAuiState((state) => state.message.status?.type === "running");
   const threadId = useAuiState((state) => state.threads.mainThreadId);
-  const isLast = useAuiState(
-    (state) => state.message.index === state.thread.messages.length - 1,
-  );
+  const isLast = useAuiState((state) => state.message.index === state.thread.messages.length - 1);
   const interaction = useSyncExternalStore(
     subscribeLatestExchange,
     () => readThreadInteraction(threadId),
     () => null,
   );
-  const exchange =
-    isLast && interaction?.assistantMessageId === messageId
-      ? interaction
-      : null;
+  const exchange = isLast && interaction?.assistantMessageId === messageId ? interaction : null;
   const copyInteraction = (): void => {
     const text = interactionJson(threadId);
     if (!text) return;
@@ -1397,7 +1389,7 @@ const AssistantActionBar: FC = () => {
   };
   return (
     <ActionBarPrimitive.Root
-      hideWhenRunning
+      hideWhenRunning={isMessageRunning}
       autohide="not-last"
       className={cx("aui-assistant-action-bar-root", styles.assistantActionBar)}
     >
@@ -1405,44 +1397,22 @@ const AssistantActionBar: FC = () => {
       <MessageCopyButton className={styles.compactAction} />
       <AuiIf condition={(s) => s.thread.capabilities.feedback}>
         <ActionBarPrimitive.FeedbackPositive
-          render={
-            <TooltipIconButton
-              tooltip="Helpful"
-              className={cx(styles.feedbackButton, styles.compactAction)}
-            />
-          }
+          render={<TooltipIconButton tooltip="Helpful" className={cx(styles.feedbackButton, styles.compactAction)} />}
         >
           <ThumbsUpIcon size={14} />
         </ActionBarPrimitive.FeedbackPositive>
         <ActionBarPrimitive.FeedbackNegative
-          render={
-            <TooltipIconButton
-              tooltip="Not helpful"
-              className={cx(styles.feedbackButton, styles.compactAction)}
-            />
-          }
+          render={<TooltipIconButton tooltip="Not helpful" className={cx(styles.feedbackButton, styles.compactAction)} />}
         >
           <ThumbsDownIcon size={14} />
         </ActionBarPrimitive.FeedbackNegative>
       </AuiIf>
-      <ActionBarPrimitive.Reload
-        render={
-          <TooltipIconButton
-            tooltip="Refresh"
-            className={styles.compactAction}
-          />
-        }
-      >
+      <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Refresh" className={styles.compactAction} />}>
         <RefreshCwIcon size={14} />
       </ActionBarPrimitive.Reload>
       <ActionBarMorePrimitive.Root>
         <ActionBarMorePrimitive.Trigger
-          render={
-            <TooltipIconButton
-              tooltip="More"
-              className={cx(styles.moreTrigger, styles.compactAction)}
-            />
-          }
+          render={<TooltipIconButton tooltip="More" className={cx(styles.moreTrigger, styles.compactAction)} />}
         >
           <MoreHorizontalIcon size={14} />
         </ActionBarMorePrimitive.Trigger>
@@ -1450,30 +1420,18 @@ const AssistantActionBar: FC = () => {
           side="bottom"
           align="start"
           sideOffset={6}
-          className={cx(
-            "aui-action-bar-more-content",
-            styles.actionBarMoreContent,
-          )}
+          className={cx("aui-action-bar-more-content", styles.actionBarMoreContent)}
         >
           <MessageExportItem />
           {exchange ? (
-            <ActionBarMorePrimitive.Item
-              className={cx(
-                "aui-action-bar-more-item",
-                styles.actionBarMoreItem,
-              )}
-              onClick={copyInteraction}
-            >
+            <ActionBarMorePrimitive.Item className={cx("aui-action-bar-more-item", styles.actionBarMoreItem)} onClick={copyInteraction}>
               <CopyIcon className={styles.iconSize4} />
               Copy interaction
             </ActionBarMorePrimitive.Item>
           ) : null}
           {exchange ? (
             <ActionBarMorePrimitive.Item
-              className={cx(
-                "aui-action-bar-more-item",
-                styles.actionBarMoreItem,
-              )}
+              className={cx("aui-action-bar-more-item", styles.actionBarMoreItem)}
               onClick={downloadInteraction}
             >
               <DownloadIcon className={styles.iconSize4} />

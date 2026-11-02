@@ -54,7 +54,7 @@ describe("Alo web.search against the real Python HTTP host (I-01 / R-02 / R-07)"
     const last = host.calls().at(-1)!;
     expect(last).toMatchObject({
       query: "contract",
-      engines: ["duckduckgo", "wikipedia"],
+      engines: ["duckduckgo"],
       timeout_ms: 4000,
       category: "general",
       pageno: 1,

@@ -8,6 +8,7 @@ import {
   type IpcMainInvokeEvent,
 } from "electron";
 import { randomUUID } from "node:crypto";
+import { inferenceRoles } from "../../shared/config";
 import { z } from "zod";
 import {
   approvalDecisionSchema,
@@ -47,24 +48,13 @@ import {
   welcomeLineSchema,
 } from "../../shared/storage-ipc";
 import { registryForDatabase } from "../capabilities/catalog";
-import { readCommandSettingsSnapshot } from "../alo/registry";
+import { settingsClient } from "../alo/settings";
 import { buildActionsOverview } from "../capabilities/overview";
 import { recordActionAudit } from "../db/action-audit";
 import { clearAgsCheck, saveAgsCheck } from "../db/ags-check";
-import {
-  readEntitySettings,
-  removeApplicationRegistration,
-  saveApplicationRegistration,
-  saveProjectPreferences,
-} from "../db/application-registration";
-import {
-  resetCommandOverrides,
-  saveCommandOverride,
-} from "../db/command-overrides";
 import { readCommandReceipt } from "../db/command-receipts";
 import { getDatabase } from "../db/database";
 import { createMemoryStore } from "../db/memory";
-import { saveProjectImportSettings } from "../db/project-import-settings";
 import { createRootStore } from "../db/registered-roots";
 import { createScopeStore, type ScopeAddition } from "../db/scopes";
 import {
@@ -88,11 +78,13 @@ import { describeExistingPath } from "../files/windows-containment";
 import { resolveApproval } from "../runtime/approval-wait";
 import { estimateContextMeters } from "../runtime/context-estimate";
 import { turnController } from "../runtime/controller-service";
-import { settleRecoveredApprovalProjection } from "../runtime/interrupted-turns";
 import { executeLocalCommand } from "../runtime/local-command";
 import { executeMemorySettingsAction } from "../runtime/memory-settings";
 import { refreshModelVision } from "../runtime/model-vision";
 import { inferenceMeasurements } from "../runtime/prompt-eval";
+import { readModelExchangesAsync } from "../runtime/model-exchange";
+import { registerDiagnosticIpc } from "./diagnostic-ipc";
+import { getVisualRunner } from "../runner/session";
 import { turnDispatcher } from "../runtime/queue-service";
 import { liveTurnForThread } from "../runtime/turn-session";
 import {
@@ -136,6 +128,12 @@ function assertTrustedWindow(
 }
 
 export function registerIpc(mainWindow: BrowserWindow): void {
+  registerDiagnosticIpc(mainWindow);
+  ipcMain.handle(IPC_CHANNELS.modelExchanges, (event, payload: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const identity = z.object({ threadId: threadIdSchema, messageId: z.string().min(1).max(128) }).strict().parse(payload);
+    return readModelExchangesAsync(getDatabase(), identity);
+  });
   registerWindowIpc(mainWindow);
   registerQueueIpc(mainWindow);
   registerVoiceIpc(mainWindow);
@@ -208,6 +206,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.messagesAppend, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = messageAppendSchema.parse(payload);
+    getVisualRunner()?.authorizeUserMessage(data.threadId, data.message);
     if (
       typeof data.message === "object" &&
       data.message !== null &&
@@ -374,27 +373,27 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   });
   ipcMain.handle(IPC_CHANNELS.commandsSettings, (event) => {
     assertTrustedWindow(event, mainWindow);
-    return readCommandSettingsSnapshot();
+    return settingsClient.commands();
   });
   ipcMain.handle(IPC_CHANNELS.entitiesSettings, (event) => {
     assertTrustedWindow(event, mainWindow);
-    return readEntitySettings(getDatabase());
+    return settingsClient.entities();
   });
   ipcMain.handle(IPC_CHANNELS.applicationsSave, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return saveApplicationRegistration(getDatabase(), payload);
+    return settingsClient.save("settings.applications.save", payload);
   });
   ipcMain.handle(
     IPC_CHANNELS.projectsPreferencesSave,
     (event, payload: unknown) => {
       assertTrustedWindow(event, mainWindow);
-      return saveProjectPreferences(getDatabase(), payload);
+      return settingsClient.save("settings.project-preferences.save", payload);
     },
   );
   ipcMain.handle(IPC_CHANNELS.applicationsRemove, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = registeredRootRemoveSchema.parse(payload);
-    return removeApplicationRegistration(getDatabase(), data.id);
+    return settingsClient.save("settings.applications.remove", { id: data.id });
   });
   ipcMain.handle(IPC_CHANNELS.applicationsDiscover, (event) => {
     assertTrustedWindow(event, mainWindow);
@@ -402,11 +401,11 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   });
   ipcMain.handle(IPC_CHANNELS.projectImportSave, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return saveProjectImportSettings(getDatabase(), payload);
+    return settingsClient.save("settings.project-import.save", payload);
   });
   ipcMain.handle(IPC_CHANNELS.commandsSave, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return saveCommandOverride(getDatabase(), readCommandSettingsSnapshot().defaults, payload);
+    return settingsClient.save("settings.save", payload);
   });
   ipcMain.handle(
     IPC_CHANNELS.commandsReset,
@@ -416,18 +415,19 @@ export function registerIpc(mainWindow: BrowserWindow): void {
         .object({ nodeId: commandPathSchema })
         .strict()
         .parse(payload);
-      resetCommandOverrides(getDatabase(), data.nodeId);
+      await settingsClient.reset(data.nodeId);
     },
   );
 
   ipcMain.handle(IPC_CHANNELS.contextEstimate, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = contextEstimateSchema.parse(payload ?? {});
+    const settings = loadSettings();
     return estimateContextMeters({
       database: getDatabase(),
       audience: data.audience,
       ...(data.threadId ? { threadId: data.threadId } : {}),
-      numCtx: loadSettings().numCtx,
+      numCtx: inferenceRoles(settings)[data.audience ?? "conversational"]?.numCtx ?? settings.numCtx,
       lastInference: inferenceMeasurements.latest(
         data.threadId,
         data.audience ?? "conversational",
@@ -638,7 +638,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
         decision: data.decision,
       });
       if (decision.operationId && !resolveApproval(decision.operationId, decision))
-        settleRecoveredApprovalProjection(database, decision.operationId, data.threadId, decision);
+        turnController().settleRecoveredApproval(decision.operationId, data.threadId, decision);
       return decision;
     },
   );

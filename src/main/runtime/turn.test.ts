@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ActionResult } from "../../shared/action-contract";
 import { platformCapability } from "../test-support/platform";
@@ -63,6 +63,23 @@ describe("request gate", () => {
 });
 
 describe("turn context", () => {
+  it("records the original call and observed effect revision without replaying a repeated mutation", async () => {
+    let effects = 0;
+    let rounds = 0;
+    const guards: unknown[] = [];
+    const registry = createRegistry([{
+      id: "files.fixture", description: "Fixture write", args: z.object({}).strict(), kind: "mutation", approval: "none", example: {},
+      execute: () => { effects += 1; return { action: "files.fixture", status: "success", activity: "change", summary: "Saved." }; },
+    }]);
+    const outcome = await runTurn({ userText: "Save once", history: [], numCtx: 8192,
+      context: { actor: "model", threadId: "thread" }, gate: createRequestGate(), registry,
+      model: async () => [{ message: { tool_calls: [{ id: `call-${++rounds}`, function: { name: "actions.invoke", arguments: { name: "files.fixture", args: {} } } }] }, done: true }],
+      onUpdate: (update) => { if (update.type === "tool_result" && update.guard) guards.push(update.guard); },
+    });
+    expect(outcome.stop).toBe("no_progress");
+    expect(effects).toBe(1);
+    expect(guards).toEqual([{ priorToolCallId: "call-1", stateRevision: 1 }, { priorToolCallId: "call-1", stateRevision: 1 }]);
+  });
   it("settles remaining announcements without dispatch after a trusted terminal result", async () => {
     let effects = 0,
       inferences = 0;
@@ -244,6 +261,10 @@ describe("turn context", () => {
     expect(seen[2]?.[0]).not.toContain(payload);
     expect(seen[2]?.[0]).toContain("desktop:/agent-files/note.md");
     expect(seen[2]?.[1]).toContain(payload);
+    expect(result.contextManifest?.compactedToolCount).toBeGreaterThan(0);
+    expect(result.contextManifest?.sections.find((section) => section.id === "tools")?.includedCount).toBe(4);
+    expect(result.contextManifest?.sections.reduce((sum, section) => sum + section.tokens, 0))
+      .toBe(result.contextManifest?.totalEstimatedTokens);
   });
   it("drops renderer system text and trims old history before the latest user message", () => {
     const built = buildTurnContext({
@@ -639,7 +660,7 @@ describe("turn runner", () => {
     expect(outcome.results.map((result) => result.code)).toEqual([
       undefined,
       "duplicate_feedback",
-      "unattempted",
+      "guard_blocked",
     ]);
   });
 
@@ -721,14 +742,104 @@ describe("turn runner", () => {
     expect(outcome.stop).toBe("no_progress");
     expect(outcome.summary).toBe(rejection);
     expect(moves).toBe(1);
-    expect(outcome.toolRequests).toBe(3);
-    expect(outcome.rounds).toBe(4);
+    expect(outcome.toolRequests).toBe(4);
+    expect(outcome.rounds).toBe(5);
     expect(outcome.results.map((result) => result.code)).toEqual([
       "too_large",
       undefined,
       "unknown_category",
+      "duplicate_feedback",
+      "guard_blocked",
+    ]);
+  });
+
+  it.each([false, true])("recovers a nonadjacent discovery repeat without redispatch (invoke: %s)", async (invoke) => {
+    const registry = createRegistry([platformCapability()]);
+    const search = vi.spyOn(registry, "search");
+    const dispatch = vi.spyOn(registry, "invoke");
+    const calls = [
+      { name: "capabilities.list", arguments: {} },
+      { name: "capabilities.search", arguments: { query: invoke ? "platform" : "restaurant" } },
+      { name: "capabilities.list", arguments: { category: "environment" } },
+      { name: "capabilities.search", arguments: { query: invoke ? "platform" : "restaurant" } },
+      ...(invoke ? [{ name: "actions.invoke", arguments: { name: "environment.platform", args: {} } }] : []),
+    ];
+    let step = 0;
+    const outcome = await runTurn({
+      registry,
+      userText: invoke ? "Report the platform" : "Look up a restaurant",
+      history: [],
+      numCtx: 8192,
+      context: { actor: "model", threadId: "thread-1" },
+      gate: createRequestGate(),
+      model: async (messages) => {
+        if (step === 4) {
+          const feedback = JSON.parse(messages.at(-1)!.content) as ActionResult;
+          expect(feedback).toMatchObject({ action: "capabilities.search", status: "success", code: "duplicate_feedback" });
+          const original = messages.find((message) => message.role === "tool" && message.toolName === "capabilities.search");
+          expect(feedback.detail).toBe((JSON.parse(original!.content) as ActionResult).detail);
+          expect(feedback.summary).toContain("Do not repeat discovery again.");
+          expect(feedback.summary).toContain(invoke ? "platform" : "No commands match restaurant.");
+        }
+        const call = calls[step++];
+        return [
+          {
+            message: call
+              ? { role: "assistant", content: "", tool_calls: [{ function: { index: 0, ...call } }] }
+              : { role: "assistant", content: invoke ? "Verified platform." : "No available command could verify that information." },
+            done: true,
+          },
+        ];
+      },
+    });
+    expect(outcome.stop).toBe("completed");
+    expect(outcome.results.filter((result) => result.code === "duplicate_feedback")).toHaveLength(1);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(invoke ? 1 : 0);
+  });
+
+  it("allows only one discovery recovery across different repeated keys and settles the remaining batch", async () => {
+    const registry = createRegistry([platformCapability()]);
+    const dispatch = vi.spyOn(registry, "invoke");
+    const batches = [
+      [{ name: "capabilities.search", arguments: { query: "restaurant" } }],
+      [{ name: "capabilities.list", arguments: { category: "environment" } }],
+      [{ name: "capabilities.search", arguments: { query: "restaurant" } }],
+      [
+        { name: "capabilities.list", arguments: { category: "environment" } },
+        { name: "actions.invoke", arguments: { name: "environment.platform", args: {} } },
+      ],
+    ];
+    let step = 0;
+    const outcome = await runTurn({
+      registry,
+      userText: "Look up a restaurant",
+      history: [],
+      numCtx: 8192,
+      context: { actor: "model", threadId: "thread-1" },
+      gate: createRequestGate(),
+      model: async () => [
+        {
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: batches[step++]!.map((call, index) => ({ function: { index, ...call } })),
+          },
+          done: true,
+        },
+      ],
+    });
+    expect(outcome.stop).toBe("no_progress");
+    expect(outcome.rounds).toBe(4);
+    expect(outcome.toolRequests).toBe(3);
+    expect(outcome.results.map((result) => result.code)).toEqual([
+      undefined,
+      undefined,
+      "duplicate_feedback",
+      "guard_blocked",
       "unattempted",
     ]);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("does not execute the same failed invoke again after another call", async () => {
@@ -808,7 +919,7 @@ describe("turn runner", () => {
     expect(outcome.results.map((result) => result.code)).toEqual([
       "too_large",
       "too_large",
-      "unattempted",
+      "guard_blocked",
     ]);
   });
 
@@ -866,7 +977,7 @@ describe("turn runner", () => {
     expect(outcome.results.map((result) => result.code)).toEqual([
       undefined,
       "duplicate_feedback",
-      "unattempted",
+      "guard_blocked",
     ]);
   });
 

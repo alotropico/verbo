@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { hiddenTestPaths, type HiddenTestPaths } from "./hidden-test";
 import { resolvePublicUrl } from "../shared/public-network";
 import { closeDatabase, getDatabase } from "./db/database";
+import { startDiagnosticMaintenance } from "./runtime/diagnostic-maintenance";
 import { createAssetStore } from "./files/asset-store";
 import { registerIpc } from "./ipc/register-ipc";
 import { registerReplyNotifications } from "./reply-notifications";
@@ -14,15 +15,23 @@ import { voiceBridge } from "./voice/client";
 import { allowsMicrophoneCheck, allowsMicrophoneRequest } from "./voice/microphone";
 import { loadWindowState, rememberWindowState } from "./window-state";
 import { resetWebClient } from "./web/client";
+import { visualRunnerPaths, type VisualRunnerPaths } from "./runner/paths";
+import { bootstrapVisualRunner } from "./runner/bootstrap";
+import { getVisualRunner } from "./runner/session";
+import { registerVisualRunnerIpc } from "./runner/ipc";
 
 let hiddenTest: HiddenTestPaths | undefined;
+let visibleRunner: VisualRunnerPaths | undefined;
 try {
+  visibleRunner = visualRunnerPaths({ env: process.env, packaged: app.isPackaged, workspace: app.getAppPath() });
   hiddenTest = hiddenTestPaths(process.env, app.isPackaged);
-  if (hiddenTest) {
-    for (const path of [hiddenTest.userData, hiddenTest.sessionData]) mkdirSync(path, { recursive: true });
-    app.setPath("userData", hiddenTest.userData);
-    app.setPath("sessionData", hiddenTest.sessionData);
+  const isolated = visibleRunner ?? hiddenTest;
+  if (isolated) {
+    for (const path of [isolated.userData, isolated.sessionData]) mkdirSync(path, { recursive: true });
+    app.setPath("userData", isolated.userData);
+    app.setPath("sessionData", isolated.sessionData);
   }
+  if (visibleRunner && !app.requestSingleInstanceLock()) app.exit(1);
 } catch (error) {
   console.error("Hidden acceptance launch rejected:", error);
   app.exit(1);
@@ -31,6 +40,7 @@ try {
 nativeTheme.themeSource = "dark";
 
 let mainWindow: BrowserWindow | null = null;
+let stopDiagnosticMaintenance = (): void => {};
 let shutdownServices = async (): Promise<void> => {};
 
 app.on("will-quit", () => {
@@ -62,12 +72,13 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      ...(visibleRunner ? { additionalArguments: ["--verbo-visible-runner"] } : {}),
       ...(hiddenTest ? { backgroundThrottling: false, offscreen: true } : {}),
     },
   });
   rememberWindowState(mainWindow, windowStatePath);
   if (hiddenTest) mainWindow.webContents.setAudioMuted(true);
-  else registerReplyNotifications(mainWindow);
+  else if (!visibleRunner) registerReplyNotifications(mainWindow);
 
   mainWindow.on("ready-to-show", () => {
     if (hiddenTest) return;
@@ -76,6 +87,7 @@ function createWindow(): void {
   });
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
+    if (visibleRunner) return { action: "deny" };
     void resolvePublicUrl(details.url)
       .then((destination) => shell.openExternal(destination.url.href))
       .catch(() => {});
@@ -83,6 +95,8 @@ function createWindow(): void {
   });
 
   registerIpc(mainWindow);
+  const runner = getVisualRunner();
+  if (runner) registerVisualRunnerIpc(mainWindow, runner);
 
   if (is.dev && process.env["ELECTRON_RENDERER_URL"]) {
     mainWindow.loadURL(process.env["ELECTRON_RENDERER_URL"]);
@@ -96,10 +110,17 @@ app.whenReady().then(async () => {
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     const mediaTypes = "mediaTypes" in details ? details.mediaTypes : undefined;
-    callback(!hiddenTest && webContents.id === mainWindow?.webContents.id && allowsMicrophoneRequest(permission, mediaTypes));
+    callback(
+      !hiddenTest && !visibleRunner && webContents.id === mainWindow?.webContents.id && allowsMicrophoneRequest(permission, mediaTypes),
+    );
   });
   session.defaultSession.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => {
-    return !hiddenTest && webContents?.id === mainWindow?.webContents.id && allowsMicrophoneCheck(permission, details.mediaType);
+    return (
+      !hiddenTest &&
+      !visibleRunner &&
+      webContents?.id === mainWindow?.webContents.id &&
+      allowsMicrophoneCheck(permission, details.mediaType)
+    );
   });
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -122,6 +143,7 @@ app.whenReady().then(async () => {
 
   try {
     const database = getDatabase();
+    stopDiagnosticMaintenance = startDiagnosticMaintenance(database);
 
     createAssetStore(database, join(app.getPath("userData"), "attachments")).sweep(Date.now());
     turnDispatcher();
@@ -132,23 +154,27 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
-  const services = await serviceManager(app.getAppPath(), { voiceEnabled: !hiddenTest });
-  shutdownServices = () => services.shutdown();
-  await services.boot();
-  if (!hiddenTest)
-    void voiceBridge()
-      .status()
-      .then((status) => {
-        if (status.ok) {
-          console.log("Voice service reachable.");
-          return;
-        }
-        console.log(`${status.detail}`);
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : "Voice status failed.";
-        console.log(`${message} Typed chat still works.`);
-      });
+  if (visibleRunner) {
+    shutdownServices = bootstrapVisualRunner(visibleRunner);
+  } else {
+    const services = await serviceManager(app.getAppPath(), { voiceEnabled: !hiddenTest });
+    shutdownServices = () => services.shutdown();
+    await services.boot();
+    if (!hiddenTest)
+      void voiceBridge()
+        .status()
+        .then((status) => {
+          if (status.ok) {
+            console.log("Voice service reachable.");
+            return;
+          }
+          console.log(`${status.detail}`);
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : "Voice status failed.";
+          console.log(`${message} Typed chat still works.`);
+        });
+  }
   createWindow();
 
   app.on("activate", () => {
@@ -163,6 +189,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  stopDiagnosticMaintenance();
   resetWebClient();
   closeDatabase();
 });

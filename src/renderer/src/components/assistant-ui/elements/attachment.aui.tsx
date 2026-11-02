@@ -35,6 +35,7 @@ import { StatusMessage } from "@/components/StatusMessage";
 import { useAttachmentSrc } from "@/hooks/use-attachment-src";
 import { cx } from "@/lib/cx";
 import a11y from "@/lib/a11y.module.css";
+import { inlineAttachmentPreview } from "@/runtime/attachment-preview";
 import styles from "./attachment.aui.module.css";
 
 type AttachmentPreviewProps = {
@@ -352,8 +353,11 @@ function AttachmentCollection({ source }: { source: "message" | "composer" }) {
   );
   const count = (attachments?.length ?? 0) + mediaParts.length;
   if (count === 0) return null;
+  const preview = inlineAttachmentPreview(count);
   const visibleIds = new Set(
-    (attachments ?? []).slice(0, 4).map((attachment) => attachment.id),
+    (attachments ?? [])
+      .slice(0, preview.visible)
+      .map((attachment) => attachment.id),
   );
   const renderParts = (limit: number) =>
     mediaParts.slice(0, limit).map(({ index, key }) => (
@@ -381,7 +385,7 @@ function AttachmentCollection({ source }: { source: "message" | "composer" }) {
         <Text size="xs" fw={500} c="dimmed">
           Attachments · {count}
         </Text>
-        {count > 4 ? (
+        {preview.seeAll ? (
           <Button
             size="compact-xs"
             variant="subtle"
@@ -397,7 +401,7 @@ function AttachmentCollection({ source }: { source: "message" | "composer" }) {
           visibleIds.has(attachment.id) ? <AttachmentUI /> : null
         }
       </Iterator>
-      {renderParts(Math.max(0, 4 - (attachments?.length ?? 0)))}
+      {renderParts(Math.max(0, preview.visible - (attachments?.length ?? 0)))}
       <Modal
         opened={opened}
         onClose={close}

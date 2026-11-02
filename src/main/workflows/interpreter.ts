@@ -11,6 +11,14 @@ export type WorkflowCheckpoint = {
   result?: StepResult;
 };
 
+export type BranchObservation = {
+  stepId: string;
+  source: string;
+  value: unknown;
+  matched: boolean;
+  nextStepId: string | null;
+};
+
 function resolve(
   reference: string,
   input: unknown,
@@ -35,6 +43,8 @@ export async function interpretWorkflow(input: {
   schemas: SchemaRegistry;
   checkpoint?: WorkflowCheckpoint;
   signal?: AbortSignal;
+  classifyFailure?: (error: unknown) => { status: "failed" | "cancelled"; code: string; summary: string } | undefined;
+  onBranch?: (branch: BranchObservation) => void;
   run: (
     step: Exclude<WorkflowStep, { type: "branch" } | { type: "workflow" }>,
     bound: unknown,
@@ -100,6 +110,17 @@ export async function interpretWorkflow(input: {
           }
         }
         result = { status: "succeeded", output: null };
+        try {
+          input.onBranch?.({
+            stepId: step.id,
+            source: step.value.ref,
+            value,
+            matched: !!match,
+            nextStepId: definition.steps[nextIndex]?.id ?? null,
+          });
+        } catch {
+          /* Optional observations cannot change the selected transition. */
+        }
       } else {
         const bound = Object.fromEntries(
           Object.entries(step.input).map(([key, value]) => [
@@ -127,7 +148,8 @@ export async function interpretWorkflow(input: {
         }
       }
     } catch (error) {
-      result = {
+      // Classified causes (user stop, turn deadline, time limit, capacity) are kept even when the turn signal aborted.
+      result = input.classifyFailure?.(error) || {
         status: input.signal?.aborted ? "cancelled" : "failed",
         code: "invalid_step_result",
         summary: (error instanceof Error

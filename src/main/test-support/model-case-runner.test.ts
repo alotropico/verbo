@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { DEFAULT_CHAT_SETTINGS } from "../../shared/config";
 import { MODEL_CASES } from "../acceptance/model-cases";
 import { captureOllama, type ScriptStep } from "./ollama-capture";
@@ -12,6 +14,27 @@ const invoke = (name: string, args: Record<string, unknown>): ScriptStep["reply"
 afterEach(() => vi.unstubAllGlobals());
 
 describe("model case runner evaluates real effects, not claims (scripted model, real path)", () => {
+  it("restores the caller fetch after tracing a case so later cases cannot inherit its wrapper", async () => {
+    mkdirSync(join(process.cwd(), ".tmp", "scratch"), { recursive: true });
+    const directory = mkdtempSync(join(process.cwd(), ".tmp", "scratch", "verbo-model-trace-"));
+    const trace = join(directory, "trace.jsonl");
+    vi.stubEnv("VERBO_MODEL_TRACE", trace);
+    captureOllama([
+      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "commander", reply: invoke("environment.platform", {}) },
+      { expect: "commander", reply: { content: JSON.stringify({ findings: [], receiptIds: [] }) } },
+      { expect: "responder", reply: { content: JSON.stringify({ text: `This machine runs ${process.platform}.` }) } },
+    ]);
+    const originalFetch = globalThis.fetch;
+    try {
+      const result = await runModelCase(modelCase("env-platform"), { configured: DEFAULT_CHAT_SETTINGS });
+      expect(result.passed).toBe(true);
+      expect(readFileSync(trace, "utf8")).toContain('"case":"env-platform"');
+      expect(globalThis.fetch).toBe(originalFetch);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 120_000);
   it("passes a case whose actions, files and reply are all verified", async () => {
     captureOllama([
       { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },

@@ -105,6 +105,11 @@ describe("history-aware reference assembly", () => {
     if (!over.ok) expect(over.code).toBe("capacity");
     // The old constant would have rejected a request that actually fits.
     expect(make(allowance - 1730 - fixed + 200, true).ok).toBe(true);
+    const manifest = make(10, true).manifest;
+    expect(manifest.budgetTokens).toBe(allowance);
+    expect(manifest.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(manifest.totalEstimatedTokens);
+    expect(manifest.sections.find((section) => section.id === "wire")?.bytes).toBeGreaterThan(0);
+    expect(manifest.totalEstimatedTokens).toBe(manifest.mandatoryTokens);
   });
 
   it("counts the structured output format as wire overhead only when it is sent", () => {

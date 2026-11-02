@@ -73,4 +73,27 @@ describe("settings presentation cache", () => {
     await resource.reload();
     expect(resource.snapshot()).toEqual({ data: "saved", loading: false, error: "Busy" });
   });
+
+  it("discards an obsolete failed read and refreshes data invalidated while its view is absent", async () => {
+    let reject!: (error: Error) => void;
+    const load = vi.fn<() => Promise<string>>()
+      .mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }))
+      .mockResolvedValueOnce("saved while away");
+    const session = new SettingsSession();
+    const resource = session.resource("entities/registrations", load);
+    const snapshots: string[] = [];
+    const detach = resource.subscribe(() => snapshots.push(resource.snapshot().error));
+    const pending = resource.load();
+    detach();
+    session.invalidateResources("entities/");
+    reject(new Error("obsolete failure"));
+    await pending;
+    expect(resource.snapshot()).toEqual({ data: "saved while away", error: "", loading: false });
+    expect(snapshots).not.toContain("obsolete failure");
+    session.invalidateResources("entities/");
+    expect(load).toHaveBeenCalledTimes(2);
+    load.mockResolvedValueOnce("latest");
+    await session.resource("entities/registrations", load).load();
+    expect(resource.snapshot().data).toBe("latest");
+  });
 });

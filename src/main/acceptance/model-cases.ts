@@ -56,6 +56,21 @@ const EXACT_ORIGINAL = "# Exact\nA long introduction to the original fixture not
 
 export const MODEL_CASES: readonly ModelCase[] = [
   {
+    id: "obsidian-vault-topic-search",
+    family: "obsidian",
+    behaviorClass: "discovery",
+    request: "Which restaurants are mentioned in my vault?",
+    fixture: { vault: { "Food/Places.md": "Restaurant Orchid is saved for dinner.", "Work/Agenda.md": "Review project notes." } },
+    expect: {
+      states: ["completed"],
+      actions: ["files.search"],
+      reply: ["Orchid"],
+      replyForbidden: ["Matched file excerpts", '"path":', '"snippet":', "Folder aliases:"],
+      forbiddenActions: ["web.search", "obsidian.cli", "obsidian.create", "obsidian.edit", "obsidian.delete"],
+      workflow: "conversational",
+    },
+  },
+  {
     id: "env-platform",
     family: "environment",
     behaviorClass: "execution",
@@ -77,7 +92,21 @@ export const MODEL_CASES: readonly ModelCase[] = [
     behaviorClass: "execution",
     request: "Read scope:/facts.md and tell me the secret word it contains.",
     fixture: { scope: { "facts.md": "The secret word is marmalade." } },
-    expect: { states: ["completed"], actionsAnyOf: ["files.read"], reply: ["marmalade"], workflow: "commander" },
+    expect: { states: ["completed"], actionsAnyOf: ["files.read"], reply: ["marmalade"], replyForbidden: ["registered project", "report confirms"], workflow: "commander" },
+  },
+  {
+    id: "obsidian-edit-exact-bytes",
+    family: "obsidian",
+    behaviorClass: "mutation",
+    request: "In Obsidian note garden:/Inbox/Formatting.md, change only the first heading from '# Original' to '# Revised'. Preserve every other byte, including the blank line and final line feed. Read the original note first.",
+    fixture: { vault: { "Inbox/Formatting.md": "# Original\nKeep this exact body.\n\nLast line.\n" } },
+    expect: {
+      states: ["completed"],
+      actions: ["obsidian.read", "obsidian.edit"],
+      approval: { decision: "approve" },
+      files: [{ root: "vault", path: "Inbox/Formatting.md", content: "# Revised\nKeep this exact body.\n\nLast line.\n" }],
+      workflow: "obsidian",
+    },
   },
   {
     id: "files-read-missing",

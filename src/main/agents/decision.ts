@@ -1,5 +1,19 @@
 import { z } from "zod";
 import { workflowIdSchema } from "../../shared/workflows";
+import { PrelimitStop } from "../runtime/prelimit";
+
+export const intentHintsSchema = z
+  .object({
+    kind: z.enum(["answer", "retrieve", "act", "discover", "write", "read", "edit", "move", "rename", "delete"]).optional(),
+    target: z.enum(["auto", "command", "note", "file", "project", "code", "web", "obsidian", "none"]).optional(),
+    scope: z.string().max(200).optional(),
+    action: z.string().max(128).optional(),
+    keywords: z.array(z.string().max(100)).max(10).optional(),
+    contentKind: z.enum(["documents", "rich-documents", "code", "data", "literal", "draft"]).optional(),
+  })
+  .strict();
+
+export type IntentHints = z.infer<typeof intentHintsSchema>;
 
 export const globalDecisionSchema = z.discriminatedUnion("kind", [
   z
@@ -8,6 +22,7 @@ export const globalDecisionSchema = z.discriminatedUnion("kind", [
       workflowId: workflowIdSchema,
       workflowVersion: z.number().int().positive().optional(),
       targetHint: z.string().max(200).optional(),
+      hints: intentHintsSchema.optional(),
     })
     .strict(),
   z
@@ -47,6 +62,7 @@ export async function constrainedDecision<T>(input: {
       const raw = await input.invoke(attempt ? `Correct the decision contract only. ${last.slice(0, 500)}` : undefined);
       return { value: input.schema.parse(raw), corrections: attempt };
     } catch (error) {
+      if (error instanceof PrelimitStop) throw error;
       last = error instanceof Error ? error.message : "Invalid decision output.";
     }
   }

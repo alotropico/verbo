@@ -1,4 +1,13 @@
 export const IPC_CHANNELS = {
+  modelExchanges: "verbo:diagnostics:modelExchanges",
+  diagnosticsStatus: "verbo:diagnostics:status",
+  diagnosticsConfigure: "verbo:diagnostics:configure",
+  diagnosticsClear: "verbo:diagnostics:clear",
+  diagnosticsChanged: "verbo:diagnostics:changed",
+  runnerInfo: "verbo:runner:info",
+  runnerStart: "verbo:runner:start",
+  runnerSnapshot: "verbo:runner:snapshot",
+  runnerStop: "verbo:runner:stop",
   replyNotification: "verbo:reply:notification",
   commandsReceipt: "verbo:commands:receipt",
   commandsSettings: "verbo:commands:settings",

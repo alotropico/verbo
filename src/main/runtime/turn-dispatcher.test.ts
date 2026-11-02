@@ -38,6 +38,58 @@ function addMessage(
 }
 
 describe("turn dispatcher", () => {
+  it("does not carry an old failure acknowledgement into edited work", () => {
+    const { database, queue } = setup(); addThread(database, "thread-a");
+    const first = queue.enqueue({ threadId: "thread-a", text: "first attempt", branchAnchor: null, source: "typed" });
+    if (!first.ok) throw new Error(first.summary);
+    expect(queue.begin({ queueItemId: first.item.id, threadId: "thread-a", turnId: "first" }).ok).toBe(true);
+    queue.fail("first"); expect(queue.acknowledge(first.item.id).ok).toBe(true);
+    const editing = queue.beginEdit({ id: first.item.id, threadId: "thread-a", revision: first.item.revision, composerText: "", composerRefs: [] });
+    if (!editing.ok) throw new Error(editing.summary);
+    const saved = queue.saveEdit({ id: first.item.id, threadId: "thread-a", revision: editing.item.revision, token: editing.item.editToken!, text: "edited attempt", attachmentRefs: [] });
+    if (!saved.ok) throw new Error(saved.summary);
+    expect(queue.begin({ queueItemId: first.item.id, threadId: "thread-a", turnId: "edited" }).ok).toBe(true);
+    expect(database.prepare("SELECT released FROM queued_turns WHERE id=?").get(first.item.id)?.released).toBe(0);
+  });
+
+  it.each(["running", "interrupted"] as const)("holds a legacy %s row even if an old release flag survived", (status) => {
+    const { database, queue } = setup(); addThread(database, "thread-a");
+    const first = queue.enqueue({ threadId: "thread-a", text: "legacy running work", branchAnchor: null, source: "typed" });
+    if (!first.ok) throw new Error(first.summary);
+    expect(queue.begin({ queueItemId: first.item.id, threadId: "thread-a", turnId: "legacy" }).ok).toBe(true);
+    database.prepare("UPDATE queued_turns SET status=?,released=1 WHERE id=?").run(status, first.item.id);
+    const restarted = createTurnDispatcher(database); restarted.recover();
+    expect(restarted.snapshot("thread-a")).toMatchObject({ hold: true, items: [{ id: first.item.id, status: "interrupted", released: false }] });
+    expect(restarted.claim("thread-a").item).toBeNull();
+  });
+  it("releases only an identified interrupted row, preserving other interruptions and service holds", () => {
+    const { database, queue } = setup();
+    addThread(database, "thread-a"); addThread(database, "thread-b");
+    const first = queue.enqueue({ threadId: "thread-a", text: "first", branchAnchor: null, source: "typed" });
+    if (!first.ok) throw new Error(first.summary);
+    expect(queue.begin({ queueItemId: first.item.id, threadId: "thread-a", turnId: "first-turn" }).ok).toBe(true);
+    const afterFirst = createTurnDispatcher(database); afterFirst.recover();
+    const second = afterFirst.enqueue({ threadId: "thread-b", text: "second", branchAnchor: null, source: "typed" });
+    if (!second.ok) throw new Error(second.summary);
+    expect(afterFirst.begin({ queueItemId: second.item.id, threadId: "thread-b", turnId: "second-turn" }).ok).toBe(true);
+    const restarted = createTurnDispatcher(database); restarted.recover();
+    restarted.setServiceHold("Response persistence failed");
+    expect(restarted.releaseInterrupted({ queueItemId: first.item.id, threadId: "thread-b", turnId: "first-turn" })).toBe(false);
+    expect(restarted.releaseInterrupted({ queueItemId: first.item.id, threadId: "thread-a", turnId: "foreign-turn" })).toBe(false);
+    expect(restarted.releaseInterrupted({ queueItemId: first.item.id, threadId: "thread-a", turnId: "first-turn" })).toBe(true);
+    expect(restarted.snapshot("thread-b")).toMatchObject({ hold: true, serviceHold: "Response persistence failed" });
+    expect(restarted.snapshot("thread-b").items[0]?.status).toBe("interrupted");
+    expect(restarted.releaseInterrupted({ queueItemId: first.item.id, threadId: "thread-a", turnId: "first-turn" })).toBe(false);
+    expect(restarted.releaseInterrupted({ queueItemId: second.item.id, threadId: "thread-b", turnId: "second-turn" })).toBe(true);
+    expect(restarted.snapshot("thread-a")).toMatchObject({ hold: false, serviceHold: "Response persistence failed", items: [] });
+    const next = restarted.enqueue({ threadId: "thread-a", text: "next", branchAnchor: null, source: "typed" });
+    if (!next.ok) throw new Error(next.summary);
+    expect(next.start).toBe(false);
+    expect(restarted.releaseInterrupted({ queueItemId: next.item.id, threadId: "thread-a", turnId: "never-started" })).toBe(false);
+    expect(restarted.claim("thread-a").item).toBeNull();
+    restarted.setServiceHold(null);
+    expect(restarted.claim("thread-a").item?.id).toBe(next.item.id);
+  });
   it("runs two follow-ups FIFO and keeps a single slot", () => {
     const { database, queue } = setup();
     addThread(database, "thread-a");

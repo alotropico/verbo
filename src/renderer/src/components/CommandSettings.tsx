@@ -1,6 +1,7 @@
 import { useSettingsSession } from "@/hooks/settings-session-context";
 import { useSettingsDraft } from "@/hooks/use-settings-draft";
-import { Group, NavLink, Stack, Text } from "@mantine/core";
+import { useSettingsResource } from "@/hooks/use-settings-resource";
+import { Button, Group, NavLink, Stack, Text } from "@mantine/core";
 import { useLocalStorage } from "@mantine/hooks";
 import { type CommandSettings as CommandSettingsData } from "@shared/commands";
 import {
@@ -15,10 +16,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  useCallback,
   useEffect,
   useRef,
-  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -50,7 +49,10 @@ export function CommandSettings({
   history?: ReactNode;
   files?: ReactNode;
 }): ReactElement {
-  const [data, setData] = useState<CommandSettingsData | null>(null);
+  const { data, error, reload: load } = useSettingsResource<CommandSettingsData>(
+    "commands/catalogue",
+    () => window.verbo.commands.settings(),
+  );
   const { module: selected, selectModule } = useSettingsNavigation();
   const session = useSettingsSession();
   const [epochs, setEpochs] = useSettingsDraft<Record<string, number>>(
@@ -60,7 +62,6 @@ export function CommandSettings({
   const resetAliases = async (ids: string[]): Promise<void> => {
     for (const id of ids) await session.resetAutosaves(`command-alias/${id}/`);
   };
-  const [error, setError] = useSettingsDraft("commands/error", "");
   const [settingsOpen, setSettingsOpen] = useLocalStorage({
     key: "verbo:command-settings:settings-open",
     defaultValue: true,
@@ -72,18 +73,6 @@ export function CommandSettings({
     getInitialValueInEffect: false,
   });
   const contentRef = useRef<HTMLDivElement>(null);
-  const load = useCallback(async (): Promise<void> => {
-    await window.verbo.commands
-      .settings()
-      .then((next) => {
-        setData(next);
-        setError("");
-      })
-      .catch(() => setError("Commands could not be loaded."));
-  }, [setData, setError]);
-  useEffect(() => {
-    void load();
-  }, [load]);
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
   }, [selected]);
@@ -149,7 +138,8 @@ export function CommandSettings({
       <div ref={contentRef} className={styles.commandsContent}>
         {error ? (
           <StatusMessage display="outline" size="sm" tone="error">
-            {error}
+            Commands could not be loaded.
+            <Button variant="subtle" size="xs" onClick={() => void load()}>Retry loading commands</Button>
           </StatusMessage>
         ) : null}
         <Stack

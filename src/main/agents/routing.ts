@@ -2,7 +2,11 @@ import { prepareInvocation, type PreparedPackage } from "./preparation";
 import type { ProjectRoutingProjection } from "./preparation/project-projector";
 import type { ChatSettings } from "../../shared/config";
 import type { ExecutionSummary } from "../../shared/workflows";
-import type { FolderCard, RoutingInventory } from "../files/routing-inventory";
+import {
+  isSemanticVaultAlias,
+  type FolderCard,
+  type RoutingInventory,
+} from "../files/routing-inventory";
 import type { CapabilityRegistry } from "../capabilities/registry";
 import type { RequestGate } from "../runtime/request-gate";
 import type { createWorkflowRegistry } from "../workflows/registry";
@@ -10,24 +14,55 @@ import type { ContextSource } from "./cts";
 import { constrainedDecision, globalDecisionSchema, type GlobalDecision } from "./decision";
 import { invokeAgent, type TurnBudget } from "./invoke";
 
+const SEMANTIC_DEFAULT_FOLDER_ALIASES = new Set([
+  "default folder",
+  "my default folder",
+  "default save folder",
+]);
+
+function isSemanticDefaultFolderAlias(hint?: string | null): boolean {
+  if (!hint) return false;
+  return SEMANTIC_DEFAULT_FOLDER_ALIASES.has(
+    hint.trim().toLowerCase().replace(/:$/u, "").replace(/\s+/gu, " "),
+  );
+}
+
+const VAULT_REQUEST_PHRASE =
+  /\b(?:in my vault|in my obsidian|in my notes|my obsidian vault|my vault|in the vault|into my vault|into my obsidian)\b/iu;
+
 export function bindVaultRouting(
   value: import("./decision").GlobalDecision,
   request: string,
   inventory: RoutingInventory,
 ): import("./decision").GlobalDecision {
-  if (value.kind !== "new" || value.workflowId !== "obsidian") return value;
+  if (value.kind !== "new") return value;
   const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
-  if (vaults.length === 1) return { ...value, targetHint: vaults[0]!.id };
-  if (vaults.length < 2) return value;
+  if (value.workflowId !== "obsidian") {
+    if (
+      !value.targetHint &&
+      vaults.length === 1 &&
+      (VAULT_REQUEST_PHRASE.test(request) ||
+        isSemanticVaultAlias(value.hints?.scope))
+    ) {
+      return { ...value, targetHint: vaults[0]!.id };
+    }
+    return value;
+  }
   const named = vaults.filter((vault) =>
     [vault.id, ...vault.aliases].some((alias) => {
       const escaped = alias.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
       return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "iu").test(request);
     }),
   );
-  return named.length === 1
-    ? { ...value, targetHint: named[0]!.id }
-    : {
+  if (named.length === 1) return { ...value, targetHint: named[0]!.id };
+  if (named.length === 0 && value.targetHint) {
+    const selected = resolveFolderHint(value.targetHint, vaults);
+    if (selected) return { ...value, targetHint: selected };
+    if (!isSemanticVaultAlias(value.targetHint)) return value;
+  }
+  if (vaults.length === 1) return { ...value, targetHint: vaults[0]!.id };
+  if (vaults.length < 2) return value;
+  return {
         kind: "clarify",
         question: `Which vault should I use? Available vaults: ${vaults.map((vault) => vault.aliases[0] ?? vault.id).join(", ")}.`,
       };
@@ -67,6 +102,14 @@ export function resolveFolderHint(hint: string, folders: readonly FolderCard[]):
   );
   if (exact.length === 1) return exact[0]!.id;
   if (exact.length > 1) return undefined;
+  if (isSemanticVaultAlias(text)) {
+    const vaults = folders.filter((folder) => folder.kind === "obsidian");
+    return vaults.length === 1 ? vaults[0]!.id : undefined;
+  }
+  if (isSemanticDefaultFolderAlias(text)) {
+    const defaults = folders.filter((folder) => folder.defaultSave);
+    return defaults.length === 1 ? defaults[0]!.id : undefined;
+  }
   return uniqueFolders([...foldersNamedByAliases(hint, folders), ...foldersNamedByDirectories(hint, folders)])?.id;
 }
 
@@ -175,6 +218,15 @@ export function bindFolderDecision(
     if (resolved) output = { ...output, targetHint: resolved };
     else {
       const hintText = output.targetHint.trim().toLowerCase().replace(/:$/u, "");
+      if (isSemanticVaultAlias(hintText)) {
+        const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
+        if (vaults.length > 1) {
+          return {
+            kind: "clarify",
+            question: `Which vault should I use? Available vaults: ${vaults.map((vault) => vault.aliases[0] ?? vault.id).join(", ")}.`,
+          };
+        }
+      }
       const matches = inventory.folders.filter(
         (folder) => folder.id.toLowerCase() === hintText || folder.aliases.some((alias) => alias.toLowerCase() === hintText),
       );
@@ -198,6 +250,7 @@ export function bindFolderDecision(
           kind: "new",
           workflowId: output.workflowId,
           ...(output.workflowVersion ? { workflowVersion: output.workflowVersion } : {}),
+          ...(output.hints ? { hints: output.hints } : {}),
         };
       } else if (projects.unavailable || !projects.projection || !projects.projection.complete || inventory.truncated) {
         // Discovery was partial or unavailable: the hint might name something not shown. Do not guess either way.
@@ -213,6 +266,7 @@ export function bindFolderDecision(
           kind: "new",
           workflowId: output.workflowId,
           ...(output.workflowVersion ? { workflowVersion: output.workflowVersion } : {}),
+          ...(output.hints ? { hints: output.hints } : {}),
         };
       }
     }
@@ -282,18 +336,22 @@ export async function routeGlobalRequest(input: {
         },
         gate: input.gate,
         budget: input.budget,
-        model: async (messages, hooks, invocation) => {
-          input.onInferenceStart?.();
-          const { streamOllamaTurn } = await import("../services/ollama-turn-stream");
-          const { toOllamaMessages } = await import("../runtime/ollama-wire");
-          return streamOllamaTurn(
-            toOllamaMessages(messages),
-            { ...input.configured, think: false, temperature: 0 },
-            hooks.signal ?? input.budget.signal,
-            hooks.onText,
-            invocation,
-          );
-        },
+        ...(input.onInferenceStart
+          ? {
+              model: async (messages, hooks, invocation) => {
+                input.onInferenceStart?.();
+                const { streamOllamaTurn } = await import("../services/ollama-turn-stream");
+                const { toOllamaMessages } = await import("../runtime/ollama-wire");
+                return streamOllamaTurn(
+                  toOllamaMessages(messages),
+                  { ...input.configured, think: false, temperature: 0 },
+                  hooks.signal ?? input.budget.signal,
+                  hooks.onText,
+                  invocation,
+                );
+              },
+            }
+          : {}),
       });
       if (input.queuedInterruption && result.output.kind === "resume")
         throw new Error("Preexisting queued input cannot answer a pending execution.");

@@ -26,6 +26,7 @@ import {
 } from "@shared/touched-files";
 import { StatusMessage } from "@/components/StatusMessage";
 import { notify } from "@/lib/notify";
+import { inlineAttachmentPreview } from "@/runtime/attachment-preview";
 import {
   CollapsibleRoot,
   CollapsibleTrigger,
@@ -217,6 +218,7 @@ export function TouchedFiles(): ReactElement | null {
       })
       .catch(() => notify({ message: "File action failed.", tone: "error" }));
   };
+  const preview = inlineAttachmentPreview(entries.length);
   const renderRows = (start: number, end: number): ReactElement[] =>
     entries.slice(start, end).map((entry) =>
       "resource" in entry ? (
@@ -243,7 +245,7 @@ export function TouchedFiles(): ReactElement | null {
           <Text size="xs" fw={500} c="dimmed">
             Attachments · {entries.length}
           </Text>
-          {entries.length > 4 ? (
+          {preview.seeAll ? (
             <Button
               size="compact-xs"
               variant="subtle"
@@ -263,7 +265,7 @@ export function TouchedFiles(): ReactElement | null {
           Loading operation details…
         </StatusMessage>
       ) : null}
-      {renderRows(0, 4)}
+      {renderRows(0, preview.visible)}
       <Modal
         opened={showAll}
         onClose={() => setShowAll(false)}

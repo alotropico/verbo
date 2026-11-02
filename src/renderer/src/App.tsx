@@ -1,10 +1,7 @@
 import { useSettingsNavigation } from "@/components/settings-navigation-context";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/assistant-ui/elements/threadlist-sidebar.aui";
-import {
-  ChatSelectionBar,
-  ChatSelectionProvider,
-} from "@/components/ChatSelection";
+import { ChatSelectionBar, ChatSelectionProvider } from "@/components/ChatSelection";
 import { QueueLifecycleProvider } from "@/components/QueueSidebar";
 import { VoiceSessionProvider } from "@/components/VoiceSession";
 import { ServiceControls } from "@/components/ServiceControls";
@@ -21,6 +18,7 @@ import { ConfirmationProvider } from "@/components/ConfirmationProvider";
 import { SettingsNavigationProvider } from "@/components/settings-navigation";
 import { SettingsPage } from "@/components/SettingsPanel";
 import styles from "./App.module.css";
+import { VisualRunner } from "./components/VisualRunner";
 
 function currentThreadTitle(state: AssistantState): string {
   const items = state.threads.threadItems;
@@ -32,9 +30,7 @@ function currentThreadTitle(state: AssistantState): string {
   const title = current.title?.trim() ?? "";
   const placeholder = chatPlaceholderTitle(current.id);
   const requested = title.length > 0 && title !== placeholder;
-  const isNewChat =
-    state.thread.messages.length === 0 &&
-    (!state.thread.isLoading || state.threads.isLoading);
+  const isNewChat = state.thread.messages.length === 0 && (!state.thread.isLoading || state.threads.isLoading);
 
   if (isNewChat && !requested) return "";
   return requested ? title : placeholder;
@@ -105,11 +101,7 @@ function VerboShell(): ReactElement {
         <AppShell.Main className={styles.inset}>
           <header className={styles.header} data-window-chrome>
             {showHeaderToggle ? (
-              <ActionIcon
-                variant="transparent"
-                aria-label="Toggle Sidebar"
-                onClick={toggleSidebar}
-              >
+              <ActionIcon variant="transparent" aria-label="Toggle Sidebar" onClick={toggleSidebar}>
                 <PanelLeftIcon size={18} />
               </ActionIcon>
             ) : null}
@@ -139,9 +131,13 @@ export default function App(): ReactElement {
   return (
     <VerboRuntimeProvider>
       <ConfirmationProvider>
-        <SettingsNavigationProvider>
-          <VerboShell />
-        </SettingsNavigationProvider>
+        {window.verbo.runner.available ? (
+          <VisualRunner />
+        ) : (
+          <SettingsNavigationProvider>
+            <VerboShell />
+          </SettingsNavigationProvider>
+        )}
       </ConfirmationProvider>
     </VerboRuntimeProvider>
   );

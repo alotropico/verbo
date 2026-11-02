@@ -7,10 +7,9 @@ export default defineConfig({
     environment: "node",
     setupFiles: ["src/main/test-support/alo-fixture.ts"],
     include: ["src/**/*.test.ts", "scripts/**/*.test.mjs"],
-    // Many suites spawn real Alo and service child processes. Unbounded workers starve them (their startup
-    // alone costs ~0.6 s) and produce timeouts that pass in isolation. Six workers still overrun the
-    // cold folder-import fixture's 20 s limit under background inference; bound contention, not timeouts.
-    maxWorkers: 4,
+    // Suites spawn many real owner/service processes. Four workers reproduce bridge and folder-import
+    // timeouts even outside the sandbox. Serialize by default without increasing operation/test timeouts.
+    maxWorkers: 1,
   },
   resolve: {
     alias: {

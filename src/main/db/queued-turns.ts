@@ -33,6 +33,7 @@ export type QueuedTurnStore = {
     released?: boolean,
   ): boolean;
   acknowledge(id: string, now: number): boolean;
+  releaseInterrupted(input: { id: string; threadId: string; turnId: string }, now: number): boolean;
   rebind(id: string, anchor: string | null, now: number): boolean;
   sendAgain(id: string, now: number): boolean;
   cancel(id: string, now: number, allowed: readonly QueueStatus[]): boolean;
@@ -155,7 +156,7 @@ export function createQueuedTurnStore(database: DatabaseSync): QueuedTurnStore {
       .prepare(
         `SELECT ${COLUMNS} FROM queued_turns
          WHERE status IN ${OPEN_STATUSES}
-           AND NOT (status = 'failed' AND released = 1)
+           AND NOT (status IN ('failed', 'interrupted') AND released = 1)
          ORDER BY sequence ASC, created_at ASC`,
       )
       .all() as TurnRow[];
@@ -232,7 +233,7 @@ export function createQueuedTurnStore(database: DatabaseSync): QueuedTurnStore {
       const row = database
         .prepare(
           `SELECT 1 AS present FROM queued_turns
-           WHERE status = 'interrupted' LIMIT 1`,
+           WHERE status = 'interrupted' AND released = 0 LIMIT 1`,
         )
         .get() as { present: number } | undefined;
       return row !== undefined;
@@ -309,8 +310,8 @@ export function createQueuedTurnStore(database: DatabaseSync): QueuedTurnStore {
       const result = database
         .prepare(
           `UPDATE queued_turns
-           SET status = 'interrupted', updated_at = ?
-           WHERE status IN ('running', 'awaiting_approval')`,
+           SET status = 'interrupted', released = 0, updated_at = ?
+           WHERE status IN ('running', 'awaiting_approval', 'interrupted')`,
         )
         .run(now);
       return Number(result.changes);
@@ -319,7 +320,7 @@ export function createQueuedTurnStore(database: DatabaseSync): QueuedTurnStore {
       const result = database
         .prepare(
           `UPDATE queued_turns
-           SET status = 'running', turn_id = ?, updated_at = ?
+           SET status = 'running', released = 0, turn_id = ?, updated_at = ?
            WHERE id = ? AND status = 'queued'`,
         )
         .run(turnId, now, id);
@@ -347,6 +348,15 @@ export function createQueuedTurnStore(database: DatabaseSync): QueuedTurnStore {
            WHERE id = ? AND status = 'failed' AND released = 0`,
         )
         .run(now, id);
+      return result.changes === 1;
+    },
+    releaseInterrupted(input, now): boolean {
+      const result = database
+        .prepare(
+          `UPDATE queued_turns SET released = 1, updated_at = ?
+           WHERE id = ? AND thread_id = ? AND turn_id = ? AND status = 'interrupted' AND released = 0`,
+        )
+        .run(now, input.id, input.threadId, input.turnId);
       return result.changes === 1;
     },
     rebind(id: string, anchor: string | null, now: number): boolean {

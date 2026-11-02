@@ -22,15 +22,29 @@ const toolParameters: Record<
 > = {
   "capabilities.search": {
     description:
-      "Search ids, descriptions, syntax, and aliases. Returns id, kind, syntax, example, description. example is a valid invoke. If one match syntax covers the target, invoke it next. Do not describe or list first.",
+      "Discover commands or search permitted local content, explicit source code, or public web leads. Command results suggest actions.invoke with known values and list missing arguments; examples are illustrative. Unqualified searches only inspect the catalog. Set target and scope for retrieval; never send private-scope questions to the web.",
     parameters: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description:
-            "Text to find in command ids, descriptions, syntax, and aliases.",
+          description: "Command phrase or content search terms.",
         },
+        target: { type: "string", enum: ["auto", "command", "note", "file", "project", "code", "web", "obsidian"] },
+        scope: { type: "string", description: "Registered folder/vault alias; omit only when a unique/default scope resolves it." },
+        operation: { type: "string", enum: ["find", "enumerate", "discover"] },
+        profile: { type: "string", enum: ["documents", "rich-documents", "code", "data"] },
+        entity: {
+          type: "object",
+          properties: { kind: { type: "string" }, role: { type: "string", enum: ["entity", "template", "schema", "document", "any"] } },
+          additionalProperties: false,
+        },
+        args: { type: "object", description: "Known command arguments supplied by this request; never copy catalog example values." },
+        hints: {
+          type: "object", properties: { action: { type: "string" }, keywords: { type: "array", items: { type: "string" } } },
+          additionalProperties: false,
+        },
+        cursor: { type: "string" },
       },
       required: ["query"],
     },

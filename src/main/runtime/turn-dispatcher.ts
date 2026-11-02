@@ -48,6 +48,7 @@ export type TurnDispatcher = {
   cancelIfRunning(turnId: string): void;
   awaitApproval(turnId: string): void;
   settleApproval(turnId: string): void;
+  releaseInterrupted(input: { queueItemId: string; threadId: string; turnId: string }): boolean;
   activeTurn(): { turnId: string; phase: Slot["phase"] } | null;
   setServiceHold(message: string | null): void;
   setOnPromoted(handler: ((item: QueuedTurn) => void) | null): void;
@@ -321,6 +322,14 @@ export function createTurnDispatcher(
       }
       slot = { ...slot, phase: "running" };
       changed();
+    },
+    releaseInterrupted(input): boolean {
+      if (!store.releaseInterrupted({ id: input.queueItemId, threadId: input.threadId, turnId: input.turnId }, Date.now())) return false;
+      // A reviewed, durably projected turn can leave the queue without pretending its workflow completed.
+      if (hold) hold = store.hasInterrupted();
+      changed();
+      promote();
+      return true;
     },
     activeTurn(): { turnId: string; phase: Slot["phase"] } | null {
       if (!slot?.turnId || slot.phase === "reserved") return null;

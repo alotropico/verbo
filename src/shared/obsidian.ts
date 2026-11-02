@@ -37,13 +37,28 @@ export const obsidianCreateSchema = obsidianTargetSchema
   })
   .strict()
   .refine(
-    (value) =>
-      (value.content === undefined) !== (value.contentRef === undefined),
-    "Supply content or contentRef.",
+    (value) => !(value.content !== undefined && value.contentRef !== undefined),
+    "Mutually exclusive parameters: supply either content (inline UTF-8 text) or contentRef (retained attachment UUID), never both. Omit content when passing contentRef.",
+  )
+  .refine(
+    (value) => value.content !== undefined || value.contentRef !== undefined,
+    "Supply content or contentRef: pass either content (inline UTF-8 text) or contentRef (retained attachment UUID).",
   );
-export const obsidianEditSchema = obsidianCreateSchema
-  .safeExtend({ revision: z.string().length(64) })
-  .strict();
+export const obsidianEditSchema = obsidianTargetSchema
+  .extend({
+    content: z.string().max(24000).optional(),
+    contentRef: z.string().uuid().optional(),
+    revision: z.string().length(64),
+  })
+  .strict()
+  .refine(
+    (value) => !(value.content !== undefined && value.contentRef !== undefined),
+    "Mutually exclusive parameters: supply either content (inline UTF-8 text) or contentRef (retained attachment UUID), never both. Omit content when passing contentRef.",
+  )
+  .refine(
+    (value) => value.content !== undefined || value.contentRef !== undefined,
+    "Supply content or contentRef: pass either content (inline UTF-8 text) or contentRef (retained attachment UUID).",
+  );
 export const obsidianTransferSchema = obsidianTargetSchema
   .extend({ to: notePathSchema, revision: z.string().length(64).optional() })
   .strict();

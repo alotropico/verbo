@@ -78,17 +78,23 @@ Each module has **Other settings** and **Commands** disclosures. Other settings 
 
 ### Model settings and status
 
+Model settings tune thinking, temperature and context size independently for each inference role. The role selector is populated from persisted role configuration, including custom profiles; workflow permissions and agent identity remain enforced by the backend. Existing global values provide migration defaults for older settings files.
+
+The Diagnostics section defaults to 7 days and 500 MB of detailed diagnostic payloads. Credentials are redacted and image payloads omitted; ordinary private messages and note text remain sensitive local data. An explicit switch enables exact recording for 15 minutes. Exact records follow the same retention policy, while standard inspector views and exports remain redacted. Automatic cleanup and **Clear saved diagnostics** preserve conversations, compact execution stories, core turn history, and active runs. The payload limit is independent of the SQLite file's allocated size; deleted space is reusable.
+
+`npm run test:diagnostics` runs the targeted privacy, cleanup, context-accounting, argument-provenance and inspector/export regressions in one command. It is a headless subset; `npm test` remains the complete suite.
+
 Settings → Commands contains module aliases and protected descriptor details. Project preferences select a registered default application and ordered favorites. Application registration explicitly trusts an existing Windows executable, with fixed argument templates and working-directory rules. `projects.open` resolves the project and applications before requesting one grouped approval; launch receipts report successful OS spawning, without asserting that a GUI finished loading.
 
-Alo owns 45 retained commands across seven modules. Verbo forwards discovery, invocation, settings and approvals through a typed one-shot subprocess bridge. Web commands and their browser worker have been removed.
+Alo owns the registered domain commands, including bounded Web search/page reading and permission-gated CLI inspection. Verbo forwards discovery, invocation, settings and approvals through a typed one-shot subprocess bridge. Process control remains disabled pending its approval-gated lifecycle implementation.
 
 Settings is a centered workspace, capped at 1200 px, with Model, Memory, Files, Listening, Speech, and Commands tabs. Changes save automatically. Only the active tab and command module render; draft edits and save feedback survive navigation within the current window. No chat appears active while Settings is open. The arrow beside its title returns to the previously selected chat.
 
 | Setting        | Default             | Behavior                                                                                             |
 | -------------- | ------------------- | ---------------------------------------------------------------------------------------------------- |
 | Model          | `qwen3.5:4b-q4_K_M` | Installed Ollama tags only. The control lists models that are already present.                       |
-| Thinking mode  | On                  | Sends the `think` option to Ollama. Support depends on the model.                                    |
-| Temperature    | `0.4`               | Slider from `0` to `1` in steps of `0.1`. A saved value above `1` is kept until you save the slider. |
+| Thinking mode  | Role-specific       | Conversation initially follows the saved preference; other built-in roles default to Off.          |
+| Temperature    | Role-specific       | Independent sliders from `0` to `2` in steps of `0.1`.                                              |
 | Context window | `8192`              | Presets from `2048` to `131072`. Larger windows need more memory.                                    |
 | Keep alive     | `5m`                | Sent to Ollama as `keep_alive`. The form keeps the stored value.                                     |
 
@@ -288,7 +294,8 @@ src/renderer/src/
 | `pnpm voice:start`  | Start the voice service, or leave a compatible one running.                                     |
 | `pnpm voice:test`   | Run the voice-service pytest suite.                                                             |
 | `pnpm typecheck`    | Check the main/preload and renderer TypeScript projects.                                        |
-| `pnpm test`         | Run Vitest tests.                                                                               |
+| `pnpm test`         | Run Vitest tests serially with an isolated physical temp directory.                             |
+| `pnpm verify:quick` | Check runtime prerequisites and selected deterministic integrations; save a local scorecard.    |
 | `pnpm lint`         | Run repository-wide ESLint.                                                                     |
 | `pnpm format`       | Format the repository with Prettier. This writes files.                                         |
 | `pnpm build`        | Type-check and produce application bundles in `out/`.                                           |
@@ -298,5 +305,9 @@ src/renderer/src/
 | `pnpm build:linux`  | Build and package for Linux.                                                                    |
 
 Vitest covers the app contracts: history, queue, files, voice policy, and the Ollama wire. Pytest covers the voice service. UI behavior still needs a pass in the Electron window, because a browser tab has no preload bridge.
+
+`pnpm test -- <test-file>` forwards filters and Vitest options. The test launcher gives the parent and child processes one physical temporary root and removes it after Vitest exits. The default single worker bounds contention between real Alo/service subprocesses without increasing their timeouts.
+
+`pnpm verify:quick` requires standalone Node 24 or newer, native atomic rename and junction support, the built sibling Alo entry, and a matching prepared bundle. It runs file creation/approval, owner settings, folder import, bridge, autosave and state-contract checks with live model tests disabled. JSON and Markdown scorecards under `.tmp/records/` retain source hashes, commits, commands, counts and evidence paths. A missing prerequisite, failed test, missing report or source change during the run exits unsuccessfully. This subset does not establish full release acceptance. Runtime preparation remains an explicit `pnpm alo:prepare` step.
 
 Packaging output goes to `dist/`. [electron-builder.yml](electron-builder.yml) still contains template product names and publishing metadata, and its macOS configuration references `build/entitlements.mac.plist`, which is not included in this checkout. Configure these details and provide the required resources before distributing a release. Packaged apps expect an available Ollama server, an installed model, and the speech assets beside the voice service. The automatic server launcher belongs to the development script.

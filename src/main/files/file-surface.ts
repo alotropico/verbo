@@ -5,7 +5,7 @@ import type {
   FileSurfaceResult,
 } from "../../shared/file-surface";
 import { FILE_MUTATION_LIMITS } from "../../shared/file-mutation";
-import type { FileGrantRecord, FileScopeRecord } from "../../shared/files";
+import { displayFinalPath, type FileGrantRecord, type FileScopeRecord } from "../../shared/files";
 import { resolveFileReference } from "./path-policy";
 
 const actor: ActorKind = "ui";
@@ -65,10 +65,10 @@ export async function performFileSurface(input: {
   }
   try {
     if (input.intent === "reveal") {
-      input.showItemInFolder(resolved.path.absolute);
+      input.showItemInFolder(displayFinalPath(resolved.path.absolute));
       return { ok: true };
     }
-    const error = await input.openPath(resolved.path.absolute);
+    const error = await input.openPath(displayFinalPath(resolved.path.absolute));
     if (error) return failure("open_failed", error.slice(0, 300));
     return { ok: true };
   } catch {

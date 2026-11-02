@@ -1,10 +1,20 @@
 import type { FileScopeRecord } from "../../shared/files";
 import type { PendingQuestion } from "../../shared/workflows";
+import { isSemanticVaultAlias } from "../files/routing-inventory";
+
+export type TargetResolutionProvenance =
+  | "explicit"
+  | "alias"
+  | "context"
+  | "default"
+  | "unique-kind";
 
 export type WorkflowTargetSnapshot = Pick<
   FileScopeRecord,
   "id" | "path" | "kind" | "read" | "write"
->;
+> & {
+  resolvedBy?: TargetResolutionProvenance;
+};
 
 export function resolveWorkflowTarget(input: {
   scopes: FileScopeRecord[];
@@ -49,12 +59,11 @@ export function resolveWorkflowTarget(input: {
       kind: scope.kind,
       read: scope.read,
       write: scope.write,
+      ...(prior.resolvedBy ? { resolvedBy: prior.resolvedBy } : {}),
     };
     if (
-      Object.keys(snapshot).some(
-        (key) =>
-          prior[key as keyof WorkflowTargetSnapshot] !==
-          snapshot[key as keyof WorkflowTargetSnapshot],
+      (["id", "path", "kind", "read", "write"] as const).some(
+        (key) => prior[key] !== snapshot[key],
       )
     ) {
       return question(
@@ -68,8 +77,9 @@ export function resolveWorkflowTarget(input: {
   if (!input.vault && !hint) return {};
 
   let scope: FileScopeRecord | undefined;
+  let resolvedBy: TargetResolutionProvenance | undefined;
   if (hint) {
-    const text = hint.trim().toLowerCase();
+    const text = hint.trim().toLowerCase().replace(/:$/u, "");
     const matching = candidates.filter(
       (entry) =>
         entry.id.toLowerCase() === text ||
@@ -80,9 +90,23 @@ export function resolveWorkflowTarget(input: {
         `The ${input.vault ? "vault" : "folder"} name '${hint}' is ambiguous. Choose between: ${matching.map((e) => e.alias).join(", ")}.`,
       );
     }
-    scope = matching[0];
+    if (matching.length === 1) {
+      scope = matching[0];
+      resolvedBy =
+        scope && scope.id.toLowerCase() === text ? "explicit" : "alias";
+    } else if (isSemanticVaultAlias(text)) {
+      const vaults = candidates.filter((entry) => entry.kind === "obsidian");
+      if (vaults.length > 1) {
+        return question(
+          `Which vault should I use: ${vaults.map((e) => e.alias).join(", ")}?`,
+        );
+      }
+      scope = vaults[0];
+      if (scope) resolvedBy = "unique-kind";
+    }
   } else if (candidates.length === 1) {
     scope = candidates[0];
+    resolvedBy = "unique-kind";
   }
 
   if (!scope) {
@@ -97,6 +121,7 @@ export function resolveWorkflowTarget(input: {
     kind: scope.kind,
     read: scope.read,
     write: scope.write,
+    ...(resolvedBy ? { resolvedBy } : {}),
   };
   return { scope, snapshot };
 }

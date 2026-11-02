@@ -151,7 +151,7 @@ describe.skipIf(!pythonAvailable)("production web lifecycle: on-demand start thr
     expect(starts).toBe(1);
     const calls = host!.calls();
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ query: "Verbo documentation", engines: ["duckduckgo", "wikipedia"], timeout_ms: 4000 });
+    expect(calls[0]).toMatchObject({ query: "Verbo documentation", engines: ["duckduckgo"], timeout_ms: 4000 });
     const toolResult = fixture.events.find(
       (event) => event.type === "tool_result" && event.name === "actions.invoke" && event.result.action === "web.search",
     );

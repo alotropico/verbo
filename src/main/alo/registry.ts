@@ -10,8 +10,9 @@ import type { CapabilityRegistry } from "../capabilities/registry";
 import { createAssetStore } from "../files/asset-store";
 import { modelSupportsVision } from "../runtime/model-vision";
 import { loadSettings } from "../services/settings-store";
-import { aloCall, aloCallSync } from "./client";
+import { aloCall, aloCallSync, reportAloFailure } from "./client";
 import { aloContext } from "./context";
+import { captureCommand, recordCommandResolution } from "../runtime/model-exchange";
 
 type Settings = Pick<CommandSettings, "metadata" | "nodes" | "defaults" | "entries">;
 const admissionSchema = z.discriminatedUnion("ok", [
@@ -45,7 +46,11 @@ function readCommandSettings(): Settings {
  * synchronous Alo processes per load; the result has the same shape and contents.
  */
 export function readCommandSettingsSnapshot(): Settings {
-  const settings = readCommandSettings();
+  return commandSettingsSnapshot(readCommandSettings());
+}
+
+export function commandSettingsSnapshot(raw: unknown): Settings {
+  const settings = settingsSchema.parse(raw) as Settings;
   return {
     metadata: settings.metadata,
     nodes: settings.nodes,
@@ -94,166 +99,172 @@ export function createAloRegistry(
           }
         : (catalog("describe", { ids }) as ReturnType<CapabilityRegistry["describe"]>),
     invoke: (name, args, context) =>
-      withInvocation(context.invocation, async (): Promise<ActionResult> => {
-        if (context.signal?.aborted)
-          return {
-            action: name,
-            status: "cancelled",
-            summary: "Operation cancelled.",
-          };
-        let admitted: z.infer<typeof admissionSchema>;
-        try {
-          admitted = admissionSchema.parse(
-            aloCallSync({
-              method: "catalog",
-              args: { operation: "admit", name, args },
-              context: aloContext(context, database, args),
-            }),
-          );
-        } catch {
-          return {
-            action: name,
-            status: "error",
-            code: "alo_unavailable",
-            summary: "Alo could not validate the command. No effect was dispatched.",
-          };
-        }
-        if (!admitted.ok) return admitted.result;
-        // Only a referenced, verified app upload crosses the ownership boundary.
-        if (database && typeof admitted.args.contentRef === "string") {
-          const ref = admitted.args.contentRef;
-          const upload = database.prepare("SELECT name FROM attachments WHERE id=? AND thread_id=?").get(ref, context.threadId);
-          if (upload) {
-            try {
-              const text = createAssetStore(database, attachmentsDir ?? join(app.getPath("userData"), "attachments")).text(
-                context.threadId,
-                ref,
-              );
-              if (text === null)
+      withInvocation(context.invocation, () =>
+        captureCommand(name, args, async (): Promise<ActionResult> => {
+          if (context.signal?.aborted)
+            return {
+              action: name,
+              status: "cancelled",
+              summary: "Operation cancelled.",
+            };
+          let admitted: z.infer<typeof admissionSchema>;
+          try {
+            admitted = admissionSchema.parse(
+              aloCallSync({
+                method: "catalog",
+                args: { operation: "admit", name, args },
+                context: aloContext(context, database, args),
+              }),
+            );
+          } catch (error) {
+            reportAloFailure(error);
+            return {
+              action: name,
+              status: "error",
+              code: "alo_unavailable",
+              summary: "Alo could not validate the command. No effect was dispatched.",
+            };
+          }
+          recordCommandResolution({ toolCallId: context.toolCallId, submitted: { name, args },
+            ...(admitted.ok ? { resolved: { name: admitted.name, args: admitted.args } } : { deniedCode: admitted.result.code }) });
+          if (!admitted.ok) return admitted.result;
+          // Only a referenced, verified app upload crosses the ownership boundary.
+          if (database && typeof admitted.args.contentRef === "string") {
+            const ref = admitted.args.contentRef;
+            const upload = database.prepare("SELECT name FROM attachments WHERE id=? AND thread_id=?").get(ref, context.threadId);
+            if (upload) {
+              try {
+                const text = createAssetStore(database, attachmentsDir ?? join(app.getPath("userData"), "attachments")).text(
+                  context.threadId,
+                  ref,
+                );
+                if (text === null)
+                  return {
+                    action: admitted.name,
+                    status: "error",
+                    code: "missing_content",
+                    summary: "The referenced upload is unavailable.",
+                  };
+                aloCallSync({
+                  method: "assets.put",
+                  args: { id: ref, name: String(upload.name), text },
+                  context: { actor: "ui", threadId: context.threadId },
+                });
+              } catch {
                 return {
                   action: admitted.name,
                   status: "error",
-                  code: "missing_content",
-                  summary: "The referenced upload is unavailable.",
+                  code: "content_transfer_failed",
+                  summary: "The referenced upload could not be transferred. No effect was dispatched.",
                 };
-              aloCallSync({
-                method: "assets.put",
-                args: { id: ref, name: String(upload.name), text },
-                context: { actor: "ui", threadId: context.threadId },
-              });
-            } catch {
-              return {
-                action: admitted.name,
-                status: "error",
-                code: "content_transfer_failed",
-                summary: "The referenced upload could not be transferred. No effect was dispatched.",
-              };
+              }
             }
           }
-        }
-        const policy = activeInvocation();
-        const ledger = context.parentReceiptId || context.derivedDispatch ? undefined : policy?.ledger;
-        let claim: ReturnType<NonNullable<typeof ledger>["before"]> | undefined;
-        try {
-          claim = ledger?.before(admitted.name, admitted.args, admitted.kind, registry.normalize?.(admitted.name, admitted.args).args);
-        } catch (error) {
-          const failure = error as { code?: string; message?: string };
-          return {
-            action: admitted.name,
-            status: "error",
-            code: failure.code ?? "workflow_admission_failed",
-            summary: failure.message ?? "The workflow could not admit this command. No effect was dispatched.",
+          const policy = activeInvocation();
+          const ledger = context.parentReceiptId || context.derivedDispatch ? undefined : policy?.ledger;
+          let claim: ReturnType<NonNullable<typeof ledger>["before"]> | undefined;
+          try {
+            claim = ledger?.before(admitted.name, admitted.args, admitted.kind, registry.normalize?.(admitted.name, admitted.args).args);
+          } catch (error) {
+            const failure = error as { code?: string; message?: string };
+            return {
+              action: admitted.name,
+              status: "error",
+              code: failure.code ?? "workflow_admission_failed",
+              summary: failure.message ?? "The workflow could not admit this command. No effect was dispatched.",
+            };
+          }
+          if (claim?.replay) return claim.replay;
+          const receiptId = claim?.receiptId ?? context.receiptId ?? randomUUID();
+          const attribution = context.attribution ?? policy?.attribution;
+          // Web readiness is acquired lazily for an admitted web action only; denied actions, discovery and
+          // ordinary conversation never start a service. Only the validated binding crosses to Alo.
+          let webBinding = context.webBinding;
+          if ((admitted.name === "web.search" || admitted.name === "web.next" || admitted.name === "web.read") && context.resolveWebBinding) {
+            const resolved = await context.resolveWebBinding(context.signal);
+            if (!resolved.ok) {
+              const unavailable: ActionResult = {
+                action: admitted.name,
+                receiptId,
+                status: resolved.code === "cancelled" ? "cancelled" : "error",
+                code: resolved.code,
+                summary: `${resolved.summary} No search was dispatched.`,
+              };
+              try {
+                if (claim) ledger?.after(claim, unavailable);
+              } catch {
+                return { ...unavailable, code: "receipt_failed", summary: "Workflow settlement failed. No search was dispatched." };
+              }
+              return unavailable;
+            }
+            webBinding = resolved.binding;
+          }
+          const bound = {
+            ...context,
+            ...(webBinding ? { webBinding } : {}),
+            receiptId,
+            ...(attribution
+              ? {
+                  attribution: {
+                    ...attribution,
+                    ...(claim ? { attemptId: claim.id } : {}),
+                  },
+                }
+              : {}),
           };
-        }
-        if (claim?.replay) return claim.replay;
-        const receiptId = claim?.receiptId ?? context.receiptId ?? randomUUID();
-        const attribution = context.attribution ?? policy?.attribution;
-        // Web readiness is acquired lazily for an admitted web action only; denied actions, discovery and
-        // ordinary conversation never start a service. Only the validated binding crosses to Alo.
-        let webBinding = context.webBinding;
-        if ((admitted.name === "web.search" || admitted.name === "web.next") && context.resolveWebBinding) {
-          const resolved = await context.resolveWebBinding(context.signal);
-          if (!resolved.ok) {
-            const unavailable: ActionResult = {
+          let result: ActionResult;
+          try {
+            const trusted = aloContext(bound, database, admitted.args);
+            if (admitted.name === "files.inspect_image") {
+              try {
+                trusted.visionSupported = modelSupportsVision(loadSettings().model);
+              } catch {
+                trusted.visionSupported = false;
+              }
+            }
+            result = actionResultSchema.parse(
+              await aloCall(
+                {
+                  method: "invoke",
+                  name: admitted.name,
+                  args: admitted.args,
+                  context: trusted,
+                },
+                context.signal,
+              ),
+            );
+          } catch (error) {
+            reportAloFailure(error);
+            const uncertain = admitted.kind === "mutation" || admitted.effect === "launch" || admitted.effect === "process";
+            result = {
               action: admitted.name,
               receiptId,
-              status: resolved.code === "cancelled" ? "cancelled" : "error",
-              code: resolved.code,
-              summary: `${resolved.summary} No search was dispatched.`,
+              status: uncertain ? "partial" : context.signal?.aborted ? "cancelled" : "error",
+              code: uncertain ? "effect_uncertain" : context.signal?.aborted ? "cancelled" : "alo_unavailable",
+              summary: uncertain
+                ? "Alo did not return a final receipt. Effects may be partial. Inspect the known receipt before any retry."
+                : "Alo could not complete the command. No local fallback or retry was attempted.",
             };
-            try {
-              if (claim) ledger?.after(claim, unavailable);
-            } catch {
-              return { ...unavailable, code: "receipt_failed", summary: "Workflow settlement failed. No search was dispatched." };
-            }
-            return unavailable;
           }
-          webBinding = resolved.binding;
-        }
-        const bound = {
-          ...context,
-          ...(webBinding ? { webBinding } : {}),
-          receiptId,
-          ...(attribution
-            ? {
-                attribution: {
-                  ...attribution,
-                  ...(claim ? { attemptId: claim.id } : {}),
-                },
-              }
-            : {}),
-        };
-        let result: ActionResult;
-        try {
-          const trusted = aloContext(bound, database, admitted.args);
-          if (admitted.name === "files.inspect_image") {
-            try {
-              trusted.visionSupported = modelSupportsVision(loadSettings().model);
-            } catch {
-              trusted.visionSupported = false;
-            }
+          if (result.status === "requires_confirmation" && result.operationId) {
+            bindApprovalInvocation(result.operationId, context.threadId);
+            // The approval card decides through the owning thread; Alo's result does not name it.
+            result = { ...result, detail: JSON.stringify({ threadId: context.threadId }) };
           }
-          result = actionResultSchema.parse(
-            await aloCall(
-              {
-                method: "invoke",
-                name: admitted.name,
-                args: admitted.args,
-                context: trusted,
-              },
-              context.signal,
-            ),
-          );
-        } catch {
-          const uncertain = admitted.kind === "mutation" || admitted.effect === "launch" || admitted.effect === "process";
-          result = {
-            action: admitted.name,
-            receiptId,
-            status: uncertain ? "partial" : context.signal?.aborted ? "cancelled" : "error",
-            code: uncertain ? "effect_uncertain" : context.signal?.aborted ? "cancelled" : "alo_unavailable",
-            summary: uncertain
-              ? "Alo did not return a final receipt. Effects may be partial. Inspect the known receipt before any retry."
-              : "Alo could not complete the command. No local fallback or retry was attempted.",
-          };
-        }
-        if (result.status === "requires_confirmation" && result.operationId) {
-          bindApprovalInvocation(result.operationId, context.threadId);
-          // The approval card decides through the owning thread; Alo's result does not name it.
-          result = { ...result, detail: JSON.stringify({ threadId: context.threadId }) };
-        }
-        try {
-          if (claim) ledger?.after(claim, result);
-        } catch {
-          return {
-            ...result,
-            status: "error",
-            code: "receipt_failed",
-            summary: "Workflow settlement failed. Recorded effects must not be replayed.",
-          };
-        }
-        return result;
-      }),
-    forwardModelTool: (name, args, context) => {
+          try {
+            if (claim) ledger?.after(claim, result);
+          } catch {
+            return {
+              ...result,
+              status: "error",
+              code: "receipt_failed",
+              summary: "Workflow settlement failed. Recorded effects must not be replayed.",
+            };
+          }
+          return result;
+        }),
+      ),
+    forwardModelTool: async (name, args, context) => {
       if (name === "actions.invoke") {
         const parsed = z
           .object({
@@ -263,6 +274,20 @@ export function createAloRegistry(
           .strict()
           .safeParse(args ?? {});
         if (parsed.success) return registry.invoke(parsed.data.name, parsed.data.args, context);
+      }
+      // Unified public retrieval uses the same lazy service binding as an explicit web action.
+      // Admission happens first so discovery cannot start a service outside the step's grants.
+      if (name === "capabilities.search" && args && typeof args === "object" && "target" in args && args.target === "web" && context.resolveWebBinding) {
+        const search = z.object({ query: z.string().min(2).max(128), cursor: z.string().optional(), scope: z.never().optional() }).passthrough().safeParse(args);
+        if (search.success) {
+          const action = search.data.cursor ? "web.next" : "web.search";
+          const webArgs = search.data.cursor ? { cursor: search.data.cursor } : { query: search.data.query };
+          const admitted = admissionSchema.parse(aloCallSync({ method: "catalog", args: { operation: "admit", name: action, args: webArgs }, context: aloContext(context, database) }));
+          if (!admitted.ok) return admitted.result;
+          const resolved = await context.resolveWebBinding(context.signal);
+          if (!resolved.ok) return { action, status: resolved.code === "cancelled" ? "cancelled" : "error", code: resolved.code, summary: resolved.summary };
+          context = { ...context, webBinding: resolved.binding };
+        }
       }
       return aloCall({ method: "tool", name, args, context: aloContext(context, database) }, context.signal)
         .then((result) => actionResultSchema.parse(result))

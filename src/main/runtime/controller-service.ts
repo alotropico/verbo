@@ -27,6 +27,8 @@ import { toOllamaMessages, withUserImages } from "./ollama-wire";
 import { turnDispatcher } from "./queue-service";
 import { runTurn } from "./turn";
 import { noteLiveOperation } from "./turn-session";
+import { liveTurnIds } from "./turn-session";
+import { loadDiagnosticSettings } from "../services/diagnostic-settings";
 import { runWorkflowTurn } from "./workflow-runner";
 import { routingInventoryForDatabase } from "../files/routing-inventory";
 import { createWorkflowExecutionStore } from "../db/workflow-executions";
@@ -34,6 +36,9 @@ import { readGuidanceAssignments } from "../agents/guidance";
 import { prepareInvocation, readCompatibilityCatalog } from "../agents/preparation";
 import type { ContextSource } from "../agents/cts";
 import { productionWebBindingResolver } from "../web/compose";
+import { getVisualRunner } from "../runner/session";
+import { VISIBLE_RUNNER_ACTIONS } from "../runner/registry";
+import { recordExchangeTrace, saveExchangeTrace, saveModelExchange, withExchangeAgent, withModelExchanges } from "./model-exchange";
 
 function textContent(content: unknown): string {
   if (typeof content === "string") return content;
@@ -50,7 +55,32 @@ function textContent(content: unknown): string {
     .join("\n");
 }
 
-export const runControllerWork: TurnWork = async ({
+export const runControllerWork: TurnWork = (input) =>
+  withModelExchanges(
+    (record) => saveModelExchange(getDatabase(), input.envelope, record, { settings: loadDiagnosticSettings(), protectedTurnIds: liveTurnIds() }),
+    () =>
+      runWork({
+        ...input,
+        persist: (kind, payload) => {
+          input.persist(kind, payload);
+          if (kind === "stage" || kind === "backend_notice" || kind === "tool_result") recordExchangeTrace(kind, { value: payload });
+        },
+      }),
+    (record) => saveExchangeTrace(getDatabase(), input.envelope, record, { settings: loadDiagnosticSettings(), protectedTurnIds: liveTurnIds() }),
+    () => {
+      const notice = {
+        id: `diagnostics:${input.envelope.turnId}`,
+        origin: "backend" as const,
+        severity: "warning" as const,
+        code: "diagnostic_save_failed",
+        message: "Some diagnostic details could not be saved. The task can continue, but its inspector may be incomplete.",
+      };
+      input.emit({ type: "backend_notice", notice });
+      input.persist("backend_notice", notice);
+    },
+  );
+
+const runWork: TurnWork = async ({
   envelope,
   signal,
   emit,
@@ -58,6 +88,8 @@ export const runControllerWork: TurnWork = async ({
   checkpointPresentation,
 }) => {
   const database = getDatabase();
+  const runner = getVisualRunner();
+  runner?.authorizeWork(envelope);
   const dispatcher = turnDispatcher();
   const { threadId, turnId } = envelope;
   const registry = registryForDatabase(database);
@@ -159,6 +191,7 @@ export const runControllerWork: TurnWork = async ({
       guidance: readGuidanceAssignments(
         join(app.getPath("userData"), "agent-guidance.json"),
       ),
+      ...(runner ? { actionCeiling: VISIBLE_RUNNER_ACTIONS } : {}),
     });
   }
   const all = loadThreadHistory(database, threadId).messages;
@@ -287,12 +320,14 @@ export const runControllerWork: TurnWork = async ({
       },
       model: async (messages, hooks) => {
         const wire = withUserImages(toOllamaMessages(messages), images);
-        const response = await streamOllamaTurn(
-          wire,
-          settings,
-          hooks.signal ?? signal,
-          hooks.onText,
-          { onCompletion: hooks.onCompletion },
+        const response = await withExchangeAgent(
+          {
+            agentId: prepared.agentId,
+            purpose: prepared.purpose,
+            invocationId: prepared.policy.id,
+            modelProfileId: prepared.modelProfileId,
+          },
+          () => streamOllamaTurn(wire, settings, hooks.signal ?? signal, hooks.onText, { onCompletion: hooks.onCompletion }),
         );
         rounds.push({
           context: structuredClone(messages),

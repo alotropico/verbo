@@ -1,25 +1,16 @@
-import {
-  type ActionResult,
-  type ActorKind,
-} from "../../shared/action-contract";
+import { type ActionResult, type ActorKind } from "../../shared/action-contract";
 import type { CommandMetadata } from "../../shared/command-metadata";
-import {
-  type CommandNode,
-  type CommandResolution,
-} from "../../shared/commands";
-import {
-  PERMANENT_MODEL_TOOLS,
-  type PermanentModelTool,
-} from "../../shared/model-tools";
+import { type CommandNode, type CommandResolution } from "../../shared/commands";
+import { PERMANENT_MODEL_TOOLS, type PermanentModelTool } from "../../shared/model-tools";
 import type { WorkflowAttribution } from "../../shared/workflows";
 import { withInvocation, type InvocationPolicy } from "../agents/policy";
 import type { WebServiceBinding } from "../alo/contracts";
 import type { ResolveWebBinding } from "../web/binding";
-export {
-  PERMANENT_MODEL_TOOLS as MODEL_TOOL_NAMES,
-  type PermanentModelTool as ModelToolName,
-};
+import { captureCommand } from "../runtime/model-exchange";
+export { PERMANENT_MODEL_TOOLS as MODEL_TOOL_NAMES, type PermanentModelTool as ModelToolName };
 export type ActionContext = {
+  /** Assigned by the backend tool loop; never accepted as a command argument. */
+  toolCallId?: string;
   actor: ActorKind;
   threadId: string;
   turnId?: string;
@@ -38,37 +29,38 @@ export type ActionContext = {
 };
 export type CapabilityRegistry = {
   /** Trusted Alo transport. Production dispatch fails closed when unavailable. */
-  forwardModelTool?: (
-    name: string,
-    args: unknown,
-    context: ActionContext,
-  ) => Promise<ActionResult | undefined>;
-  normalize?: (
-    name: string,
-    args: Record<string, unknown>,
-  ) => { name: string; args: Record<string, unknown> };
+  forwardModelTool?: (name: string, args: unknown, context: ActionContext) => Promise<ActionResult | undefined>;
+  normalize?: (name: string, args: Record<string, unknown>) => { name: string; args: Record<string, unknown> };
   metadata?: () => CommandMetadata[];
   nodes: () => CommandNode[];
   resolve: (name: string) => CommandResolution;
   list: (category?: string) => ListResult;
   search: (query: string) => SearchResult;
   describe: (ids: string[]) => DescribeResult;
-  invoke: (
-    name: string,
-    args: Record<string, unknown>,
-    context: ActionContext,
-  ) => Promise<ActionResult>;
+  invoke: (name: string, args: Record<string, unknown>, context: ActionContext) => Promise<ActionResult>;
 };
 export type SearchMatch = {
   id: string;
   description: string;
   kind: "read" | "mutation" | "command";
+  effect?: "read" | "write" | "launch" | "process";
+  approval?: "none" | "required";
   syntax?: string;
   example?: Record<string, unknown>;
+  suggestedInvocation?: {
+    name: "actions.invoke";
+    args: { name: string; args: Record<string, unknown> };
+  };
+  mutuallyExclusive?: string[][];
+  missing?: string[];
+  invalid?: string[];
+  constraints?: string[];
+  availability?: "enabled" | "restricted";
   aliases?: string[];
   reasons?: string[];
 };
 export type SearchResult = {
+  availability?: "available" | "restricted" | "unregistered" | "no_match";
   query: string;
   matches: SearchMatch[];
   more: boolean;
@@ -98,8 +90,7 @@ export type DescribeResult = {
   truncated: boolean;
 };
 export function canonicalListArguments(args: unknown): { category?: string } {
-  if (typeof args !== "object" || args === null || Array.isArray(args))
-    return {};
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return {};
   const record = args as Record<string, unknown>;
   const category = trimmedText(record.category) ?? trimmedText(record.path);
   return category ? { category } : {};
@@ -116,24 +107,26 @@ export async function dispatchModelTool(
   args: unknown,
   context: ActionContext,
 ): Promise<ActionResult> {
-  return withInvocation(context.invocation, async () => {
-    let result = await registry.forwardModelTool?.(name, args, context);
-    if (!result) {
-      return {
-        action: name,
-        status: "error",
-        code: "alo_unavailable",
-        summary: "Alo tool dispatch is unavailable.",
-      };
-    }
-    if (result.status === "denied" && context.invocation?.attribution?.workflowId === "compat") {
-      result = {
-        ...result,
-        summary: `${result.summary} Mutations are disabled in compatibility mode. Use the default workflow path to execute changes.`,
-      };
-    }
-    return result;
-  });
+  return withInvocation(context.invocation, () =>
+    captureCommand(name, args, async () => {
+      let result = await registry.forwardModelTool?.(name, args, context);
+      if (!result) {
+        return {
+          action: name,
+          status: "error",
+          code: "alo_unavailable",
+          summary: "Alo tool dispatch is unavailable.",
+        };
+      }
+      if (result.status === "denied" && context.invocation?.attribution?.workflowId === "compat") {
+        result = {
+          ...result,
+          summary: `${result.summary} Mutations are disabled in compatibility mode. Use the default workflow path to execute changes.`,
+        };
+      }
+      return result;
+    }),
+  );
 }
 
 type Child = {

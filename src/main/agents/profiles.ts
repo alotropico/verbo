@@ -1,6 +1,7 @@
-import type { ChatSettings } from "../../shared/config";
+import { DEFAULT_CHAT_SETTINGS, inferenceRoles, type ChatSettings } from "../../shared/config";
 import type { AgentId } from "../../shared/workflows";
 import { COMMANDER_INSTRUCTIONS } from "./text/commander";
+import { RESPONSE_STYLE_INSTRUCTIONS } from "./text/response-style";
 import type { CapabilityGrant } from "./policy";
 
 import { IMMUTABLE_AGENT_INSTRUCTIONS } from "./text/immutable";
@@ -24,8 +25,7 @@ export const AGENT_PROFILES: Record<AgentId, AgentProfile> = {
   },
   conversational: {
     id: "conversational",
-    instructions:
-      "Respond naturally to the user using the supplied conversation. You have no external tools; do not claim to have read, saved or modified external resources.",
+    instructions: `Respond naturally to the user using the supplied conversation. ${RESPONSE_STYLE_INSTRUCTIONS} You have no external tools; do not claim to have read, saved or modified external resources.`,
     contextSources: ["dialogue", "attachments", "notes.conversational"],
     grants: noGrants,
     tools: false,
@@ -57,47 +57,30 @@ export type ModelProfile = {
   timeoutMs: number;
 };
 /** Independently tunable profiles; portable workflow definitions contain only these IDs. */
-export const MODEL_PROFILES: Record<string, ModelProfile> = {
-  decision: {
-    id: "decision",
-    agentId: "decision",
-    settings: { think: false, temperature: 0 },
-    timeoutMs: 60_000,
-  },
-  conversational: {
-    id: "conversational",
-    agentId: "conversational",
-    settings: {},
-    timeoutMs: 120_000,
-  },
-  writer: {
-    id: "writer",
-    agentId: "writer",
-    settings: { think: false, temperature: 0.35 },
-    timeoutMs: 120_000,
-  },
-  commander: {
-    id: "commander",
-    agentId: "commander",
-    settings: { think: false, temperature: 0.1 },
-    timeoutMs: 120_000,
-  },
-  /** Tool-free synthesis from verified findings: the evidence is already gathered, so no reasoning pass is needed. */
-  synthesis: {
-    id: "synthesis",
-    agentId: "conversational",
-    settings: { think: false },
-    timeoutMs: 120_000,
-  },
-  responder: {
-    id: "responder",
-    agentId: "writer",
-    settings: { think: false, temperature: 0.1 },
-    timeoutMs: 45_000,
-  },
-};
+const PROFILE_TIMEOUTS: Record<string, number> = { decision: 60_000, responder: 45_000 };
+export const MODEL_PROFILES: Record<string, ModelProfile> = Object.fromEntries(
+  Object.entries(inferenceRoles(DEFAULT_CHAT_SETTINGS)).map(([id, role]) => [
+    id,
+    {
+      id,
+      agentId: role.agentId,
+      settings: { think: role.think, temperature: role.temperature, numCtx: role.numCtx },
+      timeoutMs: PROFILE_TIMEOUTS[id] ?? 120_000,
+    },
+  ]),
+);
 export function resolveModelProfile(id: string, configured: ChatSettings): { profile: ModelProfile; settings: ChatSettings } {
-  const profile = MODEL_PROFILES[id];
-  if (!profile) throw new Error(`Unknown model profile: ${id}`);
-  return { profile, settings: { ...configured, ...profile.settings } };
+  const roles = inferenceRoles(configured);
+  if (!Object.hasOwn(roles, id)) throw new Error(`Unknown model profile: ${id}`);
+  const role = roles[id]!;
+  const builtin = Object.hasOwn(MODEL_PROFILES, id) ? MODEL_PROFILES[id] : undefined;
+  if (builtin && builtin.agentId !== role.agentId) throw new Error(`Role ${id} cannot change its agent identity`);
+  const settings = { think: role.think, temperature: role.temperature, numCtx: role.numCtx };
+  const profile: ModelProfile = {
+    id,
+    agentId: role.agentId,
+    settings,
+    timeoutMs: builtin?.timeoutMs ?? MODEL_PROFILES[role.agentId]!.timeoutMs,
+  };
+  return { profile, settings: { ...configured, ...settings } };
 }

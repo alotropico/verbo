@@ -1,0 +1,200 @@
+# Verbo project handoff
+
+Updated: **2026-11-01**. This is a practical save-point handoff for the integrated runtime, retrieval, execution-story and diagnostic changes. It is a snapshot, not release certification. Read `AGENTS.md` and relevant local guidance before making changes.
+
+## Product and user expectations
+
+Verbo is a local AI desktop chat application. Its tagline is **“Think out loud.”** It supports persistent conversations, message branches, queued follow-ups, local commands, file attachments, approvals, memory, and optional voice input/output.
+
+Inference uses Ollama. Speech uses a separate local service. The interface uses Electron, React, TypeScript, Mantine, and assistant-ui. Application data stays in local storage; domain command data belongs to the separate Alo application.
+
+Important expectations established during recent work:
+
+- A question about “my vault” means the configured Obsidian vault. Search its contents for the requested subject, such as restaurants. Select a named vault or the sole configured vault; clarify when several vaults remain ambiguous.
+- Unqualified command discovery searches available operations. Explicit local/code/web retrieval through `capabilities.search` uses the ordinary owner command pipeline and scoped permissions. Saved information requires an actual content lookup.
+- Replies should be natural prose with useful formatting. Short sentences, paragraphs, lists, headings, emphasis, quotations, inline code, and occasional symbols are available choices. Do not replace a readable answer with internal JSON or a diagnostic report.
+- Attachments should represent relevant results, not every file enumerated during discovery or scanning.
+- Sending during a response must retain the follow-up and eventually show its response in order. Seeing a queue row disappear must not mean losing the message.
+- Keep the composer available while work or approval is pending. Show failures and recovery controls clearly.
+
+## Start here
+
+| Reference                                   | Purpose                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------- |
+| [README](../README.md)                      | Setup, product behavior, commands, and project layout                     |
+| [Turn runtime](turn-runtime.md)             | Execution ownership, persistence, recovery, workflows, and authority      |
+| [Alo extraction](alo-extraction.md)         | Domain ownership, bundled runtime, profile split, and migration history   |
+| [UI styling](ui-styling.md)                 | Tokens, Mantine, CSS modules, settings lifecycle, and visual verification |
+| [Voice service](../voice-service/README.md) | Speech assets, Python environment, and local API                          |
+| [AGENTS.md](../AGENTS.md)                   | Repository rules and skill usage                                          |
+
+Some documentation describes earlier stages of the architecture. In particular, distinguish old in-process domain implementations from the current Alo bridge, and distinguish attaching a renderer observer from cancelling main-process execution. Check the current source and behavioral tests when documentation disagrees.
+
+## Architecture and ownership
+
+```text
+React / Mantine / assistant-ui
+  -> sandboxed preload API: window.verbo
+  -> Electron main IPC and Controller
+     -> Ollama inference
+     -> persistent app state / workflow and queue state
+     -> trusted Alo subprocess bridge -> domain commands and domain storage
+     -> local voice service
+```
+
+**Electron main owns execution.** The renderer presents state and observes turns; it must not execute a competing turn or persist a competing assistant final. IPC contracts are shared, requests are validated, and sender/frame checks belong in main. Keep renderer Node integration disabled and preserve context isolation and sandboxing.
+
+**Alo owns domain commands.** Its source checkout is the sibling `../alo` repository. Verbo's `src/main/alo/` is the trusted bridge and correlation layer. Command definitions, domain settings, memory, scopes, application/project registrations, receipts, queries, and operation plans belong to Alo. Existing Verbo domain files may still support adapters, compatibility, or tests; their presence does not establish current ownership.
+
+**Verbo owns app state.** Conversations, messages and branches, workflows, queued turns, voice drafts, and upload metadata live in its SQLite database. Upload bytes stay with Verbo's app data. The database is under Electron's `app.getPath('userData')`; do not assume a test profile and a real profile are interchangeable. Alo normally stores its database at `%APPDATA%/alo/alo.sqlite`.
+
+**Voice is optional.** The renderer captures audio and plays replies. Main owns the voice client and bearer token. The service binds to `127.0.0.1:8765` and uses faster-whisper for recognition and Piper for synthesis. Typed chat should remain usable when speech is unavailable.
+
+## Code map
+
+| Area                                   | Main entry points                                                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| App startup and services               | `src/main/index.ts`, `src/main/services/`, `scripts/start.mjs`                                                            |
+| IPC bridge                             | `src/preload/index.ts`, `src/preload/index.d.ts`, `src/main/ipc/`, `src/shared/`                                          |
+| Turn admission, execution, persistence | `src/main/runtime/controller.ts`, `turn-dispatcher.ts`, `request-gate.ts`                                                 |
+| Workflow execution                     | `src/main/runtime/workflow-runner.ts`, `src/main/workflows/interpreter.ts`, `src/main/workflows/definitions/`             |
+| Agent prompts and preparation          | `src/main/agents/text/`, `src/main/agents/preparation/`, `src/main/agents/profiles.ts`                                    |
+| Final outcome and fallback prose       | `src/main/runtime/workflow-outcome.ts`, `src/main/agents/text/presentation.ts`                                            |
+| Alo bridge                             | `src/main/alo/client.ts`, `data-client.ts`, `registry.ts`, `settings.ts`                                                  |
+| App persistence                        | `src/main/db/`                                                                                                            |
+| Chat runtime and history adapters      | `src/renderer/src/runtime/VerboRuntimeProvider.tsx`, `chat-model-adapter.ts`, `thread-list-adapter.tsx`                   |
+| Queue rendering and promotion          | `src/renderer/src/components/QueueSidebar.tsx`, `src/renderer/src/runtime/queue-promotion.ts`, `queue-lease.ts`           |
+| File attachment actions                | `src/main/ipc/attachment-ipc.ts`, `src/main/files/file-surface.ts`, `src/renderer/src/runtime/attachment-message.ts`      |
+| Model exchange diagnostics             | `src/main/runtime/model-exchange.ts`, `diagnostic-storage.ts`, `src/shared/model-exchange.ts` |
+| Execution story and inspector          | `src/shared/execution-story.ts`, `src/renderer/src/components/assistant-ui/elements/story-inspector.tsx` |
+| Visible test runner                    | `scripts/visual-runner.mjs`, `src/main/runner/`, `src/renderer/src/components/VisualRunner.tsx`                           |
+| Theme                                  | `src/renderer/src/assets/globals.css`, `src/renderer/src/theme/`                                                          |
+
+## Turn lifecycle: preserve these properties
+
+1. Main admits the turn through the existing dispatcher and gate. Instructions, settings, and role context are prepared for the invocation.
+2. Workflow routing chooses Conversational, Commander, or Obsidian. Read-only vault questions use conversational local lookup; note mutations use the Obsidian workflow.
+3. Commander discovers and invokes registered commands. The model-facing tools are `capabilities.list`, `capabilities.search`, `capabilities.describe`, and `actions.invoke`. Registered command IDs are arguments, not additional model tool names.
+4. Approvals, action attempts, receipts, workflow state, and resulting resources remain correlated with the owning turn. Model text cannot grant filesystem or executable authority.
+5. Main freezes and saves the canonical final response before completing the turn and releasing queued work. Operational presentation uses evaluated evidence; internal identifiers and raw records belong in diagnostics.
+6. The renderer observes the result and attaches promoted queued messages without restarting their backend work. Branch selection and queue identity must remain consistent.
+
+The versioned workflow runner is enabled by default; `VERBO_WORKFLOW_V1=0` selects the compatibility worker. Preserve both paths when changing shared behavior.
+
+A final-save failure holds the queue and offers **Retry saving response**. Retry only the saved result; never rerun inference or repeat effects. Reloading or leaving a chat must not replay commands. Operational regeneration should use retained evidence instead of repeating effects. Interrupted effects require reconciliation rather than automatic replay.
+
+Command/file permissions, explicit preparation, and exact approvals remain backend authority. Vault writes cannot fall back to generic native writes to bypass the qualified Obsidian integration. Support and qualification are installation-specific; check current Alo implementation and local qualification instead of assuming every Obsidian edit/delete operation is available.
+
+## Recent work carried in this checkout
+
+This checkpoint includes the following implementation areas. The automated checks described here do not establish packaged or visual release acceptance.
+
+### Vault lookup and repeated discovery
+
+Routing and Commander guidance now distinguish command discovery from searching saved content. A vault question retains its vault target and should invoke an appropriate read/search operation. See `src/main/agents/text/decision.ts`, `commander.ts`, and the conversational workflow. The runtime also retains bounds against consecutive equivalent tool requests; do not remove those bounds to mask bad routing.
+
+### Excess attachments and Windows Explorer actions
+
+Recent work filtered lookup resources so broad scan inventories do not become the response's attachment set. Part of this work belongs to sibling Alo; inspect that checkout when changing query/resource behavior and rebuild the prepared bundle after owner changes.
+
+`src/main/files/file-surface.ts` normalizes verified final Windows paths for Open and Reveal via `displayFinalPath`. Keep containment/access checks before shell operations. Recheck current existence and permission; an old receipt does not guarantee that a file still exists or remains accessible.
+
+### Readable responses and fallback behavior
+
+`src/main/agents/text/response-style.ts` provides optional formatting guidance while preserving required output contracts. If an internal response must be JSON, readable prose belongs in its designated response field.
+
+`src/main/runtime/workflow-outcome.ts` excludes search excerpt records from fallback prose. A failed lookup should explain the interruption in natural language instead of dumping findings JSON. Formatting should improve the answer, not expose the underlying record format.
+
+### Queue handoff race
+
+The previous renderer handoff used a single pending slot and drained on `thread.runEnd`. That event could arrive before the assistant-ui snapshot became idle, leaving a queued message undisplayed. A state-only approach also exposed early-idle transitions that overlapped follow-ups and overwrote their queue leases.
+
+The current `subscribeQueuePromotions` helper retains a FIFO, ignores duplicate promotions, preserves attachments, and waits for **both run completion and an idle client snapshot**. It reserves the next lease until its run ends. `QueueLifecycleProvider` connects this helper to actual runtime state and lifecycle events.
+
+Verification from that implementation session:
+
+- 28 focused tests passed across renderer queue promotion, main Controller, and turn dispatcher.
+- A hidden Electron fixture with the actual React/assistant-ui provider showed the initial turn and two queued follow-ups, all with their replies in order. Duplicate promotion was ignored; leases and attachments matched the intended follow-up.
+- TypeScript checks, scoped ESLint, whitespace checks, and the Electron production bundle passed.
+- Detailed handoff evidence is recorded locally in `.tmp/records/2026-10-31-queued-message-handoff.md`; the fixture is under `.tmp/scratch/2026-10-31-queue-handoff/`. These ignored artifacts may not exist in a fresh clone.
+
+This evidence applies to that change. It does not establish that every current uncommitted change or a full packaged release passes.
+
+### Execution story, role settings and diagnostics
+
+The execution-story UI replaces the previous trace view with one stage rail and inspector. Recorded guard links use exact tool-call identities; command inspection distinguishes submitted arguments from owner-admitted arguments. Missing or expired evidence stays explicitly unavailable.
+
+Inference profiles are persisted configuration entries with independent thinking, temperature and context size. Built-in agent identity and tool authority remain backend contracts. The role selector includes configured profiles; custom role creation and workflow editing have no UI in this checkpoint.
+
+Diagnostics default to redacted credentials and omitted images, with 7-day / 500-MB payload retention. Settings supports a main-owned 15-minute exact-capture lease and manual cleanup. Standard inspection and copy/export remain redacted even for exact at-rest records. Cleanup preserves conversations, compact stories, core history and active runs. Ordinary private message/note text remains sensitive local diagnostic data. SQLite file allocation can exceed the payload limit; freed pages are reusable.
+
+## Development commands
+
+Use the existing pnpm lockfile and documented install workflow. Standalone **Node.js 24+ on Windows** is required by current Alo preparation. The sibling Alo checkout needs its dependencies installed.
+
+```powershell
+pnpm install
+pnpm alo:prepare
+ollama pull qwen3.5:4b-q4_K_M
+pnpm start
+```
+
+`start` runs the service-aware development launcher. Ollama is started or reused; voice starts on demand. The renderer development port is `5273`. Use Electron for application testing because an ordinary browser tab lacks `window.verbo`.
+
+| Command                                                      | Purpose                                                                           |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `npm run start`                                              | Run the development launcher using installed dependencies                         |
+| `npm run dev`                                                | Run electron-vite directly                                                        |
+| `npm run typecheck`                                          | Check main/preload and renderer TypeScript projects                               |
+| `npm run test:diagnostics`                                   | One-command targeted privacy, cleanup, context, provenance and inspector/export gate |
+| `npm run lint`                                               | Repository-wide ESLint                                                            |
+| `npm run test -- <file> --pool=threads`                      | Focused Vitest run with the test launcher's isolated temp root                    |
+| `npm run verify:quick`                                       | Deterministic integration subset with prerequisite checks and retained scorecards |
+| `npm run alo:prepare`                                        | Build sibling Alo and publish its standalone bundled runtime                      |
+| `npm run build`                                              | Prepare Alo, type-check, and build Verbo                                          |
+| `node node_modules/electron-vite/bin/electron-vite.js build` | Bundle Verbo only; does not prepare Alo or run TypeScript checks                  |
+| `npm run build:win`                                          | Full build and Windows packaging                                                  |
+| `npm run runner:visual`                                      | Launch the visible runner using an existing build and prepared Alo bundle         |
+| `npm run voice:start` / `npm run voice:test`                 | Launch speech / run its tests                                                     |
+
+In the recent sandboxed session, invoking pnpm triggered unavailable Corepack network access; `npm run` could execute the existing scripts. Vitest fork workers also hung there, while `--pool=threads` worked for focused tests. These are environment observations, not instructions to replace the package manager or change the default worker policy.
+
+`verify:quick` checks native atomic rename/junction support, the built sibling owner, and prepared-bundle agreement. It records evidence under `.tmp/records/`. Missing prerequisites mean blocked verification, not a passing check. It disables live-model gates and is not full release acceptance.
+
+The visible runner creates an isolated world under `.tmp/scratch/`, including app data, Alo profile, fixtures, and evidence. It copies model settings from the local settings file but does not copy personal conversations, scopes, or memories. It needs an existing build, matching prepared Alo bundle, and readable source settings.
+
+## UI and implementation conventions
+
+- Keep one semantic palette. Tokens live in `assets/globals.css`; Mantine consumes them through `theme/mantine.ts`. Use adjacent CSS modules and `cx` from `@/lib/cx`. Do not add Tailwind.
+- Read relevant skills and `.agents/local/<skill-name>.md` before applying them. Follow repository Mantine form, combobox, and custom-component conventions when those APIs are involved.
+- Preserve assistant-ui marker classes, slots, runtime lifecycle semantics, message IDs, and branch relationships.
+- Settings drafts and autosave state live outside individual tab views. Inactive views may unmount without losing edits. Keep modal payloads through their exit transition.
+- Test interaction changes in Electron with disposable data. Types and mocks alone cannot prove queue handoff, preload behavior, scrolling, focus, or modal transitions.
+- Keep prose, status notices, approvals, diagnostic traces, and attachments in their existing presentation roles. Do not expose implementation detail merely because it is available.
+
+## Working-tree and data precautions
+
+The save point spans runtime, agents, Alo adapters, diagnostics, runner tooling, tests, and UI in both repositories. Inspect current status and scoped changes before editing; later work may have diverged from this snapshot.
+
+The Alo extraction document records schema 24 and a completed partition of a real v23 profile. Treat that as migration history, not permission to repeat migration. Older or foreign profiles fail closed. Preserve backups, manifests, profile boundaries, and pending-operation evidence. Never use a personal profile as a disposable test fixture.
+
+`VERBO_ALO_NODE`, `VERBO_ALO_ENTRY`, and `VERBO_ALO_PROFILE` are an all-or-nothing set of absolute-path overrides for isolated development/testing. Normal runtime uses the prepared Node/Alo pair under `resources/alo`. After owner changes, rebuilding Verbo alone does not refresh that pair.
+
+The catalog includes `web.search`, `web.next`, and `web.read`. Availability still depends on registration, workflow grants, settings and service readiness. `projects.cli` supports restricted inspection; its process-control tier deliberately refuses execution until a persistent, approval-gated owner is implemented.
+
+## Save-point verification (2026-11-02)
+
+The diagnostic gate passed 143 tests with one opt-in test skipped. Main/preload and renderer TypeScript checks passed, and the production bundle built successfully. The prepared Alo runtime was refreshed from commit `85cc451`.
+
+Quick verification was blocked by sandbox filesystem permissions. A host retry cleared preflight but stalled without test results and was stopped; it is not a passing check. Alo's earlier process gate passed 28 tests, while its full domain baseline remains unresolved after native fixture failures. Full Verbo regression and visual acceptance remain pending.
+
+## Suggested continuation
+
+1. Inspect both Verbo and sibling Alo status and identify the exact task's files. Read current tests before changing ownership or lifecycle behavior.
+2. Establish which source, prepared bundle, app profile, and executable the test actually uses. Stale bundles or another Electron process can make correct source changes appear ineffective.
+3. Run focused deterministic tests, relevant type/lint checks, and an Electron interaction check for user-visible behavior. Use live model tests separately when routing or response quality is the concern.
+4. For queue regressions, cover multiple queued sends, attachments, duplicate events, switching chats, reload, cancellation, branch edits, final-save failure, and restart recovery as appropriate to the change.
+5. For vault lookups, verify actual content search, relevant resource selection, natural synthesis, failure fallback, and Open/Reveal using disposable files and configured scopes.
+6. Before distribution, inspect packaging metadata and required platform resources in `electron-builder.yml` and `build/`. The README records template metadata and a missing macOS entitlement file; this handoff does not certify release readiness.
+
+Remaining acceptance includes a complete final Verbo regression, independent review, and the separate visual/interaction pass. Broader requested-answer semantics, service-disabled/offline discovery distinctions, routing/Responder all-events presentation and background title/welcome telemetry remain reconciliation work. Process control remains a separate implementation. Local `.tmp/records/` contains detailed historical evidence and original failures; those ignored files are not required to understand this handoff and may be absent in a fresh clone.
