@@ -29,7 +29,9 @@ function isSemanticDefaultFolderAlias(hint?: string | null): boolean {
 
 const VAULT_REQUEST_PHRASE =
   /\b(?:in my vault|in my obsidian|in my notes|my obsidian vault|my vault|in the vault|into my vault|into my obsidian)\b/iu;
-const VAULT_CONTEXT_REFERENCE = /\b(?:there|that vault|this vault|the same vault)\b/iu;
+// Bare "there" also occurs in questions and note content; require a destination phrase.
+const VAULT_CONTEXT_REFERENCE =
+  /\b(?:that vault|this vault|the same vault|in there|over there)\b|\b(?:save|put|store|place|move|copy|write|create|add)\s+(?:(?:it|this|that|(?:(?:a|the|these|those)\s+)?(?:prepared\s+)?(?:note|notes|file|files|reply|answer))\s+)?there(?=\s*[.!?]?\s*$)/iu;
 
 export function bindVaultRouting(
   value: import("./decision").GlobalDecision,

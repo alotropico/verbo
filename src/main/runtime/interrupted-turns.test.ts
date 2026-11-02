@@ -7,9 +7,11 @@ import { recordTurnEvent, expandHistoryWithTurnEvents } from "../db/turn-events"
 import { reviewOperation, decideOperation } from "../files/mutation-plan";
 import type { ActionResult } from "../../shared/action-contract";
 import type { ExecutionTrace } from "../../shared/execution-trace";
+import { projectExecutionStory } from "../../shared/execution-story";
 import { createTurnController, type TurnEnvelope, type TurnWork } from "./controller";
 import { settleRecoveredApprovalProjection } from "./interrupted-turns";
-import { closeLiveTurn } from "./turn-session";
+import { closeLiveTurn, requestTurnCancel } from "./turn-session";
+import { resolveApproval, waitForApproval } from "./approval-wait";
 import { createTurnDispatcher } from "./turn-dispatcher";
 
 const environments: CaseEnv[] = [];
@@ -18,7 +20,7 @@ afterEach(async () => {
   for (const env of environments.splice(0)) await env.dispose();
 });
 
-async function pendingFixture(queued = false): Promise<{ env: CaseEnv; envelope: TurnEnvelope; operation: ActionResult }> {
+async function pendingFixture(queued = false, recorded = true): Promise<{ env: CaseEnv; envelope: TurnEnvelope; operation: ActionResult }> {
   const env = createCaseEnv("interrupted-approval");
   environments.push(env);
   env.registerScope();
@@ -44,6 +46,7 @@ async function pendingFixture(queued = false): Promise<{ env: CaseEnv; envelope:
     expect(dispatcher.begin({ queueItemId: item.item.id, threadId: COVERAGE_THREAD, turnId: envelope.turnId }).ok).toBe(true);
     dispatcher.awaitApproval(envelope.turnId);
   }
+  if (!recorded) return { env, envelope, operation };
   appendStoredMessage(env.database, COVERAGE_THREAD, undefined, {
     id: "request",
     role: "user",
@@ -69,6 +72,37 @@ async function pendingFixture(queued = false): Promise<{ env: CaseEnv; envelope:
 }
 
 describe("durable interrupted-turn recovery", () => {
+  it.each(["approve", "deny"] as const)("preserves cancellation after a later approval decision: %s", async (decision) => {
+    const { env, envelope, operation } = await pendingFixture(false, false);
+    let ready!: () => void;
+    const waiting = new Promise<void>((resolve) => { ready = resolve; });
+    const controller = createTurnController({ database: env.database, dispatcher: createTurnDispatcher(env.database),
+      work: async ({ emit, signal }) => {
+        emit({ type: "tools", content: "", calls: [{ id: "edit-call", name: "actions.invoke", arguments: {} }] });
+        emit({ type: "tool_result", toolCallId: "edit-call", name: "actions.invoke", args: {}, result: operation });
+        const approval = waitForApproval(operation.operationId!, envelope.turnId, signal);
+        ready();
+        await approval;
+        return { stop: "completed" };
+      } });
+    const run = controller.admitTurn(envelope, () => undefined);
+    await waiting;
+    expect(requestTurnCancel(envelope.turnId)).toBe(true);
+    await run.completion;
+    const decided = await decideOperation({ database: env.database, operationId: operation.operationId!, threadId: COVERAGE_THREAD, decision });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ status: decision === "approve" ? "success" : "denied" });
+    expect(resolveApproval(operation.operationId!, decided)).toBe(false);
+    controller.settleRecoveredApproval(operation.operationId!, COVERAGE_THREAD, decided);
+    const final = env.database.prepare("SELECT payload_json FROM turn_events WHERE id=?").get(`${envelope.turnId}:saved`)!;
+    expect(JSON.parse(String(final.payload_json)).stop).toBe("cancelled");
+    const saved = loadThreadHistory(env.database, COVERAGE_THREAD).messages.find((item) => item.message.id === envelope.assistantMessageId)!;
+    const parts = saved.message.content as { type: string; name?: string; data?: ExecutionTrace; result?: ActionResult }[];
+    expect(parts.find((part) => part.type === "tool-call")?.result?.status).toBe(decision === "approve" ? "success" : "denied");
+    const trace = parts.find((part) => part.name === "execution-trace")!.data!;
+    expect(trace.nodes.find((node) => node.kind === "reply")?.outcome).toBe("cancelled");
+    expect(trace.nodes.some((node) => node.reasonCode === "turn_interrupted")).toBe(false);
+    expect(projectExecutionStory(trace).verdict).toMatchObject({ verdict: "Stopped", reason: "user stopped" });
+  }, 60_000);
   it.each([
     { decision: "approve" as const, handoff: "live" },
     { decision: "deny" as const, handoff: "live" },
@@ -229,6 +263,7 @@ describe("durable interrupted-turn recovery", () => {
         settledParts.find((part) => "name" in part && part.name === "execution-trace") as unknown as { data: ExecutionTrace }
       ).data;
       expect(settledTrace.readiness).toBe("ready");
+      expect(projectExecutionStory(settledTrace).verdict).toMatchObject({ verdict: "Incomplete", reason: "interrupted by restart" });
       expect(settledTrace.nodes.find((node) => node.correlation?.toolCallId === "edit-call")?.lifecycle).toBe("finished");
       expect(settledTrace.nodes.some((node) => node.reasonCategory === "approval" || node.lifecycle === "running")).toBe(false);
       const context = expandHistoryWithTurnEvents(env.database, [{ id: envelope.assistantMessageId, role: "assistant", content: "" }]);

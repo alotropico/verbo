@@ -85,6 +85,7 @@ import { inferenceMeasurements } from "../runtime/prompt-eval";
 import { readModelExchangesAsync } from "../runtime/model-exchange";
 import { registerDiagnosticIpc } from "./diagnostic-ipc";
 import { getVisualRunner } from "../runner/session";
+import { assertRunnerThread } from "../runner/access";
 import { turnDispatcher } from "../runtime/queue-service";
 import { liveTurnForThread } from "../runtime/turn-session";
 import {
@@ -132,6 +133,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.modelExchanges, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const identity = z.object({ threadId: threadIdSchema, messageId: z.string().min(1).max(128) }).strict().parse(payload);
+    assertRunnerThread(identity.threadId);
     return readModelExchangesAsync(getDatabase(), identity);
   });
   registerWindowIpc(mainWindow);
@@ -144,7 +146,8 @@ export function registerIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle(IPC_CHANNELS.threadsList, (event) => {
     assertTrustedWindow(event, mainWindow);
-    return { threads: listThreads() };
+    const runner = getVisualRunner();
+    return { threads: listThreads().filter((thread) => !runner || runner.ownsThread(thread.remoteId)) };
   });
 
   ipcMain.handle(IPC_CHANNELS.threadsInitialize, (event, localId: unknown) => {
@@ -178,7 +181,9 @@ export function registerIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle(IPC_CHANNELS.threadsFetch, (event, remoteId: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return fetchThread(threadIdSchema.parse(remoteId));
+    const id = threadIdSchema.parse(remoteId);
+    assertRunnerThread(id);
+    return fetchThread(id);
   });
 
   ipcMain.handle(
@@ -199,6 +204,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.messagesLoad, (event, threadId: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const id = threadIdSchema.parse(threadId);
+    assertRunnerThread(id);
     turnController().recoverFinalizations();
     return loadHistory(id);
   });
@@ -206,6 +212,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.messagesAppend, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = messageAppendSchema.parse(payload);
+    assertRunnerThread(data.threadId);
     getVisualRunner()?.authorizeUserMessage(data.threadId, data.message);
     if (
       typeof data.message === "object" &&
@@ -422,6 +429,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.contextEstimate, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = contextEstimateSchema.parse(payload ?? {});
+    assertRunnerThread(data.threadId);
     const settings = loadSettings();
     return estimateContextMeters({
       database: getDatabase(),

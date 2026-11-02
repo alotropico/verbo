@@ -20,6 +20,7 @@ import {
   setTurnCancelHandler,
 } from "../runtime/turn-session";
 import { getVisualRunner } from "../runner/session";
+import { assertRunnerThread } from "../runner/access";
 
 const chatRequestSchema = z
   .object({
@@ -106,20 +107,21 @@ export function registerAssistantStreamIpc(mainWindow: BrowserWindow): void {
   });
   ipcMain.handle(IPC_CHANNELS.turnRetrySaving, (event, payload: unknown) => {
     trusted(event);
-    return controller.retryFinalization(
-      z
-        .object({
-          turnId: z.string().uuid(),
-          threadId: persistedThreadIdSchema,
-          assistantMessageId: z.string().min(1).max(128),
-        })
-        .strict()
-        .parse(payload),
-    );
+    const identity = z
+      .object({
+        turnId: z.string().uuid(),
+        threadId: persistedThreadIdSchema,
+        assistantMessageId: z.string().min(1).max(128),
+      })
+      .strict()
+      .parse(payload);
+    assertRunnerThread(identity.threadId);
+    return controller.retryFinalization(identity);
   });
   ipcMain.handle(IPC_CHANNELS.turnSnapshot, (event, threadId: unknown) => {
     trusted(event);
     if (typeof threadId !== "string") return null;
+    assertRunnerThread(threadId);
     const live = liveTurnForThread(threadId);
     return live
       ? {

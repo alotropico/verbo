@@ -14,6 +14,7 @@ import {
   type QueueSnapshot,
 } from "../../shared/turn-queue";
 import { subscribeTurnQueue, turnDispatcher } from "../runtime/queue-service";
+import { assertRunnerThread } from "../runner/access";
 
 function assertTrustedWindow(
   event: IpcMainInvokeEvent,
@@ -36,6 +37,7 @@ export function registerQueueIpc(mainWindow: BrowserWindow): void {
   const list = (event: IpcMainInvokeEvent, payload: unknown): QueueSnapshot => {
     assertTrustedWindow(event, mainWindow);
     const data = queueThreadSchema.parse(payload);
+    assertRunnerThread(data.threadId);
     return turnDispatcher().snapshot(data.threadId);
   };
   const enqueue = (

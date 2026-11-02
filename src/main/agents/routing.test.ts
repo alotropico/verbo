@@ -28,6 +28,20 @@ const inventory: RoutingInventory = {
   truncated: false,
 };
 describe("trusted vault routing binding", () => {
+  it.each([
+    "Create a note in my vault saying there is a standup at 9",
+    "Is there a note about invoices in my vault?",
+    "Create a note saying there is a standup at 9",
+  ])("does not treat note content or existential there as a vault destination: %s", (request) => {
+    expect(bindFolderDecision({ kind: "new", workflowId: "obsidian" }, request, inventory,
+      { selectedVaultId: "office-id" })).toMatchObject({ kind: "clarify" });
+  });
+  it.each(["Save there", "Save it there", "Save the prepared note there", "Create a note there", "Put it in there", "Use that vault"])(
+    "retains an explicit contextual destination: %s", (request) => {
+      expect(bindFolderDecision({ kind: "new", workflowId: "obsidian" }, request, inventory,
+        { selectedVaultId: "office-id" })).toMatchObject({ targetHint: "office-id" });
+    },
+  );
   it("requires a retained branch selection for contextual references and lets explicit names override it", () => {
     const decision = { kind: "new", workflowId: "obsidian", targetHint: "garden" } as const;
     expect(bindFolderDecision(decision, "Save the prepared note there", inventory)).toMatchObject({ kind: "clarify" });

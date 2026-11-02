@@ -126,13 +126,22 @@ export function settleRecoveredApprovalProjection(
       .get(threadId, String(row.id));
     content = content.filter((part) => !(part && typeof part === "object" && "name" in part && part.name === "execution-trace"));
     const turnId = String(turn?.turn_id ?? row.id);
+    const finalization = database.prepare(
+      "SELECT payload_json FROM turn_events WHERE thread_id=? AND message_id=? AND kind='finalization' ORDER BY seq DESC LIMIT 1",
+    ).get(threadId, String(row.id));
+    const final = finalization ? JSON.parse(String(finalization.payload_json)) as Finalization : undefined;
+    const interrupted = Boolean(database.prepare(
+      "SELECT 1 FROM turn_events WHERE id=? AND thread_id=? AND message_id=? AND kind='finalization'",
+    ).get(`${turnId}:interrupted`, threadId, String(row.id)));
     content.push({
       type: "data",
       name: "execution-trace",
       data: evaluateRecordedParts({
         turnId,
         parts: content as RecordedPart[],
-        clock: { turnId, assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" },
+        // A vanished waiter can also belong to a cancelled turn. Only durable
+        // restart recovery warrants the interruption marker and restart wording.
+        clock: { turnId, assumeReady: true, stop: final?.stop ?? "paused", interrupted, replyProducer: "controller" },
       }),
     });
     database.exec("BEGIN IMMEDIATE");

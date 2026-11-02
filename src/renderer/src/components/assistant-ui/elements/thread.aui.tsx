@@ -1566,7 +1566,6 @@ const UserActionBar: FC = () => {
 };
 
 const EditComposer: FC = () => {
-  const command = useLocalCommandGuard();
   return (
     <MessagePrimitive.Root
       data-slot="aui_edit-composer-wrapper"
@@ -1574,7 +1573,6 @@ const EditComposer: FC = () => {
     >
       <ComposerPrimitive.Root
         className={cx("aui-edit-composer-root", styles.editComposerRoot)}
-        onSubmit={command.onSubmit}
       >
         <ComposerPrimitive.Input
           className={cx("aui-edit-composer-input", styles.editComposerInput)}
@@ -1594,16 +1592,17 @@ const EditComposer: FC = () => {
           >
             Cancel
           </ComposerPrimitive.Cancel>
-          <Button
-            variant="filled"
-            size="compact-sm"
-            type="button"
-            className={styles.editComposerButton}
-            disabled={!command.canSend}
-            onClick={command.sendOrCommand}
+          <ComposerPrimitive.Send
+            render={
+              <Button
+                variant="filled"
+                size="compact-sm"
+                className={styles.editComposerButton}
+              />
+            }
           >
             Update
-          </Button>
+          </ComposerPrimitive.Send>
         </div>
       </ComposerPrimitive.Root>
     </MessagePrimitive.Root>
