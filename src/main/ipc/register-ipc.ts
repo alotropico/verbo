@@ -90,6 +90,7 @@ import { registerServiceIpc } from "./service-ipc";
 import { registerVoiceIpc } from "./voice-ipc";
 import { registerWebIpc } from "./web-ipc";
 import { registerWindowIpc } from "./window-ipc";
+import { registerUpdateIpc } from "./update-ipc";
 
 function assertTrustedWindow(event: IpcMainInvokeEvent, mainWindow: BrowserWindow): void {
   if (event.sender !== mainWindow.webContents) {
@@ -115,6 +116,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   registerQueueIpc(mainWindow);
   registerVoiceIpc(mainWindow);
   registerWebIpc(mainWindow);
+  registerUpdateIpc(mainWindow);
   registerServiceIpc(mainWindow);
   registerAttachmentIpc(mainWindow);
   registerAssistantStreamIpc(mainWindow);

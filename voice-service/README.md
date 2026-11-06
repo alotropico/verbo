@@ -8,15 +8,15 @@ Verbo's Electron main process is the client inside the app. Other local programs
 
 Software and voice assets are separate. Nothing in this folder vendors a model or a Piper build.
 
-| Piece | Pin | License |
-| --- | --- | --- |
-| This service | repository source | same terms as Verbo |
-| faster-whisper | 1.2.1 | MIT |
-| PyAV | 18.1.0 | BSD-3-Clause |
-| Whisper weights (Systran CTranslate2 `faster-whisper-small`) | local directory | OpenAI Whisper weights are MIT |
-| Piper binary | rhasspy/piper tag `2023.11.14-2`, asset `piper_windows_amd64.zip` | Piper source is MIT. That repository is archived. |
-| espeak-ng files inside the Piper zip | bundled with that zip | GPL-3.0 |
-| Default voice `en_US-ljspeech-medium` | user-supplied `.onnx` and `.onnx.json` | LJ Speech dataset is public domain. The onnx file is a derived model and is not shipped here. |
+| Piece                                                        | Pin                                                               | License                                                                                       |
+| ------------------------------------------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| This service                                                 | repository source                                                 | same terms as Verbo                                                                           |
+| faster-whisper                                               | 1.2.1                                                             | MIT                                                                                           |
+| PyAV                                                         | 18.1.0                                                            | BSD-3-Clause                                                                                  |
+| Whisper weights (Systran CTranslate2 `faster-whisper-small`) | local directory                                                   | OpenAI Whisper weights are MIT                                                                |
+| Piper binary                                                 | rhasspy/piper tag `2023.11.14-2`, asset `piper_windows_amd64.zip` | Piper source is MIT. That repository is archived.                                             |
+| espeak-ng files inside the Piper zip                         | bundled with that zip                                             | GPL-3.0                                                                                       |
+| Default voice `en_US-ljspeech-medium`                        | user-supplied `.onnx` and `.onnx.json`                            | LJ Speech dataset is public domain. The onnx file is a derived model and is not shipped here. |
 
 Do not substitute the current `OHF-Voice/piper1-gpl` line; that project is GPL-3.0. Lessac and Amy are not the default voice: the Blizzard 2013 Lessac license is research-only, and Amy is fine-tuned from Lessac.
 
@@ -31,6 +31,8 @@ py -3 -m venv .venv
 ```
 
 Normal launch does not run pip and does not download models.
+
+Windows packages use a frozen helper outside ASAR and do not require Python on the user's machine. Build instructions, packaged asset paths and acceptance commands are in [Windows release runtimes](../docs/release-runtime.md). Whisper/Piper/voice assets remain separately supplied.
 
 ## Assets
 
@@ -52,7 +54,7 @@ Suggested sources, not fetched by the service:
 - Piper: `https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip` extracted into `assets/piper/`.
 - Voice: Hugging Face `rhasspy/piper-voices`, file `en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx` and the matching `.onnx.json`, into `assets/voices/`.
 
-Missing files leave `/v1/health` up with `ready: false` and a path to fix. `GET /v1/health` does not load the Whisper weights.
+Missing files leave `/v1/health` up with `stt.ready: false` or `tts.ready: false` and a path to fix. `GET /v1/health` does not load the Whisper weights.
 
 ## Run
 
@@ -89,7 +91,7 @@ All routes require the bearer token.
 
 - `GET /v1/health` — identity `verbo-voice`, api version `1`, STT/TTS readiness, installed voices.
 - `GET /v1/voices` — installed voice ids.
-- `POST /v1/transcribe` — multipart field `audio` only (wav, ogg, webm, flac, or mp3, max 8 MB). No language field. The multilingual small model may come back as English or Spanish. Any other detection is decoded again as whichever of those two scored higher. Response JSON `{ "text", "language" }` is `en` or `es`. Silero VAD stays off so the first transcription does not download a VAD model.
+- `POST /v1/transcribe` — multipart `audio` (wav, ogg, webm, flac, or mp3, max 8 MB) and optional `language` (`en` or `es`). Without a language choice, the multilingual small model detects English or Spanish; any other detection is decoded again as whichever of those two scored higher. Response JSON `{ "text", "language" }` is `en` or `es`. Silero VAD stays off so the first transcription does not download a VAD model.
 - `POST /v1/synthesize` — JSON `{ "text", "voiceId"? }` (max 2000 characters). Response `audio/wav`. Extra JSON fields are rejected and not echoed.
 
 One transcribe or synthesize runs at a time. Another gets HTTP 429. Disconnect or the Verbo client's cancel kills Piper. faster-whisper stops between segments; a native decode already in progress can finish before the slot frees. Logs record method, path, status, and milliseconds. They do not record transcript text, synthesis text, or the token.

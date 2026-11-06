@@ -180,7 +180,10 @@ export function createWebSupervisor(options = {}) {
   const tokenFile = options.tokenPath ?? webTokenPath();
   const serviceRoot = options.serviceRoot ?? SERVICE_ROOT;
   const pythonPath = options.pythonPath ?? defaultPythonPath(serviceRoot);
-  const pythonReady = options.pythonReady ?? existsSync(pythonPath);
+  const frozenPath = join(serviceRoot, "verbo-web.exe");
+  const frozen = !options.pythonPath && existsSync(frozenPath);
+  const executable = frozen ? frozenPath : pythonPath;
+  const pythonReady = options.pythonReady ?? existsSync(executable);
   const readyTimeoutMs = options.readyTimeoutMs ?? 20_000;
   const pollMs = options.pollMs ?? 250;
   const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -278,13 +281,14 @@ export function createWebSupervisor(options = {}) {
     let child;
     if (signal.aborted) return cancelled();
     try {
-      child = spawnImpl(pythonPath, ["-m", "web_service"], {
+      child = spawnImpl(executable, frozen ? [] : ["-m", "web_service"], {
         cwd: serviceRoot,
         env: {
           ...process.env,
           VERBO_WEB_TOKEN: token,
           VERBO_WEB_HOST: "127.0.0.1",
           VERBO_WEB_PORT: port,
+          ...(frozen ? { VERBO_WEB_RUNTIME_DIR: process.env.VERBO_WEB_RUNTIME_DIR ?? join(dirname(tokenFile), "web-runtime") } : {}),
         },
         windowsHide: true,
         stdio,

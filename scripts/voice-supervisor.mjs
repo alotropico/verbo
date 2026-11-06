@@ -177,7 +177,11 @@ export function createVoiceSupervisor(options = {}) {
   const tokenFile = options.tokenPath ?? voiceTokenPath();
   const serviceRoot = options.serviceRoot ?? SERVICE_ROOT;
   const pythonPath = options.pythonPath ?? defaultPythonPath(serviceRoot);
-  const pythonReady = options.pythonReady ?? existsSync(pythonPath);
+  const frozenPath = join(serviceRoot, "verbo-voice.exe");
+  const frozen = !options.pythonPath && existsSync(frozenPath);
+  const executable = frozen ? frozenPath : pythonPath;
+  const pythonReady = options.pythonReady ?? existsSync(executable);
+  const assetsRoot = options.assetsRoot ?? join(dirname(tokenFile), "voice-assets");
   const readyTimeoutMs = options.readyTimeoutMs ?? 20_000;
   const pollMs = options.pollMs ?? 250;
   const sleep =
@@ -222,7 +226,7 @@ export function createVoiceSupervisor(options = {}) {
     }
     let child;
     try {
-      child = spawnImpl(pythonPath, ["-m", "voice_service"], {
+      child = spawnImpl(executable, frozen ? [] : ["-m", "voice_service"], {
         cwd: serviceRoot,
         env: {
           ...process.env,
@@ -230,6 +234,13 @@ export function createVoiceSupervisor(options = {}) {
           VERBO_VOICE_HOST: "127.0.0.1",
           VERBO_VOICE_PORT: port,
           VERBO_VOICE_ENGINES: "real",
+          ...(frozen
+            ? {
+                VERBO_VOICE_STT_DIR: process.env.VERBO_VOICE_STT_DIR ?? join(assetsRoot, "stt", "faster-whisper-small"),
+                VERBO_VOICE_PIPER: process.env.VERBO_VOICE_PIPER ?? join(assetsRoot, "piper", "piper.exe"),
+                VERBO_VOICE_VOICES: process.env.VERBO_VOICE_VOICES ?? join(assetsRoot, "voices"),
+              }
+            : {}),
         },
         windowsHide: true,
         stdio,

@@ -94,6 +94,7 @@ class PiperEngine:
                 stderr=subprocess.PIPE,
                 cwd=cwd,
                 shell=False,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
             watcher = threading.Thread(
                 target=_kill_when_cancelled, args=(process, cancel), daemon=True

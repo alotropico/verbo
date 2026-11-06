@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ActionResult } from "../shared/action-contract";
+import type { UpdateAction, UpdateSnapshot } from "../shared/updates";
 import type { ActionsOverview, ActionsOverviewScope } from "../shared/actions-overview";
 import type { AttachmentAddResult, AttachmentPreview, AttachmentRef } from "../shared/attachments";
 import { ASSISTANT_STREAM_CHANNEL, type AssistantAI, type ChatEvent, type ChatRequest } from "../shared/chat-ipc";
@@ -310,6 +311,17 @@ const verbo = {
     snapshot: () => ipcRenderer.invoke(IPC_CHANNELS.servicesSnapshot),
     start: (name: "ollama" | "voice" | "web") => ipcRenderer.invoke(IPC_CHANNELS.servicesStart, { name }),
     stop: (name: "ollama" | "voice" | "web") => ipcRenderer.invoke(IPC_CHANNELS.servicesStop, { name }),
+  },
+  updates: {
+    snapshot: (): Promise<UpdateSnapshot> => ipcRenderer.invoke(IPC_CHANNELS.updatesSnapshot),
+    act: (action: UpdateAction): Promise<UpdateSnapshot> => ipcRenderer.invoke(IPC_CHANNELS.updatesAction, action),
+    onChanged: (receive: (value: UpdateSnapshot) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, value: UpdateSnapshot): void => receive(value);
+      ipcRenderer.on(IPC_CHANNELS.updatesChanged, listener);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.updatesChanged, listener);
+      };
+    },
   },
   web: {
     settings: (): Promise<WebSettings> => ipcRenderer.invoke(IPC_CHANNELS.webSettingsGet),

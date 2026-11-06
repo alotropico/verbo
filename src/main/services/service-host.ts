@@ -107,21 +107,28 @@ async function waitOllama(): Promise<boolean> {
 /** Constructing the visible runner is idle; only its explicit Run calls boot(). */
 export function createRunnerModelService(): ServiceManager {
   return createServiceManager({
-    probeOllama, spawnOllama, waitOllama,
+    probeOllama,
+    spawnOllama,
+    waitOllama,
     ensureVoice: async () => ({ mode: "unavailable", detail: "Voice is unavailable in the runner.", pid: null, owned: false }),
     stopVoiceSpawned: () => {},
     stopVoiceVerified: async () => ({ ok: true, summary: "No runner voice service." }),
   });
 }
 
-export function serviceManager(appPath: string, options: { voiceEnabled?: boolean } = {}): Promise<ServiceManager> {
+export function serviceManager(appPath: string, options: { voiceEnabled?: boolean; resourcesRoot?: string } = {}): Promise<ServiceManager> {
   if (singleton) return Promise.resolve(singleton);
-  initializing ??= initializeServiceManager(appPath, options).finally(() => { initializing = null; });
+  initializing ??= initializeServiceManager(appPath, options).finally(() => {
+    initializing = null;
+  });
   return initializing;
 }
 
-async function initializeServiceManager(appPath: string, options: { voiceEnabled?: boolean }): Promise<ServiceManager> {
-  const root = repoRoot(appPath);
+async function initializeServiceManager(
+  appPath: string,
+  options: { voiceEnabled?: boolean; resourcesRoot?: string },
+): Promise<ServiceManager> {
+  const root = options.resourcesRoot ?? repoRoot(appPath);
   let ensureVoice = async (): Promise<{
     mode: string;
     detail: string;

@@ -23,6 +23,12 @@ import { getVisualRunner } from "./runner/session";
 import { createProjectProcessOwner } from "./platform/project-process-owner";
 import { configureProcessOwner } from "./alo/process-owner-binding";
 import { registerVisualRunnerIpc } from "./runner/ipc";
+import { startApplicationUpdates } from "./updates/bootstrap";
+import { configureApplicationUpdates } from "./updates/service";
+import { createUpdateController } from "./updates/controller";
+import { createUpdateShutdown } from "./updates/shutdown";
+import { applicationExitGate } from "./runtime/application-exit";
+import { liveTurnIds } from "./runtime/turn-session";
 
 let hiddenTest: HiddenTestPaths | undefined;
 let visibleRunner: VisualRunnerPaths | undefined;
@@ -57,7 +63,9 @@ let quitting = false;
 let projectProcesses: ReturnType<typeof createProjectProcessOwner> | undefined;
 let processShutdown: Promise<void> | undefined;
 let processShutdownComplete = false;
+let stopUpdates = (): void => {};
 configureProcessOwner(() => {
+  applicationExitGate.assertOpen();
   projectProcesses ??= createProjectProcessOwner({ directory: app.getPath("userData") });
   return projectProcesses.binding();
 });
@@ -175,12 +183,49 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  try {
+    const updates = await startApplicationUpdates({
+      version: app.getVersion(),
+      resources: process.resourcesPath,
+      packaged: app.isPackaged,
+      isolated: !!(hiddenTest || visibleRunner),
+      beforeInstall: createUpdateShutdown({
+        busy: () => !!(liveTurnIds().length || turnDispatcher().activeTurn()),
+        stopAdmission: () => {
+          applicationExitGate.begin();
+          quitting = true;
+        },
+        stopProcesses: async () => {
+          if (projectProcesses) {
+            processShutdown ??= projectProcesses.shutdown().finally(() => {
+              processShutdownComplete = true;
+            });
+            await processShutdown;
+          }
+        },
+        stopServices: () => shutdownServices(),
+      }),
+    });
+    configureApplicationUpdates(updates.controller);
+    stopUpdates = updates.stop;
+  } catch (error) {
+    configureApplicationUpdates(
+      createUpdateController({
+        version: app.getVersion(),
+        unavailableReason: "Update support could not initialize. Use release downloads for this build.",
+      }),
+    );
+    console.warn("Update service could not initialize:", error instanceof Error ? error.message : "Unknown update error");
+  }
   createWindow();
   if (visibleRunner) {
     shutdownServices = bootstrapVisualRunner(visibleRunner);
   } else {
     // Service readiness must never gate showing or navigating the window.
-    const starting = serviceManager(app.getAppPath(), { voiceEnabled: !hiddenTest });
+    const starting = serviceManager(app.getAppPath(), {
+      voiceEnabled: !hiddenTest,
+      ...(app.isPackaged ? { resourcesRoot: join(process.resourcesPath, "services") } : {}),
+    });
     shutdownServices = async () => {
       await (await starting).shutdown();
     };
@@ -231,6 +276,7 @@ app.on("before-quit", (event) => {
     });
   }
   quitting = true;
+  stopUpdates();
   stopDiagnosticMaintenance();
   resetWebClient();
   closeDatabase();

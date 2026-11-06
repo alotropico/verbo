@@ -2,9 +2,24 @@ import { describe, expect, it } from "vitest";
 import { SettingsSession } from "./settings-session";
 
 describe("settings session ownership", () => {
+  it("blocks an update restart when settings failed to save, while retaining their retry", async () => {
+    const session = new SettingsSession();
+    let failed = true;
+    const entry = session.autosave("model/save", async () => {
+      if (failed) throw new Error("file locked");
+    });
+    entry.controller.schedule("preserve my draft");
+    await expect(session.flushAndAssertSaved()).rejects.toThrow("could not be saved");
+    expect(entry.state.snapshot().status).toBe("error");
+    failed = false;
+    entry.controller.retry();
+    await expect(session.flushAndAssertSaved()).resolves.toBeUndefined();
+  });
   it("does not rerender autosave subscribers for every keystroke while already pending", async () => {
     const session = new SettingsSession();
-    const save = session.autosave("application/save", async (value: string) => { void value; });
+    const save = session.autosave("application/save", async (value: string) => {
+      void value;
+    });
     let notifications = 0;
     const unsubscribe = save.state.subscribe(() => notifications++);
     save.controller.schedule("one");
@@ -26,9 +41,7 @@ describe("settings session ownership", () => {
     unsubscribe();
     draft.set({ alias: "still invalid!" });
     expect(notifications).toBe(1);
-    expect(
-      session.cell("folder/one/draft", { alias: "server" }).snapshot(),
-    ).toEqual({ alias: "still invalid!" });
+    expect(session.cell("folder/one/draft", { alias: "server" }).snapshot()).toEqual({ alias: "still invalid!" });
   });
 
   it("keeps one canonical autosave across views and retains failed writes for retry", async () => {
@@ -76,10 +89,7 @@ describe("settings session ownership", () => {
     session.clear("web/");
     expect(session.cell("web/draft", "defaults").snapshot()).toBe("defaults");
     expect(session.cell("model/draft", "other").snapshot()).toBe("retain");
-    expect(
-      session.autosave("web/save", async () => undefined).state.snapshot()
-        .status,
-    ).toBe("idle");
+    expect(session.autosave("web/save", async () => undefined).state.snapshot().status).toBe("idle");
   });
 
   it("reports successful writes only, including after a view reconfigures the controller", async () => {

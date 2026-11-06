@@ -26,10 +26,12 @@
     "verify:quick": "node scripts/quick-check.mjs",
     "build": "npm run alo:prepare && npm run typecheck && electron-vite build",
     "postinstall": "electron-builder install-app-deps",
-    "build:unpack": "npm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win",
+    "build:unpack": "npm run services:prepare && npm run build && electron-builder --dir",
+    "build:win": "npm run services:prepare && npm run build && electron-builder --win",
     "build:linux": "electron-vite build && electron-builder --linux",
-    "alo:prepare": "node scripts/prepare-alo.mjs"
+    "alo:prepare": "node scripts/prepare-alo.mjs",
+    "services:prepare": "node scripts/prepare-services.mjs",
+    "services:verify": "node scripts/service-runtime-check.mjs"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.25",
@@ -43,11 +45,14 @@
     "@mantine/notifications": "^9.7.1",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.1",
+    "builder-util-runtime": "9.7.1",
     "clsx": "^2.1.1",
+    "electron-updater": "6.8.12",
     "koffi": "^3.3.2",
     "lucide-react": "^1.54.0",
     "remark-gfm": "^4.0.1",
     "three": "^0.186.1",
+    "yaml": "2.9.1",
     "zod": "^4.6.5",
     "zustand": "^5.0.15"
   },

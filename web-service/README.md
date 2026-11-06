@@ -10,8 +10,8 @@ Isolated native Windows web search service for Verbo, powered by pinned official
 - **Engines supported**: `duckduckgo`, `brave`, `bing`, `google`, `wikipedia`, `github`.
 - **Categories**: `general`, `it`, `science`, `news`. Note that category support is constrained to what these 6 engines declare; when querying `it`, only `github` supports it, while `science` and `news` are skipped with `unsupported_category`.
 - **Token ownership**: The Verbo supervisor writes `%LOCALAPPDATA%/Verbo/web-token` (or `~/.verbo/web-token`) and passes `VERBO_WEB_TOKEN`. The Python service never invents a competing token.
-- **Database / Cache isolation**: Runtime configuration and SearXNG caches reside exclusively in `web-service/.runtime/`, separate from Verbo's database.
-- **Packaging scope**: Local venv files and Python binaries are excluded from packaged Electron builds (`electron-builder.yml`). Missing local dependencies report an ordinary offline state.
+- **Database / Cache isolation**: Development defaults to `web-service/.runtime/`; the packaged helper defaults to `%LOCALAPPDATA%/Verbo/web-runtime`, separate from Verbo's database. `VERBO_WEB_RUNTIME_DIR` can override either location.
+- **Packaging scope**: Windows builds include a frozen helper outside ASAR, with its own Python runtime and pinned SearXNG modules. Local venv and mutable runtime files are excluded. Users do not need Python or Git. See [Windows release runtimes](../docs/release-runtime.md) for preparation, acceptance and distribution gates.
 
 ## License & Upstream Notices
 
@@ -38,6 +38,7 @@ $env:VERBO_WEB_TOKEN = "test-token-at-least-16-characters-long"
 ```
 
 Or from the repository root:
+
 ```powershell
 node scripts/web-start.mjs
 ```
@@ -49,6 +50,7 @@ node scripts/web-test.mjs
 ```
 
 Or with live network opt-in:
+
 ```powershell
 $env:VERBO_WEB_LIVE = "1"
 node scripts/web-test.mjs
@@ -59,7 +61,9 @@ node scripts/web-test.mjs
 All endpoints require a matching `Authorization: Bearer <token>` header and reject requests containing an `Origin` header.
 
 ### `GET /v1/health`
+
 Returns service readiness, available engines and the service-process `instanceId` (a fresh unpredictable id per process; search responses repeat it so clients can detect a restarted or replaced service).
+
 ```json
 {
   "identity": "verbo-web",
@@ -71,8 +75,10 @@ Returns service readiness, available engines and the service-process `instanceId
 ```
 
 ### `POST /v1/search`
+
 Searches using the requested engines.
 Payload:
+
 ```json
 {
   "query": "search terms",
@@ -82,7 +88,9 @@ Payload:
   "timeoutMs": 8000
 }
 ```
+
 Response:
+
 ```json
 {
   "instanceId": "0123456789abcdef0123456789abcdef",

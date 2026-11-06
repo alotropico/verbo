@@ -97,4 +97,10 @@ export class SettingsSession {
       ),
     );
   }
+
+  async flushAndAssertSaved(): Promise<void> {
+    await this.flush();
+    if ([...this.autosaves.values()].some((record) => (record as StoredAutosave<unknown>).state.snapshot().status === "error"))
+      throw new Error("Some settings could not be saved. Fix them before restarting to update.");
+  }
 }

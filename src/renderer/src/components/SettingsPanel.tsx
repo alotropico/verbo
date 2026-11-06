@@ -1,4 +1,5 @@
 import { RolePromptSettings } from "./RolePromptSettings";
+import { UpdateSettings } from "./UpdateSettings";
 import { SettingsLoading } from "./SettingsLoading";
 import { ActionIcon, Button, Group, SimpleGrid, Stack, Switch, Tabs, Text } from "@mantine/core";
 import {
@@ -10,6 +11,7 @@ import {
   TerminalIcon,
   GlobeIcon,
   Volume2Icon,
+  DownloadIcon,
 } from "lucide-react";
 import { useDeferredValue, useEffect, useRef, useState, type ReactElement } from "react";
 import { inferenceRoles, type ChatSettings, type InferenceRole } from "@shared/config";
@@ -335,6 +337,9 @@ function SettingsWorkspace(): ReactElement {
             <Tabs.Tab value="web" leftSection={<GlobeIcon aria-hidden size={16} />}>
               Web
             </Tabs.Tab>
+            <Tabs.Tab value="updates" leftSection={<DownloadIcon aria-hidden size={16} />}>
+              Updates
+            </Tabs.Tab>
           </Tabs.List>
           {contentTab !== navigation.tab ? <SettingsLoading label="Loading settings…" /> : null}
           {contentTab === "model" ? (
@@ -409,6 +414,13 @@ function SettingsWorkspace(): ReactElement {
             <Tabs.Panel value="web" className={styles.panel}>
               <div className={styles.boundedContent}>
                 <WebSettings />
+              </div>
+            </Tabs.Panel>
+          ) : null}
+          {contentTab === "updates" ? (
+            <Tabs.Panel value="updates" className={styles.panel}>
+              <div className={styles.boundedContent}>
+                <UpdateSettings />
               </div>
             </Tabs.Panel>
           ) : null}

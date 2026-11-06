@@ -1,4 +1,7 @@
 export const IPC_CHANNELS = {
+  updatesSnapshot: "verbo:updates:snapshot",
+  updatesAction: "verbo:updates:action",
+  updatesChanged: "verbo:updates:changed",
   modelExchanges: "verbo:diagnostics:modelExchanges",
   diagnosticsStatus: "verbo:diagnostics:status",
   diagnosticsConfigure: "verbo:diagnostics:configure",

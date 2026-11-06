@@ -1,4 +1,5 @@
 import type { ActionResult } from "../shared/action-contract";
+import type { UpdateAction, UpdateSnapshot } from "../shared/updates";
 import type { ActionsOverview, ActionsOverviewScope } from "../shared/actions-overview";
 import type { AttachmentAddResult, AttachmentPreview, AttachmentRef } from "../shared/attachments";
 import type { AssistantAI } from "../shared/chat-ipc";
@@ -271,6 +272,11 @@ type VerboApi = {
     stop: (
       name: "ollama" | "voice" | "web",
     ) => Promise<{ ok: true; service: ServiceView } | { ok: false; summary: string; service: ServiceView }>;
+  };
+  updates: {
+    snapshot: () => Promise<UpdateSnapshot>;
+    act: (action: UpdateAction) => Promise<UpdateSnapshot>;
+    onChanged: (receive: (value: UpdateSnapshot) => void) => () => void;
   };
   web: {
     settings: () => Promise<WebSettings>;

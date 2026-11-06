@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { applicationExitGate } from "./application-exit";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { ChatEvent, ChatTurnStop } from "../../shared/chat-ipc";
@@ -355,6 +356,7 @@ export function createTurnController(input: {
     envelope: Omit<TurnEnvelope, "turnId"> & { turnId?: string },
     observe: (event: ChatEvent) => void,
   ): { turnId: string; detach: () => void; completion: Promise<void> } {
+    applicationExitGate.assertOpen();
     const normalized: TurnEnvelope = {
       ...envelope,
       turnId: envelope.turnId ?? randomUUID(),
