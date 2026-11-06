@@ -53,6 +53,7 @@ export const IPC_CHANNELS = {
   operationsReview: "verbo:operations:review",
   operationsConfirm: "verbo:operations:confirm",
   actionsOverview: "verbo:actions:overview",
+  projectsDescribe: "verbo:projects:describe",
   projectsAdd: "verbo:projects:add",
   projectsRemove: "verbo:projects:remove",
   projectsWriteSet: "verbo:projects:write:set",

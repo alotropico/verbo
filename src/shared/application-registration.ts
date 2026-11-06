@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { configuredProcessSchema } from "./project-process";
 import { scopeAliasSchema } from "./files";
 import type { RegisteredRoot } from "./projects";
 
@@ -6,10 +7,7 @@ export const entityAliasesSchema = z
   .array(scopeAliasSchema)
   .min(1)
   .max(12)
-  .refine(
-    (values) => new Set(values).size === values.length,
-    "Aliases must be unique.",
-  );
+  .refine((values) => new Set(values).size === values.length, "Aliases must be unique.");
 export const applicationRegistrationSchema = z
   .object({
     id: z.string().uuid().optional(),
@@ -37,17 +35,12 @@ export const applicationRegistrationSchema = z
       )
       .min(1)
       .max(16)
-      .refine(
-        (values) => values.some((value) => "target" in value),
-        "Include the target path.",
-      ),
+      .refine((values) => values.some((value) => "target" in value), "Include the target path."),
     cwdPolicy: z.enum(["project", "application", "none"]),
     supportedPlatforms: z.array(z.literal("win32")).length(1),
   })
   .strict();
-export type ApplicationRegistrationInput = z.infer<
-  typeof applicationRegistrationSchema
->;
+export type ApplicationRegistrationInput = z.infer<typeof applicationRegistrationSchema>;
 export type RegisteredApplication = Omit<ApplicationRegistrationInput, "id"> & {
   id: string;
   trust: "user-registered";
@@ -56,6 +49,8 @@ export type RegisteredApplication = Omit<ApplicationRegistrationInput, "id"> & {
 };
 export const projectPreferencesSchema = z
   .object({
+    developmentProcesses: z.array(configuredProcessSchema).max(16).optional(),
+    description: z.string().max(4000).optional(),
     id: z.string().uuid(),
     name: z.string().trim().min(1).max(100),
     aliases: z
@@ -89,8 +84,7 @@ export const projectImportSettingsSchema = z
   })
   .strict();
 export type ProjectImportSettings = z.infer<typeof projectImportSettingsSchema>;
-export type EntitySaveResult =
-  { ok: true; summary: string } | { ok: false; summary: string; code: string };
+export type EntitySaveResult = { ok: true; summary: string } | { ok: false; summary: string; code: string };
 
 const selector = z.string().trim().min(1).max(1024);
 export const projectsResolveArgsSchema = z
@@ -99,10 +93,6 @@ export const projectsResolveArgsSchema = z
     applications: z.array(selector).max(16).default([]),
   })
   .strict();
-export const softwareResolveArgsSchema = z
-  .object({ applications: z.array(selector).min(1).max(16) })
-  .strict();
-export const softwareLaunchArgsSchema = z
-  .object({ application: selector, project: selector })
-  .strict();
+export const softwareResolveArgsSchema = z.object({ applications: z.array(selector).min(1).max(16) }).strict();
+export const softwareLaunchArgsSchema = z.object({ application: selector, project: selector }).strict();
 export const projectsOpenArgsSchema = projectsResolveArgsSchema;

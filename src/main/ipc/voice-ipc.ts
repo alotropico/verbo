@@ -1,9 +1,4 @@
-import {
-  app,
-  ipcMain,
-  type BrowserWindow,
-  type IpcMainInvokeEvent,
-} from "electron";
+import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { serviceManager } from "../services/service-host";
 import { requestTurnCancel } from "../runtime/turn-session";
 import { IPC_CHANNELS } from "../../shared/ipc-channels";
@@ -18,11 +13,8 @@ import { getDatabase } from "../db/database";
 import { turnDispatcher } from "../runtime/queue-service";
 import { createVoiceDraftService } from "../voice/draft-service";
 import { voiceBridge } from "../voice/client";
-import { loadVoiceSettings, saveVoiceSettings } from "../voice/settings-store";
-import {
-  voiceSettingsSchema,
-  type VoiceSettings,
-} from "../../shared/voice-settings";
+import { loadVoiceSettingsAsync, saveVoiceSettingsAsync } from "../voice/settings-store";
+import { voiceSettingsSchema, type VoiceSettings } from "../../shared/voice-settings";
 import {
   voiceDraftCommitSchema,
   voiceDraftReadSchema,
@@ -31,10 +23,7 @@ import {
   type VoiceDraftResult,
 } from "../../shared/voice-draft";
 
-function assertTrustedWindow(
-  event: IpcMainInvokeEvent,
-  mainWindow: BrowserWindow,
-): void {
+function assertTrustedWindow(event: IpcMainInvokeEvent, mainWindow: BrowserWindow): void {
   if (event.sender !== mainWindow.webContents) {
     throw new Error("Untrusted IPC sender");
   }
@@ -58,10 +47,7 @@ export function registerVoiceIpc(mainWindow: BrowserWindow): void {
       detail: voice.detail || "Voice is stopped. Start it to use voice.",
     };
   };
-  const transcribe = async (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): Promise<VoiceTextResult> => {
+  const transcribe = async (event: IpcMainInvokeEvent, payload: unknown): Promise<VoiceTextResult> => {
     assertTrustedWindow(event, mainWindow);
     const ready = await requireVoice();
     if (!ready.ok) return ready;
@@ -70,10 +56,7 @@ export function registerVoiceIpc(mainWindow: BrowserWindow): void {
       ...(data.language ? { language: data.language } : {}),
     });
   };
-  const synthesize = async (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): Promise<VoiceAudioResult> => {
+  const synthesize = async (event: IpcMainInvokeEvent, payload: unknown): Promise<VoiceAudioResult> => {
     assertTrustedWindow(event, mainWindow);
     const ready = await requireVoice();
     if (!ready.ok) {
@@ -89,61 +72,40 @@ export function registerVoiceIpc(mainWindow: BrowserWindow): void {
   };
 
   const drafts = createVoiceDraftService(getDatabase(), turnDispatcher());
-  const readDraft = (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): VoiceDraftResult => {
+  const readDraft = (event: IpcMainInvokeEvent, payload: unknown): VoiceDraftResult => {
     assertTrustedWindow(event, mainWindow);
     return drafts.read(voiceDraftReadSchema.parse(payload).threadId);
   };
-  const commitDraft = (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): VoiceDraftResult => {
+  const commitDraft = (event: IpcMainInvokeEvent, payload: unknown): VoiceDraftResult => {
     assertTrustedWindow(event, mainWindow);
     const result = drafts.commit(voiceDraftCommitSchema.parse(payload));
     if (result.ok && result.kind === "control") requestTurnCancel();
     return result;
   };
-  const flushDraft = (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): VoiceDraftResult => {
+  const flushDraft = (event: IpcMainInvokeEvent, payload: unknown): VoiceDraftResult => {
     assertTrustedWindow(event, mainWindow);
     return drafts.flush(voiceDraftSendSchema.parse(payload));
   };
-  const saveDraft = (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): VoiceDraftResult => {
+  const saveDraft = (event: IpcMainInvokeEvent, payload: unknown): VoiceDraftResult => {
     assertTrustedWindow(event, mainWindow);
     return drafts.save(voiceDraftSaveSchema.parse(payload));
   };
-  const discardDraft = (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): VoiceDraftResult => {
+  const discardDraft = (event: IpcMainInvokeEvent, payload: unknown): VoiceDraftResult => {
     assertTrustedWindow(event, mainWindow);
     return drafts.discard(voiceDraftReadSchema.parse(payload).threadId);
   };
-  const sendDraft = (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): VoiceDraftResult => {
+  const sendDraft = (event: IpcMainInvokeEvent, payload: unknown): VoiceDraftResult => {
     assertTrustedWindow(event, mainWindow);
     return drafts.send(voiceDraftSendSchema.parse(payload));
   };
 
-  const readSettings = (event: IpcMainInvokeEvent): VoiceSettings => {
+  const readSettings = (event: IpcMainInvokeEvent): Promise<VoiceSettings> => {
     assertTrustedWindow(event, mainWindow);
-    return loadVoiceSettings();
+    return loadVoiceSettingsAsync();
   };
-  const writeSettings = (
-    event: IpcMainInvokeEvent,
-    payload: unknown,
-  ): VoiceSettings => {
+  const writeSettings = (event: IpcMainInvokeEvent, payload: unknown): Promise<VoiceSettings> => {
     assertTrustedWindow(event, mainWindow);
-    return saveVoiceSettings(voiceSettingsSchema.parse(payload));
+    return saveVoiceSettingsAsync(voiceSettingsSchema.partial().parse(payload));
   };
 
   ipcMain.handle(IPC_CHANNELS.voiceSettingsGet, readSettings);

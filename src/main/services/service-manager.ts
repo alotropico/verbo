@@ -74,11 +74,13 @@ export function createServiceManager(deps: {
   let shuttingDown = false;
 
   async function ensureOllama(): Promise<ServiceView> {
+    if (shuttingDown) return ollama;
     if (ollama.suppressed) return ollama;
     if (ollamaStart) return ollamaStart;
     ollamaStart = (async () => {
       ollama = { ...ollama, state: "starting", error: null };
       const existing = await deps.probeOllama();
+      if (shuttingDown || ollama.suppressed) return ollama;
       if (existing.ok && ollama.owned && ollamaChild) {
         ollama = {
           ...ollama,
@@ -117,6 +119,11 @@ export function createServiceManager(deps: {
         return ollama;
       }
       const ready = await deps.waitOllama();
+      if (shuttingDown || ollama.suppressed) {
+        ollamaChild?.kill();
+        ollamaChild = null;
+        return ollama;
+      }
       if (!ready) {
         const raced = await deps.probeOllama();
         ollamaChild?.kill();
@@ -140,6 +147,11 @@ export function createServiceManager(deps: {
         return ollama;
       }
       const probed = await deps.probeOllama();
+      if (shuttingDown || ollama.suppressed) {
+        ollamaChild?.kill();
+        ollamaChild = null;
+        return ollama;
+      }
       ollama = {
         ...stopped("ollama"),
         state: "ready",
@@ -156,6 +168,7 @@ export function createServiceManager(deps: {
   }
 
   async function ensureVoiceService(): Promise<ServiceView> {
+    if (shuttingDown) return voice;
     if (voice.suppressed) {
       return {
         ...voice,
@@ -167,6 +180,10 @@ export function createServiceManager(deps: {
     voiceStart = (async () => {
       voice = { ...voice, state: "starting", error: null, suppressed: false };
       const result = await deps.ensureVoice();
+      if (shuttingDown || voice.suppressed) {
+        deps.stopVoiceSpawned();
+        return voice;
+      }
       const ready =
         result.mode === "started" ||
         result.mode === "adopted" ||
@@ -272,6 +289,7 @@ export function createServiceManager(deps: {
     ensureWeb: () => ensureWebService(),
     snapshot: () => ({ ollama, voice, web }),
     async start(name) {
+      if (shuttingDown) return { ollama, voice, web }[name];
       if (name === "ollama") {
         ollama = { ...ollama, suppressed: false };
         return ensureOllama();
@@ -340,7 +358,7 @@ export function createServiceManager(deps: {
     },
     async shutdown() {
       shuttingDown = true;
-      if (ollama.owned && ollamaChild) {
+      if (ollamaChild) {
         ollamaChild.kill();
         ollamaChild = null;
       }

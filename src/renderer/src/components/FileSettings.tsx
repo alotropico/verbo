@@ -1,12 +1,7 @@
+import { SettingsLoading } from "./SettingsLoading";
 import { FolderCheckIcon, FolderPlusIcon, Trash2Icon } from "lucide-react";
-import { Button, Group, Select, Switch, Text, TextInput } from "@mantine/core";
-import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useState,
-  type ReactElement,
-} from "react";
+import { Button, Group, Select, Switch, Text, Textarea, TextInput } from "@mantine/core";
+import { useCallback, useEffect, useEffectEvent, useState, type ReactElement } from "react";
 import {
   displayFinalPath,
   scopeAliasListSchema,
@@ -15,11 +10,7 @@ import {
   type ScopePatch,
   type FolderKind,
 } from "@shared/files";
-import {
-  useSettingsAutosave,
-  useSettingsDraft,
-  useSettingsRef,
-} from "@/hooks/use-settings-draft";
+import { useSettingsAutosave, useSettingsDraft, useSettingsRef } from "@/hooks/use-settings-draft";
 import { notify } from "@/lib/notify";
 import { SettingsLabel } from "./SettingsLabel";
 import { SettingsSection } from "./SettingsSection";
@@ -28,13 +19,7 @@ import { StatusMessage } from "./StatusMessage";
 import { useConfirmation } from "./confirmation-context";
 import styles from "./FileSettings.module.css";
 
-function FolderRow({
-  scope,
-  reload,
-}: {
-  scope: FileScopeRecord;
-  reload: () => void;
-}): ReactElement {
+function FolderRow({ scope, reload }: { scope: FileScopeRecord; reload: () => void }): ReactElement {
   const key = `folder/${scope.id}/`;
   const [draft, setDraft] = useSettingsDraft(key + "draft", {
     alias: scope.aliases.join(", "),
@@ -67,8 +52,7 @@ function FolderRow({
     (previous, next) => ({ ...previous, ...next }),
   );
   const synchronize = useEffectEvent(() => {
-    if (autosave.state.status === "saving" || autosave.state.status === "error")
-      return;
+    if (autosave.state.status === "saving" || autosave.state.status === "error") return;
     const next = {
       alias: scope.aliases.join(", "),
       write: scope.write,
@@ -95,12 +79,7 @@ function FolderRow({
     <li className={styles.entry}>
       <Group align="flex-start" grow>
         <TextInput
-          label={
-            <SettingsLabel
-              label="Aliases"
-              tip="Short lowercase folder names, separated by commas. Valid edits save automatically."
-            />
-          }
+          label={<SettingsLabel label="Aliases" tip="Short lowercase folder names, separated by commas. Valid edits save automatically." />}
           value={draft.alias}
           error={aliasError}
           onChange={(event) => {
@@ -119,11 +98,7 @@ function FolderRow({
           }}
           onBlur={() => {
             const parsed = scopeAliasListSchema.safeParse(draft.alias);
-            setAliasError(
-              parsed.success
-                ? ""
-                : (parsed.error.issues[0]?.message ?? "Check the aliases."),
-            );
+            setAliasError(parsed.success ? "" : (parsed.error.issues[0]?.message ?? "Check the aliases."));
             void autosave.controller.flush();
           }}
         />
@@ -146,14 +121,14 @@ function FolderRow({
           }}
         />
       </Group>
-      <TextInput
+      <Textarea
+        autosize
+        minRows={2}
         label="Routing description"
         description="Help Verbo recognize what belongs here. Up to 1,000 characters."
         maxLength={1000}
         value={draft.routingDescription}
-        onChange={(event) =>
-          patch({ routingDescription: event.currentTarget.value })
-        }
+        onChange={(event) => patch({ routingDescription: event.currentTarget.value })}
         onBlur={() => void autosave.controller.flush()}
       />
       <Text className={styles.path} size="xs">
@@ -161,12 +136,7 @@ function FolderRow({
       </Text>
       <Group gap="md">
         <Switch
-          label={
-            <SettingsLabel
-              label="Write"
-              tip="Allow changing files in this folder. Read access is included."
-            />
-          }
+          label={<SettingsLabel label="Write" tip="Allow changing files in this folder. Read access is included." />}
           checked={draft.write}
           onChange={(event) =>
             patch({
@@ -176,19 +146,13 @@ function FolderRow({
           }
         />
         <Switch
-          label={
-            <SettingsLabel
-              label="Default save"
-              tip="Bare filenames are saved here. Write must be enabled."
-            />
-          }
+          label={<SettingsLabel label="Default save" tip="Bare filenames are saved here. Write must be enabled." />}
           disabled={!draft.write}
           checked={draft.defaultSave}
-          onChange={(event) =>
-            patch({ defaultSave: event.currentTarget.checked })
-          }
+          onChange={(event) => patch({ defaultSave: event.currentTarget.checked })}
         />
         <Button
+          ms="auto"
           leftSection={<Trash2Icon aria-hidden size={16} />}
           variant="subtle"
           color="red"
@@ -216,26 +180,22 @@ function FolderRow({
           Remove folder
         </Button>
       </Group>
-      <AutosaveStatus
-        state={autosave.state}
-        retry={() => autosave.controller.retry()}
-      />
+      <AutosaveStatus state={autosave.state} retry={() => autosave.controller.retry()} />
     </li>
   );
 }
 
 export function FileSettings(): ReactElement {
+  const [loaded, setLoaded] = useState(false);
   const [scopes, setScopes] = useState<FileScopeRecord[]>([]);
-  const [proposal, setProposal] = useSettingsDraft<FileScopeProposal | null>(
-    "files/proposal",
-    null,
-  );
+  const [proposal, setProposal] = useSettingsDraft<FileScopeProposal | null>("files/proposal", null);
   const [busy, setBusy] = useSettingsDraft("files/busy", false);
   const [error, setError] = useSettingsDraft("files/error", "");
   const load = useCallback((): void => {
     void window.verbo.files
       .list()
       .then((result) => {
+        setLoaded(true);
         setScopes(result.scopes);
         setProposal(result.proposal);
       })
@@ -254,8 +214,7 @@ export function FileSettings(): ReactElement {
       const used = new Set(scopes.flatMap((scope) => scope.aliases));
       let alias = pick.suggestedAlias;
       let suffix = 2;
-      while (used.has(alias))
-        alias = `${pick.suggestedAlias.slice(0, 25)}-${suffix++}`;
+      while (used.has(alias)) alias = `${pick.suggestedAlias.slice(0, 25)}-${suffix++}`;
       const result = await window.verbo.files.commit({
         removeIds: [],
         updates: [],
@@ -276,9 +235,7 @@ export function FileSettings(): ReactElement {
       notify({ message: result.summary, tone: "success" });
       window.dispatchEvent(new Event("verbo:entities-changed"));
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not add the folder.",
-      );
+      setError(cause instanceof Error ? cause.message : "Could not add the folder.");
     } finally {
       setBusy(false);
     }
@@ -293,6 +250,7 @@ export function FileSettings(): ReactElement {
           {error}
         </StatusMessage>
       ) : null}
+      {!loaded && !error ? <SettingsLoading label="Loading folders…" /> : null}
       <Group>
         <Button
           variant="subtle"
@@ -308,19 +266,13 @@ export function FileSettings(): ReactElement {
                   tone: "success",
                 }),
               )
-              .catch(() =>
-                setError("Routing inventory could not be refreshed."),
-              )
+              .catch(() => setError("Routing inventory could not be refreshed."))
               .finally(() => setBusy(false));
           }}
         >
           Refresh routing inventory
         </Button>
-        <Button
-          leftSection={<FolderPlusIcon aria-hidden size={16} />}
-          loading={busy}
-          onClick={() => void add()}
-        >
+        <Button leftSection={<FolderPlusIcon aria-hidden size={16} />} loading={busy} onClick={() => void add()}>
           Add folder
         </Button>
         {proposal && !proposal.saved ? (
@@ -357,11 +309,11 @@ export function FileSettings(): ReactElement {
             <FolderRow key={scope.id} scope={scope} reload={load} />
           ))}
         </ul>
-      ) : (
+      ) : loaded ? (
         <Text size="sm" c="dimmed">
           No folders registered.
         </Text>
-      )}
+      ) : null}
     </SettingsSection>
   );
 }

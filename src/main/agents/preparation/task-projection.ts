@@ -55,7 +55,13 @@ export function boundGrounding(findings: readonly string[] | undefined): { findi
   const kept: string[] = [];
   let used = 0;
   let omitted = 0;
-  for (const finding of findings ?? []) {
+  // Split oversized collections at semantic row boundaries, keeping their exact URLs intact.
+  const units = (findings ?? []).flatMap((finding) => {
+    if (finding.length <= MAX_SYNTHESIS_GROUNDING_CHARS || !finding.includes("\n")) return [finding];
+    const [header, ...rows] = finding.split("\n");
+    return rows.filter(Boolean).map((row) => `${header}\n${row}`);
+  });
+  for (const finding of units) {
     const cost = finding.length + 2;
     if (used + cost <= MAX_SYNTHESIS_GROUNDING_CHARS) {
       kept.push(finding);

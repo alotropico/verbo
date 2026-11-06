@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { SettingsSession } from "./settings-session";
 
 describe("settings session ownership", () => {
+  it("does not rerender autosave subscribers for every keystroke while already pending", async () => {
+    const session = new SettingsSession();
+    const save = session.autosave("application/save", async (value: string) => { void value; });
+    let notifications = 0;
+    const unsubscribe = save.state.subscribe(() => notifications++);
+    save.controller.schedule("one");
+    save.controller.schedule("two");
+    save.controller.schedule("three");
+    expect(notifications).toBe(1);
+    await save.controller.flush();
+    expect(notifications).toBe(2);
+    unsubscribe();
+  });
   it("retains an invalid draft after its view unsubscribes and restores it on return", () => {
     const session = new SettingsSession();
     const draft = session.cell("folder/one/draft", { alias: "folder" });

@@ -294,6 +294,9 @@ export function projectChatEvent(state: ChatProjection, event: ChatEvent): ChatP
     ...(clock ? { clock } : {}),
   };
   if (next.traceLocked) return next;
+  // Text snapshots do not change the recorded parts or trace clock. Reuse the
+  // trace so streaming also preserves identity for its parsing/rendering consumers.
+  if (state.trace && next.parts === state.parts && next.clock === state.clock) return next;
   return {
     ...next,
     trace: evaluateRecordedParts({

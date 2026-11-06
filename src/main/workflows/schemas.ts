@@ -28,18 +28,19 @@ export const writerInputSchema = z
     path: z.string().max(1000).optional(),
   })
   .strict();
-export const writerBodySchema = z
-  .object({ body: z.string().min(1).max(500_000) })
-  .strict();
+export const writerBodySchema = z.object({ body: z.string().min(1).max(500_000) }).strict();
 export const writerOutputSchema = z
-  .object({ contentRef: z.string().min(1).max(128) })
+  .object({
+    contentRef: z.string().min(1).max(128),
+    path: z.string().max(1000).optional(),
+    notePolicy: z
+      .object({ folder: z.string(), templateId: z.string(), templateHash: z.string().length(64), literal: z.boolean() })
+      .strict()
+      .optional(),
+  })
   .strict();
-export const operationOutputSchema = z
-  .object({ value: z.enum(["write", "edit", "move", "rename", "delete"]) })
-  .strict();
-export const conversationAssessSchema = z
-  .object({ value: z.enum(["direct", "local", "web", "clarify"]) })
-  .strict();
+export const operationOutputSchema = z.object({ value: z.enum(["write", "edit", "move", "rename", "delete"]) }).strict();
+export const conversationAssessSchema = z.object({ value: z.enum(["direct", "local", "web", "clarify"]) }).strict();
 export const lookupOutputSchema = z
   .object({
     findings: z.array(z.string().max(6000)).max(30),
@@ -59,6 +60,10 @@ export const synthesizeInputSchema = z
   .strict();
 export const commanderInputSchema = writerInputSchema
   .extend({
+    notePolicy: z
+      .object({ folder: z.string(), templateId: z.string(), templateHash: z.string().length(64), literal: z.boolean() })
+      .strict()
+      .optional(),
     body: z.string().max(500_000).optional(),
     contentRef: z.string().max(128).optional(),
     operation: z.string().max(100).optional(),

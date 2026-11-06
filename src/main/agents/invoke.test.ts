@@ -27,6 +27,27 @@ const capability: Capability = {
 };
 const context = { actor: "model" as const, threadId: "thread" };
 describe("backend invocation boundaries", () => {
+  it.each(["profile deadline", "turn deadline", "user stop"] as const)("classifies %s during output repair without inventing a user cancellation", async (kind) => {
+    const user = new AbortController();
+    const budget = createTurnBudget({ signal: user.signal });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const schema = z.object({ findings: z.array(z.string()), receiptIds: z.array(z.string()) });
+    let rounds = 0;
+    try {
+      const pending = invokeAgent({ agentId: "commander", modelProfileId: "commander", configured: DEFAULT_CHAT_SETTINGS,
+        cts: resolveCTS({ invocationId: "repair-deadline", agentId: "commander", ceiling: { modules: [], actions: [] }, sources: [] }),
+        value: {}, outputSchema: schema, outputJsonSchema: z.toJSONSchema(schema), registry: createRegistry([]), context,
+        gate: createRequestGate(), budget, model: async () => {
+          if (++rounds === 1) return [{ message: { content: "not valid JSON" }, done: true }];
+          if (kind === "profile deadline") deadline.abort(new DOMException("deadline", "TimeoutError"));
+          else user.abort(kind === "turn deadline" ? new DOMException("deadline", "TimeoutError") : undefined);
+          throw (kind === "profile deadline" ? deadline.signal.reason : user.signal.reason);
+        } });
+      await expect(pending).rejects.toMatchObject({ code: kind === "profile deadline" ? "model_timeout" : kind === "turn deadline" ? "turn_deadline" : "cancelled" });
+      expect(rounds).toBe(2);
+    } finally { timeout.mockRestore(); }
+  });
   it("reports a profile deadline as a timeout rather than a user stop", async () => {
     const budget = createTurnBudget({ signal: new AbortController().signal });
     const deadline = new AbortController();

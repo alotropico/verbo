@@ -1,4 +1,6 @@
-/** A single-flight presentation poller. Event invalidations replace stale in-flight results. */
+export const CONTEXT_METER_REFRESH_MS = 60_000;
+
+/** App changes refresh immediately; the slow fallback discovers external edits while focused. */
 export function startContextMeterRefresh<Value>(options: {
   read: () => Promise<Value>;
   publish: (value: Value) => void;
@@ -24,7 +26,7 @@ export function startContextMeterRefresh<Value>(options: {
       running = false;
       if (!stopped && options.visible()) {
         if (startedRevision !== revision) void load();
-        else timer = setTimeout(() => void load(), 5000);
+        else timer = setTimeout(() => void load(), CONTEXT_METER_REFRESH_MS);
       }
     }
   };

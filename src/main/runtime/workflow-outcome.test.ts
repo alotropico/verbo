@@ -11,7 +11,9 @@ import {
   RECYCLE_BIN_NOTICE,
   checkPresentation,
   hasConfirmedWrites,
+  conciseWriteConfirmation,
   checkGroundedReply,
+  boundedFindings,
 } from "./workflow-outcome";
 
 const receiptId = "00000000-0000-4000-8000-000000000002";
@@ -39,11 +41,130 @@ function outcome(): VerifiedOutcome {
 }
 
 describe("workflow presentation", () => {
+  it("accepts one of multiple verified sources, including URL parentheses and trailing dots, and rejects invented links", () => {
+    const findings = commandResultFindings({
+      action: "web.search",
+      status: "success",
+      summary: "Search completed.",
+      data: {
+        results: [
+          { title: "Planet", url: "https://en.wikipedia.org/wiki/Mercury_(planet)", snippet: "", engine: "fixture" },
+          { title: "Dotted path", url: "https://example.org/path.", snippet: "", engine: "fixture" },
+        ],
+      },
+    });
+    const completed = { ...outcome(), findings, errors: [], status: "completed" as const };
+    for (const text of ["[Planet](https://en.wikipedia.org/wiki/Mercury_(planet))", "[Dot](https://example.org/path.)"])
+      expect(checkPresentation(completed, { text })).toMatchObject({ ok: true });
+    for (const invented of [
+      "www.invented.example/x",
+      "[x](//invented.example/x)",
+      "https://example.org/path.evil",
+      "https://example.org/path.?invented=1",
+      "[Invented](https://example.org/path..)",
+      "[Invented](https://example.org/path.!other)",
+      "https://en.wikipedia.org/wiki/Mercury_(planet)/invented",
+    ])
+      expect(checkGroundedReply(`https://example.org/path. ${invented}`, findings)).toMatchObject({
+        ok: false,
+        code: "unverified_url_cited",
+      });
+  });
+  it("reports failed effects and cancellation alongside web sources", () => {
+    const findings = commandResultFindings({
+      action: "web.search",
+      status: "success",
+      summary: "Search completed.",
+      data: { results: [{ title: "Source", url: "https://example.org/a", snippet: "", engine: "fixture" }] },
+    });
+    const summary = "files.write failed: access denied";
+    const text = deterministicPresentation({
+      ...outcome(),
+      findings: [...findings, summary],
+      errors: [{ code: "denied", summary }],
+      uncertainReceiptIds: [receiptId],
+    });
+    expect(text).toContain("remaining work needs attention");
+    expect(text).toContain(summary);
+    expect(text).toContain("uncertain");
+    expect(deterministicPresentation({ ...outcome(), findings, status: "cancelled" })).toContain("You stopped");
+  });
+  it("marks host-side page and findings omissions explicitly", () => {
+    expect(
+      commandResultFindings({
+        action: "web.read",
+        status: "success",
+        summary: "Read.",
+        data: { url: "https://example.org/a", content: "x".repeat(1600) },
+      }).join("\n"),
+    ).toContain("(truncated)");
+    const findings = boundedFindings(Array.from({ length: 40 }, (_, i) => `Finding ${i}`));
+    expect(findings).toHaveLength(30);
+    expect(findings.at(-1)).toContain("11 further findings omitted");
+  });
+  it("confirms an ordinary write once without repeating the body or technical counts", () => {
+    const findings = commandResultFindings({
+      action: "obsidian.create",
+      status: "success",
+      summary: "Created 1 item.",
+      data: {
+        confirmedWrites: [{ path: "garden:/Inbox/AGS.md", content: "Update AGS", contentLength: 10, contentSha256: "a".repeat(64) }],
+      },
+    });
+    expect(conciseWriteConfirmation({ ...outcome(), status: "completed", findings, errors: [] })).toBe("Saved garden:/Inbox/AGS.md.");
+    expect(conciseWriteConfirmation({ ...outcome(), status: "failed", findings })).toBeUndefined();
+  });
+  it("turns retained web evidence into concise links without dumping forecasts or provider diagnostics", () => {
+    const findings = commandResultFindings({
+      action: "web.search",
+      status: "success",
+      summary: "Brave returned 20 cached results after DuckDuckGo failed.",
+      data: {
+        results: [
+          {
+            title: "Official results",
+            url: "https://example.org/results",
+            snippet: "Forecast: a party may win 300 seats",
+            engine: "brave",
+          },
+        ],
+        totalCached: 20,
+      },
+    });
+    const fallback = deterministicPresentation({ ...outcome(), findings, status: "failed" });
+    expect(fallback).toContain("[Official results](https://example.org/results)");
+    expect(fallback).toContain("could not verify");
+    expect(fallback).not.toMatch(/300|cached|DuckDuckGo|Forecast|Brave/u);
+    expect(fallback).toContain("workflow stopped with an error");
+    expect(fallback).toContain("repeated without new work");
+    expect(fallback.length).toBeLessThan(400);
+  });
+  it("keeps reported process architecture distinct from unsupported hardware claims", () => {
+    const completed = {
+      ...outcome(),
+      status: "completed" as const,
+      errors: [],
+      findings: ["Operating system: Windows; process architecture: x64."],
+    };
+    expect(checkPresentation(completed, { text: "Windows with an x64 processor architecture." })).toMatchObject({
+      ok: false,
+      code: "misstated_process_architecture",
+    });
+    expect(checkPresentation(completed, { text: "Windows with an x64 process architecture." })).toMatchObject({ ok: true });
+    expect(deterministicPresentation(completed)).toBe("This machine runs Windows; its process architecture is x64.");
+  });
   it("propagates verified enumeration totals and names, and never invents a total from an incomplete scan", () => {
-    const receipt = { action: "files.search", status: "success" as const, summary: "Enumeration finished.", detail: JSON.stringify({
-      operation: "enumerate", items: [{ path: "vault:/a.md", type: "file", documentRole: "entity", title: "Cafe A" }],
-      page: { totalKnown: 2, hasMore: true }, scan: { complete: true },
-    }) };
+    const receipt = {
+      action: "files.search",
+      status: "success" as const,
+      summary: "Enumeration finished.",
+      detail: JSON.stringify({
+        operation: "enumerate",
+        items: [{ path: "vault:/a.md", type: "file", documentRole: "entity", title: "Cafe A" }],
+        page: { totalKnown: 2, hasMore: true },
+        scan: { complete: true },
+      }),
+    };
     const findings = commandResultFindings(receipt);
     expect(checkGroundedReply("There are 3 entities: Cafe A.", findings)).toMatchObject({ ok: false, code: "missing_entity_count" });
     expect(checkGroundedReply("There are 2 entities.", findings)).toMatchObject({ ok: false, code: "missing_entity_name" });
@@ -52,17 +173,30 @@ describe("workflow presentation", () => {
     const fallback = groundedFallback(partial);
     expect(fallback).toContain("total is not established");
     expect(fallback).toContain("Cafe A");
-    const findOnly = commandResultFindings({ ...receipt, detail: receipt.detail.replace('"operation":"enumerate",', '') });
+    const findOnly = commandResultFindings({ ...receipt, detail: receipt.detail.replace('"operation":"enumerate",', "") });
     expect(findOnly.some((finding) => finding.startsWith("Entity inventory:"))).toBe(false);
   });
   it("rejects a misquoted created note and produces the canonical path and exact body from its receipt", () => {
-    const findings = commandResultFindings({ action: "obsidian.create", status: "success", summary: "Created note.", data: {
-      confirmedWrites: [{ path: "nous:/verbo-command-test.md", content: "Testing note creation.", contentLength: 22, contentSha256: "a".repeat(64) }],
-    } });
+    const findings = commandResultFindings({
+      action: "obsidian.create",
+      status: "success",
+      summary: "Created note.",
+      data: {
+        confirmedWrites: [
+          { path: "nous:/verbo-command-test.md", content: "Testing note creation.", contentLength: 22, contentSha256: "a".repeat(64) },
+        ],
+      },
+    });
     const completed = { ...outcome(), status: "completed" as const, findings, errors: [] };
     expect(hasConfirmedWrites(completed)).toBe(true);
-    expect(checkPresentation(completed, { text: "Created nous:/verbo-command-test.md with Testing note." })).toMatchObject({ ok: false, code: "mismatched_written_content" });
-    expect(checkPresentation(completed, { text: "Created another.md with Testing note creation." })).toMatchObject({ ok: false, code: "omitted_written_path" });
+    expect(checkPresentation(completed, { text: "Created nous:/verbo-command-test.md with Testing note." })).toMatchObject({
+      ok: false,
+      code: "mismatched_written_content",
+    });
+    expect(checkPresentation(completed, { text: "Created another.md with Testing note creation." })).toMatchObject({
+      ok: false,
+      code: "omitted_written_path",
+    });
     const reply = deterministicPresentation(completed);
     expect(reply).toContain("nous:/verbo-command-test.md");
     expect(reply).toContain("Testing note creation.");
@@ -70,9 +204,14 @@ describe("workflow presentation", () => {
   });
 
   it("never displays an omitted large body as a truncated quotation", () => {
-    const findings = commandResultFindings({ action: "obsidian.create", status: "success", summary: "Created note.", data: {
-      confirmedWrites: [{ path: "nous:/long.md", contentLength: 24000, contentSha256: "b".repeat(64), contentOmitted: true }],
-    } });
+    const findings = commandResultFindings({
+      action: "obsidian.create",
+      status: "success",
+      summary: "Created note.",
+      data: {
+        confirmedWrites: [{ path: "nous:/long.md", contentLength: 24000, contentSha256: "b".repeat(64), contentOmitted: true }],
+      },
+    });
     const reply = deterministicPresentation({ ...outcome(), status: "completed", findings });
     expect(reply).toContain("Saved nous:/long.md (24000 characters).");
     expect(reply).not.toContain("Exact content:");
@@ -162,14 +301,19 @@ describe("workflow presentation", () => {
     const question = "Would you like me to search for more specific Verbo documentation topics?";
     const request = "Search the web for Verbo documentation and show me every result, including the next page.";
     const result = {
-      action: "web.next", status: "success" as const, summary: "Returned the last cached page.",
-      activity: "search" as const, data: { results: [], hasMore: false },
+      action: "web.next",
+      status: "success" as const,
+      summary: "Returned the last cached page.",
+      activity: "search" as const,
+      data: { results: [], hasMore: false },
     };
     expect(isOptionalCompletionOffer(question, request, result)).toBe(true);
     expect(isOptionalCompletionOffer(question, request)).toBe(false);
     expect(isOptionalCompletionOffer(question, request, { ...result, data: { results: [], hasMore: true } })).toBe(false);
     expect(isOptionalCompletionOffer(question, request, { ...result, data: { hasMore: false } })).toBe(false);
-    expect(isOptionalCompletionOffer(question, request, { ...result, data: undefined, detail: JSON.stringify({ page: { hasMore: false } }) })).toBe(false);
+    expect(
+      isOptionalCompletionOffer(question, request, { ...result, data: undefined, detail: JSON.stringify({ page: { hasMore: false } }) }),
+    ).toBe(false);
     expect(isOptionalCompletionOffer(question, request, { ...result, status: "error" })).toBe(false);
     expect(isOptionalCompletionOffer(question, request, { ...result, action: "files.read" })).toBe(false);
     expect(isOptionalCompletionOffer(question, request + " Then ask me a yes/no question.", result)).toBe(false);
@@ -213,6 +357,45 @@ describe("workflow presentation", () => {
     );
     expect(isOptionalCompletionOffer("Would you like to explore more?", "Report the platform and ask a yes/no question")).toBe(false);
     expect(isOptionalCompletionOffer("Which application should I open?", "Read the platform and open the workspace")).toBe(false);
+  });
+
+  it("recognizes bounded Portuguese and Spanish reading offers while retaining required input", () => {
+    const pt = "Deseja que eu liste os outros arquivos ou projetos registrados neste escopo para mais informações?";
+    const es = "¿Quieres que enumere los otros archivos o proyectos registrados en este ámbito para más información?";
+    expect(isOptionalCompletionOffer(pt, "Leia facts.md e informe a palavra secreta e o projeto.")).toBe(true);
+    expect(isOptionalCompletionOffer(es, "Lee facts.md y dime la palabra secreta.")).toBe(true);
+    for (const request of [
+      "Leia e faça uma pergunta obrigatória de sim/não.",
+      "Lee y hazme una pregunta obligatoria de sí/no.",
+      "Read and ask a required yes/no question.",
+    ])
+      expect(isOptionalCompletionOffer(pt, request)).toBe(false);
+    for (const question of [
+      "Qual arquivo devo ler?",
+      "¿Qué archivo debo leer?",
+      "Deseja que eu exclua os outros arquivos?",
+      "¿Quieres que elimine los otros archivos?",
+      "Deseja que eu liste os outros arquivos ou apague este arquivo?",
+      "Deseja que eu continue?",
+      "¿Quieres que continúe?",
+    ])
+      expect(isOptionalCompletionOffer(question, "Leia facts.md")).toBe(false);
+    expect(isOptionalCompletionOffer(pt, "Liste os outros arquivos e projetos registrados.")).toBe(false);
+    expect(isOptionalCompletionOffer(es, "Enumera los otros archivos y proyectos registrados.")).toBe(false);
+  });
+
+  it("does not require unsolicited confirmation of verified facts", () => {
+    const question = "Is the provided information accurate?";
+    expect(isOptionalCompletionOffer(question, "Report the platform and explain both facts.")).toBe(true);
+    expect(isOptionalCompletionOffer("Is the provided explanation accurate?", "Report the platform and explain both facts.")).toBe(true);
+    for (const request of [
+      "Report the platform and ask me to confirm its accuracy.",
+      "Read and ask a required yes/no question.",
+      "Leia e faça uma pergunta obrigatória.",
+      "Lee y hazme una pregunta.",
+    ])
+      expect(isOptionalCompletionOffer(question, request)).toBe(false);
+    expect(isOptionalCompletionOffer("Is this the file you want me to delete?", "Read the inputs")).toBe(false);
   });
 
   it("publishes category unavailability as an error without inventing empty search results", () => {

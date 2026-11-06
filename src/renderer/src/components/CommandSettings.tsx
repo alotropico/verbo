@@ -9,56 +9,34 @@ import {
   BookmarkIcon,
   FolderIcon,
   FolderOpenIcon,
-  GlobeIcon,
   ListTreeIcon,
   Settings2Icon,
   TerminalIcon,
   type LucideIcon,
 } from "lucide-react";
-import {
-  useEffect,
-  useRef,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { useDeferredValue, useEffect, useRef, type ReactElement, type ReactNode } from "react";
 import styles from "./ActionsSettings.module.css";
 import { CommandTable } from "./CommandTable";
 import { EntityCommandSettings } from "./EntityCommandSettings";
 import { MemorySettings } from "./MemorySettings";
 import { useSettingsNavigation } from "./settings-navigation-context";
 import { SettingsDisclosure } from "./SettingsDisclosure";
+import { SettingsLoading } from "./SettingsLoading";
 import { StatusMessage } from "./StatusMessage";
 
 const MODULES: Record<string, { title: string; icon: LucideIcon }> = {
   general: { title: "All commands", icon: ListTreeIcon },
-  web: { title: "Web", icon: GlobeIcon },
-  memory: { title: "Memory", icon: BookmarkIcon },
+  memory: { title: "Memories", icon: BookmarkIcon },
   files: { title: "Files", icon: FolderIcon },
   software: { title: "Applications", icon: AppWindowIcon },
   projects: { title: "Projects", icon: FolderOpenIcon },
   environment: { title: "Environment", icon: Settings2Icon },
-  ags: { title: "AGS", icon: TerminalIcon },
 };
 
-export function CommandSettings({
-  ags,
-  history,
-  files,
-}: {
-  ags?: ReactNode;
-  history?: ReactNode;
-  files?: ReactNode;
-}): ReactElement {
-  const { data, error, reload: load } = useSettingsResource<CommandSettingsData>(
-    "commands/catalogue",
-    () => window.verbo.commands.settings(),
-  );
+export function CommandSettings({ history, files }: { history?: ReactNode; files?: ReactNode }): ReactElement {
   const { module: selected, selectModule } = useSettingsNavigation();
   const session = useSettingsSession();
-  const [epochs, setEpochs] = useSettingsDraft<Record<string, number>>(
-    "commands/epochs",
-    {},
-  );
+  const [epochs, setEpochs] = useSettingsDraft<Record<string, number>>("commands/epochs", {});
   const resetAliases = async (ids: string[]): Promise<void> => {
     for (const id of ids) await session.resetAutosaves(`command-alias/${id}/`);
   };
@@ -72,27 +50,32 @@ export function CommandSettings({
     defaultValue: false,
     getInitialValueInEffect: false,
   });
+  const {
+    data,
+    error,
+    loading,
+    reload: load,
+  } = useSettingsResource<CommandSettingsData>(
+    "commands/catalogue",
+    () => window.verbo.commands.settings(),
+    selected === "general" || commandsOpen,
+  );
   const contentRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
   }, [selected]);
-  const modules = data?.nodes.filter((node) => !node.id.includes(".")) ?? [];
-  const moduleId = selected;
-  const { title, icon: Icon } = MODULES[moduleId] ?? {
-    title: moduleId,
+  const modules = Object.entries(MODULES)
+    .filter(([id]) => id !== "general")
+    .map(([id]) => ({ id, description: data?.nodes.find((node) => node.id === id)?.description ?? "" }));
+  const moduleId = useDeferredValue(selected, null);
+  const { title, icon: Icon } = MODULES[moduleId ?? "general"] ?? {
+    title: moduleId ?? "",
     icon: TerminalIcon,
   };
-  const count = data?.nodes.filter(
-    (node) =>
-      moduleId === "general" ||
-      node.id === moduleId ||
-      node.id.startsWith(`${moduleId}.`),
-  ).length;
+  const count = data?.nodes.filter((node) => moduleId === "general" || node.id === moduleId || node.id.startsWith(`${moduleId}.`)).length;
 
   const restored = (id: string): void => {
-    for (const node of data?.nodes ?? [])
-      if (node.id === id || node.id.startsWith(`${id}.`))
-        session.clear(`command-alias/${node.id}/`);
+    for (const node of data?.nodes ?? []) if (node.id === id || node.id.startsWith(`${id}.`)) session.clear(`command-alias/${node.id}/`);
     setEpochs((previous) => ({
       ...previous,
       ...Object.fromEntries(
@@ -136,114 +119,93 @@ export function CommandSettings({
         })}
       </nav>
       <div ref={contentRef} className={styles.commandsContent}>
+        {loading && data ? <SettingsLoading label="Refreshing commands…" /> : null}
         {error ? (
           <StatusMessage display="outline" size="sm" tone="error">
             Commands could not be loaded.
-            <Button variant="subtle" size="xs" onClick={() => void load()}>Retry loading commands</Button>
+            <Button variant="subtle" size="xs" onClick={() => void load()}>
+              Retry loading commands
+            </Button>
           </StatusMessage>
         ) : null}
-        <Stack
-          key={moduleId}
-          gap="md"
-          aria-label={`${MODULES[moduleId]?.title ?? moduleId} settings`}
-        >
-          <Group
-            className={styles.moduleHeading}
-            justify="space-between"
-            align="flex-start"
-          >
-            <Stack gap={4} className={styles.moduleIntroduction}>
-              <Group gap="sm" wrap="nowrap">
-                <Icon size={20} aria-hidden className={styles.moduleIcon} />
-                <Text component="h3" size="lg" fw={500} m={0}>
-                  {moduleId === "general" ? "All commands" : title}
-                </Text>
-              </Group>
-              <Text size="sm" c="dimmed">
-                {moduleId === "general"
-                  ? "Manage command aliases across every module."
-                  : modules.find((module) => module.id === moduleId)
-                      ?.description}
-              </Text>
-            </Stack>
-            {count !== undefined ? (
-              <Text size="xs" c="dimmed" className={styles.moduleCount}>
-                {count} {count === 1 ? "command" : "commands"}
-              </Text>
-            ) : null}
-          </Group>
-          {moduleId === "general" ? (
-            <>
-              {data ? (
-                <CommandTable
-                  data={data}
-                  reload={load}
-                  resetAliases={resetAliases}
-                  epochs={epochs}
-                  onRestored={restored}
-                />
-              ) : (
+        {moduleId !== selected ? (
+          <SettingsLoading label="Loading settings…" />
+        ) : (
+          <Stack key={moduleId} gap="md" aria-label={`${MODULES[moduleId ?? "general"]?.title ?? moduleId} settings`}>
+            <Group className={styles.moduleHeading} justify="space-between" align="flex-start">
+              <Stack gap={4} className={styles.moduleIntroduction}>
+                <Group gap="sm" wrap="nowrap">
+                  <Icon size={20} aria-hidden className={styles.moduleIcon} />
+                  <Text component="h3" size="lg" fw={500} m={0}>
+                    {moduleId === "general" ? "All commands" : title}
+                  </Text>
+                </Group>
                 <Text size="sm" c="dimmed">
-                  Loading commands…
+                  {moduleId === "general"
+                    ? "Manage command aliases across every module."
+                    : modules.find((module) => module.id === moduleId)?.description}
                 </Text>
-              )}
-              {history}
-            </>
-          ) : (
-            <>
-              <SettingsDisclosure
-                title={
-                  <Group component="span" gap="xs" wrap="nowrap">
-                    <Settings2Icon size={16} aria-hidden />
-                    <span>Other settings</span>
-                  </Group>
-                }
-                open={settingsOpen}
-                onOpenChange={setSettingsOpen}
-              >
-                {!["memory", "files", "software", "projects", "ags"].includes(
-                  moduleId,
-                ) ? (
-                  <Text size="sm" c="dimmed">
-                    No additional settings for this module. Open Commands to
-                    manage its aliases and view usage details.
-                  </Text>
-                ) : null}
-                {moduleId === "memory" ? <MemorySettings /> : null}
-                {moduleId === "files" ? files : null}
-                {moduleId === "ags" ? ags : null}
-                {moduleId === "projects" || moduleId === "software" ? (
-                  <EntityCommandSettings module={moduleId} />
-                ) : null}
-              </SettingsDisclosure>
-              <SettingsDisclosure
-                title={
-                  <Group component="span" gap="xs" wrap="nowrap">
-                    <TerminalIcon size={16} aria-hidden />
-                    <span>Commands</span>
-                  </Group>
-                }
-                open={commandsOpen}
-                onOpenChange={setCommandsOpen}
-              >
+              </Stack>
+              {count !== undefined ? (
+                <Text size="xs" c="dimmed" className={styles.moduleCount}>
+                  {count} {count === 1 ? "command" : "commands"}
+                </Text>
+              ) : null}
+            </Group>
+            {moduleId === "general" ? (
+              <>
                 {data ? (
-                  <CommandTable
-                    moduleId={moduleId}
-                    data={data}
-                    reload={load}
-                    resetAliases={resetAliases}
-                    epochs={epochs}
-                    onRestored={restored}
-                  />
+                  <CommandTable data={data} reload={load} resetAliases={resetAliases} epochs={epochs} onRestored={restored} />
                 ) : (
-                  <Text size="sm" c="dimmed">
-                    Loading commands…
-                  </Text>
+                  <SettingsLoading label="Loading commands…" />
                 )}
-              </SettingsDisclosure>
-            </>
-          )}
-        </Stack>
+                {history}
+              </>
+            ) : (
+              <>
+                {["memory", "files", "software", "projects"].includes(moduleId ?? "") ? (
+                  <SettingsDisclosure
+                    title={
+                      <Group component="span" gap="xs" wrap="nowrap">
+                        <Settings2Icon size={16} aria-hidden />
+                        <span>Other settings</span>
+                      </Group>
+                    }
+                    open={settingsOpen}
+                    onOpenChange={setSettingsOpen}
+                  >
+                    {moduleId === "memory" ? <MemorySettings /> : null}
+                    {moduleId === "files" ? files : null}
+                    {moduleId === "projects" || moduleId === "software" ? <EntityCommandSettings module={moduleId} /> : null}
+                  </SettingsDisclosure>
+                ) : null}
+                <SettingsDisclosure
+                  title={
+                    <Group component="span" gap="xs" wrap="nowrap">
+                      <TerminalIcon size={16} aria-hidden />
+                      <span>Commands</span>
+                    </Group>
+                  }
+                  open={commandsOpen}
+                  onOpenChange={setCommandsOpen}
+                >
+                  {data ? (
+                    <CommandTable
+                      moduleId={moduleId ?? undefined}
+                      data={data}
+                      reload={load}
+                      resetAliases={resetAliases}
+                      epochs={epochs}
+                      onRestored={restored}
+                    />
+                  ) : (
+                    <SettingsLoading label="Loading commands…" />
+                  )}
+                </SettingsDisclosure>
+              </>
+            )}
+          </Stack>
+        )}
       </div>
     </div>
   );

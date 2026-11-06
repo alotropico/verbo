@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { BRIDGE_VERSION, MAX_FRAME_BYTES, bridgeResponseSchema, type BridgeRequest } from "./contracts";
 import { aloRuntime } from "./runtime";
+import { processOwnerBinding } from "./process-owner-binding";
 
 type Input = Omit<BridgeRequest, "version" | "id">;
 
@@ -93,6 +94,17 @@ export function aloCallSync(input: Input): unknown {
   return decode(child.stdout, id);
 }
 export async function aloCall(input: Input, signal?: AbortSignal): Promise<unknown> {
+  if (input.method === "invoke" || input.method === "operations.decide") {
+    const isProcessRequest =
+      input.method === "invoke" &&
+      input.name === "projects.cli" &&
+      input.args &&
+      typeof input.args === "object" &&
+      "tier" in input.args &&
+      input.args.tier === "process-control";
+    const binding = await processOwnerBinding(Boolean(isProcessRequest));
+    if (binding) input = { ...input, context: { ...input.context, processBinding: binding } };
+  }
   signal?.throwIfAborted();
   const runtime = aloRuntime();
   const { id, frame } = encode(input);

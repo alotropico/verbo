@@ -156,7 +156,6 @@
   flex-direction: column;
   height: 100%;
   min-width: 0;
-  padding-block-start: var(--mantine-spacing-xl);
   position: relative;
 }
 
@@ -178,6 +177,7 @@
   grid-area: 1 / 1;
   margin-inline: auto;
   max-width: var(--thread-max-width);
+  padding-block-start: var(--mantine-spacing-xl);
   padding-inline: rem(28px);
   position: relative;
   width: 100%;
@@ -228,8 +228,7 @@
 
   &::before {
     background-attachment: fixed;
-    background-blend-mode:
-      overlay, normal, normal, normal, normal, normal, normal, normal;
+    background-blend-mode: overlay, normal, normal, normal, normal, normal, normal, normal;
     background-image: var(--shell-backdrop);
     content: "";
     inset: 0;
@@ -292,8 +291,7 @@
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 400;
   letter-spacing: -0.055em;
-  text-shadow: 0 0 rem(40px)
-    color-mix(in oklab, var(--primary) 14%, transparent);
+  text-shadow: 0 0 rem(40px) color-mix(in oklab, var(--primary) 14%, transparent);
 }
 
 .welcomeDescription {
@@ -364,8 +362,7 @@
 .starterButton:hover {
   background: color-mix(in oklab, var(--starter-color) 7%, transparent);
   border-color: color-mix(in oklab, var(--starter-color) 22%, transparent);
-  box-shadow: 0 0 rem(24px)
-    color-mix(in oklab, var(--starter-color) 5%, transparent);
+  box-shadow: 0 0 rem(24px) color-mix(in oklab, var(--starter-color) 5%, transparent);
   color: var(--foreground);
 }
 
@@ -412,13 +409,7 @@
 
 .composerShell {
   backdrop-filter: blur(rem(20px));
-  background:
-    linear-gradient(
-      120deg,
-      color-mix(in oklab, var(--primary) 2%, transparent),
-      transparent 60%
-    ),
-    var(--composer-bg);
+  background: linear-gradient(120deg, color-mix(in oklab, var(--primary) 2%, transparent), transparent 60%), var(--composer-bg);
   border-radius: var(--composer-radius);
   border: rem(1px) solid var(--surface-edge);
   box-shadow:

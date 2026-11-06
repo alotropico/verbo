@@ -204,7 +204,9 @@ export async function invokeAgent<T = unknown>(input: {
         ...(outputJsonSchema ? [`Return JSON matching this output contract:\n${JSON.stringify(outputJsonSchema)}`] : []),
       ].join("\n\n"),
       tools: invocation.tools,
-      format: invocation.format,
+      // Reserve the final contract alongside tool overhead, so a later phase cannot exceed the context allowance.
+      format: prepared.finalizationSchema ?? invocation.format,
+      canUseTools: prepared.finalization ? () => prepared.finalization!() === undefined : undefined,
       terminalResult: prepared.terminalOutput
         ? (result) => {
             const output = prepared.terminalOutput!(result);
@@ -227,8 +229,10 @@ export async function invokeAgent<T = unknown>(input: {
               budget: () => ({ ...input.budget.snapshot(), remainingMs: input.budget.remaining() }),
             },
       prelimit: checkPrelimit,
-      model: (messages, hooks) =>
-        withExchangeAgent(
+      model: (messages, hooks) => {
+        const finalContract = prepared.finalization?.();
+        const currentInvocation = finalContract ? { ...invocation, tools: false, format: finalContract } : invocation;
+        return withExchangeAgent(
           {
             agentId: prepared.agentId,
             purpose: prepared.purpose,
@@ -236,7 +240,7 @@ export async function invokeAgent<T = unknown>(input: {
             invocationId: prepared.policy.id,
             attribution: prepared.policy.attribution,
             configuredSettings,
-            effectiveSettings,
+            effectiveSettings: { ...effectiveSettings, tools: currentInvocation.tools, hasFormat: currentInvocation.format !== undefined },
             contextManifest: hooks.contextManifest
               ? {
                   ...hooks.contextManifest,
@@ -251,7 +255,7 @@ export async function invokeAgent<T = unknown>(input: {
           () =>
             input.model
               ? input.model(messages, hooks, {
-                  ...invocation,
+                  ...currentInvocation,
                   onCompletion: hooks.onCompletion,
                 })
               : streamOllamaTurn(
@@ -259,33 +263,37 @@ export async function invokeAgent<T = unknown>(input: {
                   settings,
                   hooks.signal ?? signal,
                   hooks.onText,
-                  { ...invocation, onCompletion: hooks.onCompletion },
+                  { ...currentInvocation, onCompletion: hooks.onCompletion },
                 ),
-        ),
+        );
+      },
     }),
   ));
   if (outcome.prelimit) return stopBeforeLimit();
-  // The shared turn signal aborts for a user stop or the workflow deadline; neither is this model call's time limit.
-  if (outcome.stop !== "completed" && input.budget.signal.aborted) {
-    const reason: unknown = input.budget.signal.reason;
-    const deadline = reason instanceof DOMException && reason.name === "TimeoutError";
-    throw new AgentInvocationError(
-      deadline ? "turn_deadline" : "cancelled",
-      deadline ? "The workflow reached its shared turn deadline." : "You stopped this reply.",
-      outcome.contextManifest,
-    );
-  }
-  if (outcome.stop !== "completed" && signal.aborted && signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") {
-    const summary = `The ${profile.id} invocation reached its time limit.`;
-    recordExchangeTrace("controller_decision", {
-      type: "stop",
-      code: "model_timeout",
-      summary,
-      profileId: profile.id,
-      timeoutMs: effectiveTimeoutMs,
-    });
-    throw new AgentInvocationError("model_timeout", summary, outcome.contextManifest);
-  }
+  const checkInvocationAbort = (result: Pick<Awaited<ReturnType<typeof runTurn>>, "stop" | "contextManifest">): void => {
+    // The shared turn signal aborts for a user stop or the workflow deadline; neither is this model call's time limit.
+    if (result.stop !== "completed" && input.budget.signal.aborted) {
+      const reason: unknown = input.budget.signal.reason;
+      const deadline = reason instanceof DOMException && reason.name === "TimeoutError";
+      throw new AgentInvocationError(
+        deadline ? "turn_deadline" : "cancelled",
+        deadline ? "The workflow reached its shared turn deadline." : "You stopped this reply.",
+        result.contextManifest,
+      );
+    }
+    if (result.stop !== "completed" && signal.aborted && signal.reason instanceof DOMException && signal.reason.name === "TimeoutError") {
+      const summary = `The ${profile.id} invocation reached its time limit.`;
+      recordExchangeTrace("controller_decision", {
+        type: "stop",
+        code: "model_timeout",
+        summary,
+        profileId: profile.id,
+        timeoutMs: effectiveTimeoutMs,
+      });
+      throw new AgentInvocationError("model_timeout", summary, result.contextManifest);
+    }
+  };
+  checkInvocationAbort(outcome);
   // Retained receipts prove individual results, not that a stalled workflow fulfilled its request.
   // The controller reports those receipts on failure; format repair must never turn a stall into success.
   if (outcome.stop !== "completed") {
@@ -332,7 +340,7 @@ export async function invokeAgent<T = unknown>(input: {
     task: prepared.task,
     results: outcome.results,
     invalidOutput: outcome.content,
-    correction: "Return the declared JSON contract. Questions belong in question, not a command. No further actions can be executed.",
+    correction: "Convert invalidOutput to the declared JSON contract using the retained receipts. Repair formatting only; do not add work or invent a confirmation question. Omit question unless the original task expressly requests a question or a missing necessary argument is established by the evidence. No further actions can be executed.",
     ctsInstructions: prepared.instructions,
     outputJsonSchema,
   });
@@ -379,6 +387,7 @@ export async function invokeAgent<T = unknown>(input: {
       ),
   });
   if (repaired.prelimit) return stopBeforeLimit();
+  checkInvocationAbort(repaired);
   if (repaired.stop !== "completed")
     throw new AgentInvocationError(
       repaired.stop === "capacity" ? "context_capacity" : repaired.stop === "cancelled" ? "cancelled" : "contract_output_invalid",

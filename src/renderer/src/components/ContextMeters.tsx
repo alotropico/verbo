@@ -32,6 +32,9 @@ export function ContextMeters({
   paused?: boolean;
 }): ReactElement {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
+  const loading = useAuiState((state) => state.thread.isLoading);
+  const running = useAuiState((state) => state.thread.isRunning);
+  const lastMessageId = useAuiState((state) => state.thread.messages.at(-1)?.id);
   const [snapshot, setSnapshot] = useState<{
     threadId: typeof threadId;
     audience: AgentId;
@@ -40,7 +43,7 @@ export function ContextMeters({
   const meters = snapshot?.threadId === threadId && snapshot.audience === audience ? snapshot.meters : EMPTY;
 
   useEffect(() => {
-    if (paused) return;
+    if (paused || loading || running) return;
     return startContextMeterRefresh({
       read: () =>
         window.verbo.context.estimate({
@@ -52,7 +55,7 @@ export function ContextMeters({
       events: window,
       visibilityEvents: document,
     });
-  }, [threadId, audience, paused]);
+  }, [threadId, audience, paused, loading, running, lastMessageId]);
 
   const memoryPercent = meters.memoryBudget > 0 ? Math.round((meters.memoryTokens / meters.memoryBudget) * 100) : 0;
   const contextPercent = meters.contextWindow > 0 ? Math.round((meters.contextTokens / meters.contextWindow) * 100) : 0;

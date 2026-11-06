@@ -174,6 +174,20 @@ function compactResultData(data: unknown): Record<string, unknown> | undefined {
   if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
   const kept: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(data)) {
+    if (key === "results" && Array.isArray(value)) {
+      kept.results = value.slice(0, 5).flatMap((item) => {
+        if (!item || typeof item !== "object" || typeof item.url !== "string") return [];
+        return [
+          {
+            url: item.url,
+            ...(typeof item.title === "string" ? { title: item.title.slice(0, 200) } : {}),
+            ...(typeof item.snippet === "string" ? { snippet: item.snippet.slice(0, 240) } : {}),
+          },
+        ];
+      });
+      if (value.length > 5) kept.resultsOmitted = value.length - 5;
+      continue;
+    }
     if (key === "items" && Array.isArray(value)) {
       kept.items = value.slice(0, 40).map((item) => {
         if (!item || typeof item !== "object") return item;
@@ -369,7 +383,9 @@ export function buildTurnContext(input: TurnContextInput): TurnContext {
               id: "wire",
               label: "Wire schema & tool definitions",
               tokens: wireTokens,
-              bytes: (input.tools ? Buffer.byteLength(JSON.stringify(PERMANENT_OLLAMA_TOOLS)) : 0) + (input.format ? Buffer.byteLength(JSON.stringify(input.format)) : 0),
+              bytes:
+                (input.tools ? Buffer.byteLength(JSON.stringify(PERMANENT_OLLAMA_TOOLS)) : 0) +
+                (input.format ? Buffer.byteLength(JSON.stringify(input.format)) : 0),
             },
           ]
         : []),

@@ -443,6 +443,17 @@ export const COMMAND_COVERAGE_MAP: readonly CommandCoverageEntry[] = [
     modelCaseId: "obsidian-write",
   },
   {
+    id: "obsidian.policy",
+    family: "obsidian",
+    classification: "supported",
+    effect: "read",
+    approval: "none",
+    steps: ["conversational@2.local-lookup"],
+    caseId: "obsidian-policy",
+    semantics: "read",
+    modelCaseId: "obsidian-policy",
+  },
+  {
     id: "obsidian.read",
     family: "obsidian",
     classification: "vault-prerequisite",

@@ -3,7 +3,7 @@ import { IPC_CHANNELS } from "../../shared/ipc-channels";
 import type { WebStatus } from "../../shared/web";
 import { webSettingsSchema, type WebSettings } from "../../shared/web-settings";
 import { webClient } from "../web/client";
-import { loadWebSettings, saveWebSettings } from "../web/settings-store";
+import { loadWebSettingsAsync, saveWebSettingsAsync } from "../web/settings-store";
 
 function assertTrustedWindow(event: IpcMainInvokeEvent, mainWindow: BrowserWindow): void {
   if (event.sender !== mainWindow.webContents) {
@@ -15,15 +15,15 @@ function assertTrustedWindow(event: IpcMainInvokeEvent, mainWindow: BrowserWindo
 }
 
 export function registerWebIpc(mainWindow: BrowserWindow): void {
-  const getSettings = (event: IpcMainInvokeEvent): WebSettings => {
+  const getSettings = (event: IpcMainInvokeEvent): Promise<WebSettings> => {
     assertTrustedWindow(event, mainWindow);
-    return loadWebSettings();
+    return loadWebSettingsAsync();
   };
 
-  const setSettings = (event: IpcMainInvokeEvent, payload: unknown): WebSettings => {
+  const setSettings = (event: IpcMainInvokeEvent, payload: unknown): Promise<WebSettings> => {
     assertTrustedWindow(event, mainWindow);
     const data = webSettingsSchema.parse(payload);
-    return saveWebSettings(data);
+    return saveWebSettingsAsync(data);
   };
 
   const status = (event: IpcMainInvokeEvent): Promise<WebStatus> => {

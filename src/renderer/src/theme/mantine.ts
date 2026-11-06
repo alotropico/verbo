@@ -14,6 +14,7 @@ import {
   Slider,
   Switch,
   Tooltip,
+  Tabs,
   type CSSVariablesResolver,
   type VariantColorsResolver,
 } from "@mantine/core";
@@ -36,8 +37,7 @@ const semantic = {
   "--mantine-color-disabled-color": "var(--muted-foreground)",
   "--mantine-color-disabled-border": "var(--border)",
   "--mantine-primary-color-filled": "var(--primary)",
-  "--mantine-primary-color-filled-hover":
-    "color-mix(in oklch, var(--primary) 80%, transparent)",
+  "--mantine-primary-color-filled-hover": "color-mix(in oklch, var(--primary) 80%, transparent)",
   "--mantine-primary-color-light": "var(--accent)",
   "--mantine-primary-color-light-hover": "var(--muted)",
   "--mantine-primary-color-light-color": "var(--accent-foreground)",
@@ -61,8 +61,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
 
 const variantColorResolver: VariantColorsResolver = (input) => {
   const isDestructive = input.color === "red";
-  const isPrimary =
-    input.color === undefined || input.color === input.theme.primaryColor;
+  const isPrimary = input.color === undefined || input.color === input.theme.primaryColor;
   if (!isPrimary && !isDestructive) return defaultVariantColorsResolver(input);
   const color = isDestructive ? "var(--destructive)" : "var(--primary)";
   const tint = `color-mix(in oklab, ${color} 10%, transparent)`;
@@ -123,6 +122,7 @@ export const theme = createTheme({
   defaultRadius: "md",
   variantColorResolver,
   components: {
+    Tabs: Tabs.extend({ classNames: { tab: styles.tab } }),
     Button: Button.extend({
       defaultProps: { variant: "light", radius: "lg" },
       classNames: { root: styles.button },

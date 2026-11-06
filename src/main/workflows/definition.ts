@@ -9,6 +9,7 @@ const bindings = z.record(id, boundValue);
 export const contextPatchSchema = z
   .object({
     instructions: z.string().max(8000).optional(),
+    promptMode: z.enum(["append", "replace"]).optional(),
     include: z.array(id).max(30).optional(),
     exclude: z.array(id).max(30).optional(),
     replace: z.array(id).max(30).optional(),

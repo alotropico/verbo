@@ -14,7 +14,7 @@ export class AutosaveController<Value> {
   constructor(
     private save: (value: Value) => Promise<void>,
     private notify: (state: AutosaveState) => void,
-    private delay = 350,
+    private delay = 5000,
     private merge?: (previous: Value, next: Value) => Value,
   ) {}
 
@@ -44,28 +44,32 @@ export class AutosaveController<Value> {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.flush();
+      void this.flushPending(false);
     }, this.delay);
   }
 
   async flush(): Promise<void> {
-    if (this.timer) {
+    return this.flushPending(true);
+  }
+
+  private async flushPending(immediate: boolean): Promise<void> {
+    if (immediate && this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
     if (this.running) {
       await this.running;
-      if (this.pending) await this.flush();
+      if (this.pending && (immediate || !this.timer)) await this.flushPending(immediate);
       return;
     }
-    this.running = this.drain();
+    this.running = this.drain(immediate);
     await this.running;
     this.running = null;
-    if (this.pending) await this.flush();
+    if (this.pending && (immediate || !this.timer)) await this.flushPending(immediate);
   }
 
-  private async drain(): Promise<void> {
-    while (this.pending) {
+  private async drain(immediate: boolean): Promise<void> {
+    while (this.pending && (immediate || !this.timer)) {
       if (this.timer) {
         clearTimeout(this.timer);
         this.timer = null;

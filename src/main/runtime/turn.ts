@@ -138,6 +138,8 @@ export async function runTurn(input: {
   instructions?: string;
   terminalResult?: (result: ActionResult) => string | undefined;
   tools?: boolean;
+  /** A trusted dialogue phase can narrow dispatch even when the turn began with tools. */
+  canUseTools?: () => boolean;
   /** Structured-output contract sent as the wire `format`; counted in every fit decision. */
   format?: Record<string, unknown>;
   inferenceSource?: InferenceSource;
@@ -228,13 +230,22 @@ export async function runTurn(input: {
       { id: "history", label: "Conversation history", messages: messages.slice(1, historyMessages + 1) },
       { id: "user", label: "User / task payload", messages: messages.slice(historyMessages + 1, historyMessages + 2) },
       { id: "tools", label: "Tool rounds (calls and results)", messages: messages.slice(historyMessages + 2) },
-    ].map<ContextSectionEstimate>((section) => ({
-      id: section.id, label: section.label, tokens: contextTokens(section.messages),
-      bytes: section.messages.reduce((sum, message) => sum + Buffer.byteLength(message.content) +
-        (message.role === "assistant" && message.toolCalls ? Buffer.byteLength(JSON.stringify(message.toolCalls)) : 0), 0),
-      includedCount: section.messages.length,
-      ...(section.id === "history" ? { omittedCount: built.removedCount + extraRemoved } : {}),
-    })).concat(built.manifest.sections.filter((section) => section.id === "wire")),
+    ]
+      .map<ContextSectionEstimate>((section) => ({
+        id: section.id,
+        label: section.label,
+        tokens: contextTokens(section.messages),
+        bytes: section.messages.reduce(
+          (sum, message) =>
+            sum +
+            Buffer.byteLength(message.content) +
+            (message.role === "assistant" && message.toolCalls ? Buffer.byteLength(JSON.stringify(message.toolCalls)) : 0),
+          0,
+        ),
+        includedCount: section.messages.length,
+        ...(section.id === "history" ? { omittedCount: built.removedCount + extraRemoved } : {}),
+      }))
+      .concat(built.manifest.sections.filter((section) => section.id === "wire")),
   });
 
   const finish = (stop: TurnStop, content: string, summary?: string): TurnOutcome => {
@@ -333,7 +344,8 @@ export async function runTurn(input: {
     }
 
     const toolCalls = aggregated.toolCalls.map((call) => assignedCall(call, rounds));
-    if (input.tools === false) return finish("failed", "", "A tool-free invocation returned forbidden tool output.");
+    if (input.tools === false || input.canUseTools?.() === false)
+      return finish("failed", "", "A tool-free invocation returned forbidden tool output.");
     input.onUpdate?.({
       type: "assistant_tools",
       content: "",
@@ -391,6 +403,10 @@ export async function runTurn(input: {
     };
 
     for (let index = 0; index < toolCalls.length; index += 1) {
+      if (input.canUseTools?.() === false) {
+        settleRemaining(index, "The requested dialogue phase must settle before another action.");
+        break;
+      }
       const call = toolCalls[index];
       if (!call) continue;
       if (input.signal?.aborted) {
@@ -408,11 +424,18 @@ export async function runTurn(input: {
       const key = toolKey(registry, call.name, call.arguments);
       // Invalidate observed reads after a successful effect, without extra catalog subprocesses.
       // Mutation replay identities remain unchanged.
-      if ((call.name.startsWith("capabilities.") || readKeys.has(key)) && resultRevisions.has(key) && resultRevisions.get(key) !== stateRevision) {
+      if (
+        (call.name.startsWith("capabilities.") || readKeys.has(key)) &&
+        resultRevisions.has(key) &&
+        resultRevisions.get(key) !== stateRevision
+      ) {
         discoveryResults.delete(key);
         failedInvokes.delete(key);
         priorCalls.delete(key);
-        if (previousKey === key) { previousKey = undefined; previousResult = undefined; }
+        if (previousKey === key) {
+          previousKey = undefined;
+          previousResult = undefined;
+        }
       }
       const priorToolCallId = priorCalls.get(key);
       const guard = priorToolCallId ? { priorToolCallId, stateRevision } : undefined;
@@ -455,11 +478,15 @@ export async function runTurn(input: {
               code: "duplicate_feedback",
               summary: [
                 "Previous result retained; no new execution.",
-                ...(retainedDiscovery
+                ...(["web.search", "web.next", "web.read", "files.search", "files.next"].includes(retainedResult.action)
                   ? [
-                      "Do not repeat discovery again. Invoke a matching command using the returned syntax, or finish with the verified limitations if no available command can answer the request.",
+                      "The retained result contains retrieved evidence. Read a source, make a justified refinement, or finish from that evidence; do not repeat the same retrieval.",
                     ]
-                  : []),
+                  : retainedDiscovery
+                    ? [
+                        "Do not repeat discovery again. Invoke a matching command using the returned syntax, or finish with the verified limitations if no available command can answer the request.",
+                      ]
+                    : []),
                 retainedResult.summary,
               ]
                 .join(" ")

@@ -11,12 +11,43 @@ import {
   CORE_INSTRUCTIONS,
   type ContextMessage,
 } from "./context-builder";
-import {
-  BACKGROUND_REQUEST_PRIORITY,
-  CHAT_REQUEST_PRIORITY,
-  createRequestGate,
-} from "./request-gate";
+import { BACKGROUND_REQUEST_PRIORITY, CHAT_REQUEST_PRIORITY, createRequestGate } from "./request-gate";
 import { runTurn } from "./turn";
+
+it("treats retained web evidence from capabilities.search as retrieval rather than command discovery", async () => {
+  const registry = createRegistry([]);
+  const dispatch = vi.fn(async () => ({
+    action: "web.search",
+    status: "success" as const,
+    summary: "Useful source found.",
+    data: { results: [{ url: "https://example.org/results", title: "Results", snippet: "Verified fixture", engine: "brave" }] },
+  }));
+  registry.forwardModelTool = dispatch;
+  let round = 0;
+  const result = await runTurn({
+    registry,
+    userText: "Search online",
+    history: [],
+    numCtx: 8192,
+    context: { actor: "model", threadId: "web-retained" },
+    gate: createRequestGate(),
+    model: async (messages) => {
+      if (round++ === 2) {
+        const feedback = JSON.parse(messages.at(-1)!.content) as ActionResult;
+        expect(feedback.summary).toContain("Read a source");
+        expect(feedback.summary).not.toContain("matching command");
+      }
+      return [
+        {
+          done: true,
+          message: { tool_calls: [{ function: { name: "capabilities.search", arguments: { query: "current midterms", target: "web" } } }] },
+        },
+      ];
+    },
+  });
+  expect(result.stop).toBe("no_progress");
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve: (value: T) => void = () => undefined;
@@ -27,10 +58,7 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 // Leave room for the required prompt and recent message, but not the old 400-character round.
-function trimmingBudget(
-  userText: string,
-  memory?: Parameters<typeof composeSystemPrompt>[0],
-): number {
+function trimmingBudget(userText: string, memory?: Parameters<typeof composeSystemPrompt>[0]): number {
   return Math.ceil(
     contextTokens([
       { role: "system", content: composeSystemPrompt(memory) },
@@ -67,18 +95,45 @@ describe("turn context", () => {
     let effects = 0;
     let rounds = 0;
     const guards: unknown[] = [];
-    const registry = createRegistry([{
-      id: "files.fixture", description: "Fixture write", args: z.object({}).strict(), kind: "mutation", approval: "none", example: {},
-      execute: () => { effects += 1; return { action: "files.fixture", status: "success", activity: "change", summary: "Saved." }; },
-    }]);
-    const outcome = await runTurn({ userText: "Save once", history: [], numCtx: 8192,
-      context: { actor: "model", threadId: "thread" }, gate: createRequestGate(), registry,
-      model: async () => [{ message: { tool_calls: [{ id: `call-${++rounds}`, function: { name: "actions.invoke", arguments: { name: "files.fixture", args: {} } } }] }, done: true }],
-      onUpdate: (update) => { if (update.type === "tool_result" && update.guard) guards.push(update.guard); },
+    const registry = createRegistry([
+      {
+        id: "files.fixture",
+        description: "Fixture write",
+        args: z.object({}).strict(),
+        kind: "mutation",
+        approval: "none",
+        example: {},
+        execute: () => {
+          effects += 1;
+          return { action: "files.fixture", status: "success", activity: "change", summary: "Saved." };
+        },
+      },
+    ]);
+    const outcome = await runTurn({
+      userText: "Save once",
+      history: [],
+      numCtx: 8192,
+      context: { actor: "model", threadId: "thread" },
+      gate: createRequestGate(),
+      registry,
+      model: async () => [
+        {
+          message: {
+            tool_calls: [{ id: `call-${++rounds}`, function: { name: "actions.invoke", arguments: { name: "files.fixture", args: {} } } }],
+          },
+          done: true,
+        },
+      ],
+      onUpdate: (update) => {
+        if (update.type === "tool_result" && update.guard) guards.push(update.guard);
+      },
     });
     expect(outcome.stop).toBe("no_progress");
     expect(effects).toBe(1);
-    expect(guards).toEqual([{ priorToolCallId: "call-1", stateRevision: 1 }, { priorToolCallId: "call-1", stateRevision: 1 }]);
+    expect(guards).toEqual([
+      { priorToolCallId: "call-1", stateRevision: 1 },
+      { priorToolCallId: "call-1", stateRevision: 1 },
+    ]);
   });
   it("settles remaining announcements without dispatch after a trusted terminal result", async () => {
     let effects = 0,
@@ -108,8 +163,7 @@ describe("turn context", () => {
       context: { actor: "model", threadId: "thread" },
       gate: createRequestGate(),
       registry,
-      terminalResult: (result) =>
-        result.status === "not_supported" ? "terminal" : undefined,
+      terminalResult: (result) => (result.status === "not_supported" ? "terminal" : undefined),
       model: async () => {
         inferences += 1;
         return [
@@ -130,10 +184,7 @@ describe("turn context", () => {
     });
     expect(result.stop).toBe("completed");
     expect(result.content).toBe("terminal");
-    expect(result.results.map((result) => result.status)).toEqual([
-      "not_supported",
-      "cancelled",
-    ]);
+    expect(result.results.map((result) => result.status)).toEqual(["not_supported", "cancelled"]);
     expect(result.results[1]?.code).toBe("unattempted");
     expect(effects).toBe(1);
     expect(inferences).toBe(1);
@@ -205,13 +256,7 @@ describe("turn context", () => {
                 path: "desktop:/agent-files/note.md",
                 type: "file",
                 modified: payload,
-                n:
-                  typeof args === "object" &&
-                  args !== null &&
-                  "n" in args &&
-                  typeof args.n === "number"
-                    ? args.n
-                    : 0,
+                n: typeof args === "object" && args !== null && "n" in args && typeof args.n === "number" ? args.n : 0,
               },
             ],
           },
@@ -227,11 +272,7 @@ describe("turn context", () => {
       gate: createRequestGate(),
       registry,
       model: async (messages) => {
-        seen.push(
-          messages.flatMap((message) =>
-            message.role === "tool" ? [message.content] : [],
-          ),
-        );
+        seen.push(messages.flatMap((message) => (message.role === "tool" ? [message.content] : [])));
         if (seen.length < 3) {
           return [
             {
@@ -263,8 +304,9 @@ describe("turn context", () => {
     expect(seen[2]?.[1]).toContain(payload);
     expect(result.contextManifest?.compactedToolCount).toBeGreaterThan(0);
     expect(result.contextManifest?.sections.find((section) => section.id === "tools")?.includedCount).toBe(4);
-    expect(result.contextManifest?.sections.reduce((sum, section) => sum + section.tokens, 0))
-      .toBe(result.contextManifest?.totalEstimatedTokens);
+    expect(result.contextManifest?.sections.reduce((sum, section) => sum + section.tokens, 0)).toBe(
+      result.contextManifest?.totalEstimatedTokens,
+    );
   });
   it("drops renderer system text and trims old history before the latest user message", () => {
     const built = buildTurnContext({
@@ -330,14 +372,8 @@ describe("turn context", () => {
     if (!built.ok) return;
     const text = JSON.stringify(built.messages);
     expect(text).toContain("kept-recent");
-    expect(built.messages.some((message) => message.role === "tool")).toBe(
-      false,
-    );
-    expect(
-      built.messages.some(
-        (message) => message.role === "assistant" && message.toolCalls,
-      ),
-    ).toBe(false);
+    expect(built.messages.some((message) => message.role === "tool")).toBe(false);
+    expect(built.messages.some((message) => message.role === "assistant" && message.toolCalls)).toBe(false);
     expect(built.removedCount).toBe(2);
   });
 
@@ -537,94 +573,89 @@ describe("turn runner", () => {
     expect(calls).toBe(1);
   });
 
-  it.each(["success", "error", "denied"] as const)(
-    "retains core instructions after a %s approval receipt",
-    async (status) => {
-      const mutation: Capability = {
-        id: "files.rename",
-        description: "Test mutation.",
-        kind: "mutation",
-        approval: "required",
-        args: z.object({}).strict(),
-        example: {},
-        execute(): ActionResult {
-          return {
-            action: "files.rename",
-            status: "requires_confirmation",
-            summary: "Rename 1 file",
-            operationId: "op-1",
-          };
-        },
-      };
-      const gate = createRequestGate();
-      let calls = 0;
-      const seen: string[] = [];
-      const outcome = await runTurn({
-        userText: "Rename it",
-        history: [],
-        numCtx: 8192,
-        context: { actor: "model", threadId: "thread-1" },
-        gate,
-        registry: createRegistry([platformCapability(), mutation]),
-        awaitDecision: async () => ({
+  it.each(["success", "error", "denied"] as const)("retains core instructions after a %s approval receipt", async (status) => {
+    const mutation: Capability = {
+      id: "files.rename",
+      description: "Test mutation.",
+      kind: "mutation",
+      approval: "required",
+      args: z.object({}).strict(),
+      example: {},
+      execute(): ActionResult {
+        return {
           action: "files.rename",
-          status,
-          summary:
-            status === "success" ? "Renamed 1 file" : "No file was renamed",
+          status: "requires_confirmation",
+          summary: "Rename 1 file",
           operationId: "op-1",
-        }),
-        onUpdate: (update) => {
-          if (update.type === "approval") seen.push(update.result.status);
-          if (update.type === "tool_result") seen.push(update.result.status);
-        },
-        model: async (messages) => {
-          expect(messages[0]).toEqual({
-            role: "system",
-            content: CORE_INSTRUCTIONS,
-          });
-          calls += 1;
-          if (calls === 1) {
-            return [
-              {
-                message: {
-                  role: "assistant",
-                  content: "",
-                  tool_calls: [
-                    {
-                      function: {
-                        index: 0,
-                        name: "actions.invoke",
-                        arguments: { name: "files.rename", args: {} },
-                      },
-                    },
-                  ],
-                },
-                done: true,
-              },
-            ];
-          }
-          expect(messages.at(-1)).toMatchObject({
-            role: "tool",
-            content: expect.stringContaining(`"status":"${status}"`),
-          });
+        };
+      },
+    };
+    const gate = createRequestGate();
+    let calls = 0;
+    const seen: string[] = [];
+    const outcome = await runTurn({
+      userText: "Rename it",
+      history: [],
+      numCtx: 8192,
+      context: { actor: "model", threadId: "thread-1" },
+      gate,
+      registry: createRegistry([platformCapability(), mutation]),
+      awaitDecision: async () => ({
+        action: "files.rename",
+        status,
+        summary: status === "success" ? "Renamed 1 file" : "No file was renamed",
+        operationId: "op-1",
+      }),
+      onUpdate: (update) => {
+        if (update.type === "approval") seen.push(update.result.status);
+        if (update.type === "tool_result") seen.push(update.result.status);
+      },
+      model: async (messages) => {
+        expect(messages[0]).toEqual({
+          role: "system",
+          content: CORE_INSTRUCTIONS,
+        });
+        calls += 1;
+        if (calls === 1) {
           return [
             {
               message: {
                 role: "assistant",
-                content:
-                  status === "success" ? "Renamed." : "No file was renamed.",
+                content: "",
+                tool_calls: [
+                  {
+                    function: {
+                      index: 0,
+                      name: "actions.invoke",
+                      arguments: { name: "files.rename", args: {} },
+                    },
+                  },
+                ],
               },
               done: true,
             },
           ];
-        },
-      });
-      expect(outcome.stop).toBe("completed");
-      expect(outcome.results.map((result) => result.status)).toEqual([status]);
-      expect(seen).toEqual(["requires_confirmation", status]);
-      expect(calls).toBe(2);
-    },
-  );
+        }
+        expect(messages.at(-1)).toMatchObject({
+          role: "tool",
+          content: expect.stringContaining(`"status":"${status}"`),
+        });
+        return [
+          {
+            message: {
+              role: "assistant",
+              content: status === "success" ? "Renamed." : "No file was renamed.",
+            },
+            done: true,
+          },
+        ];
+      },
+    });
+    expect(outcome.stop).toBe("completed");
+    expect(outcome.results.map((result) => result.status)).toEqual([status]);
+    expect(seen).toEqual(["requires_confirmation", status]);
+    expect(calls).toBe(2);
+  });
 
   it("stops when the same tool request repeats", async () => {
     const gate = createRequestGate();
@@ -657,11 +688,7 @@ describe("turn runner", () => {
     expect(outcome.stop).toBe("no_progress");
     expect(outcome.toolRequests).toBe(2);
     expect(outcome.rounds).toBe(3);
-    expect(outcome.results.map((result) => result.code)).toEqual([
-      undefined,
-      "duplicate_feedback",
-      "guard_blocked",
-    ]);
+    expect(outcome.results.map((result) => result.code)).toEqual([undefined, "duplicate_feedback", "guard_blocked"]);
   });
 
   it("stops an alternating discovery loop with the size rejection", async () => {
@@ -843,8 +870,7 @@ describe("turn runner", () => {
   });
 
   it("does not execute the same failed invoke again after another call", async () => {
-    const rejection =
-      "A folder selection can change at most 100 files. This one is larger, so nothing changed.";
+    const rejection = "A folder selection can change at most 100 files. This one is larger, so nothing changed.";
     let moves = 0;
     let step = 0;
     const registry = createRegistry([
@@ -916,11 +942,7 @@ describe("turn runner", () => {
     expect(outcome.stop).toBe("no_progress");
     expect(outcome.summary).toBe(rejection);
     expect(moves).toBe(2);
-    expect(outcome.results.map((result) => result.code)).toEqual([
-      "too_large",
-      "too_large",
-      "guard_blocked",
-    ]);
+    expect(outcome.results.map((result) => result.code)).toEqual(["too_large", "too_large", "guard_blocked"]);
   });
 
   it("treats a legacy list path as the same discovery call", async () => {
@@ -959,10 +981,7 @@ describe("turn runner", () => {
                   function: {
                     index: 0,
                     name: "capabilities.list",
-                    arguments:
-                      step % 2 === 1
-                        ? { category: "files" }
-                        : { path: "files" },
+                    arguments: step % 2 === 1 ? { category: "files" } : { path: "files" },
                   },
                 },
               ],
@@ -974,11 +993,7 @@ describe("turn runner", () => {
     });
     expect(outcome.stop).toBe("no_progress");
     expect(outcome.toolRequests).toBe(2);
-    expect(outcome.results.map((result) => result.code)).toEqual([
-      undefined,
-      "duplicate_feedback",
-      "guard_blocked",
-    ]);
+    expect(outcome.results.map((result) => result.code)).toEqual([undefined, "duplicate_feedback", "guard_blocked"]);
   });
 
   it("still runs alternating reads that are not repeated discovery", async () => {
@@ -1040,11 +1055,7 @@ describe("turn runner", () => {
     });
     expect(outcome.stop).toBe("completed");
     expect(outcome.content).toBe("Done.");
-    expect(outcome.results.map((result) => result.summary)).toEqual([
-      "Page a",
-      "Page b",
-      "Page a",
-    ]);
+    expect(outcome.results.map((result) => result.summary)).toEqual(["Page a", "Page b", "Page a"]);
   });
 
   it("names an empty Ollama finish", async () => {
@@ -1056,9 +1067,7 @@ describe("turn runner", () => {
       numCtx: 8192,
       context: { actor: "model", threadId: "thread-1" },
       gate,
-      model: async () => [
-        { message: { role: "assistant", content: "" }, done: true },
-      ],
+      model: async () => [{ message: { role: "assistant", content: "" }, done: true }],
     });
     expect(outcome.stop).toBe("completed");
     expect(outcome.content).toBe("");

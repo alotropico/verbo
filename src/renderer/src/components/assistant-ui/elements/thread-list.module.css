@@ -13,7 +13,7 @@
   flex-direction: column;
   gap: rem(4px);
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .searchClear {
@@ -66,8 +66,7 @@
 .newButton {
   background: transparent;
   border: rem(1px) solid color-mix(in oklab, var(--primary) 14%, transparent);
-  box-shadow: inset 0 rem(1px) 0
-    color-mix(in oklab, var(--foreground) 4%, transparent);
+  box-shadow: inset 0 rem(1px) 0 color-mix(in oklab, var(--foreground) 4%, transparent);
   color: var(--primary);
   height: rem(40px);
   transition:
@@ -258,17 +257,11 @@
   display: none;
 }
 
-.itemRoot[data-running]:is(
-    :hover,
-    :has(:focus-visible),
-    :has([aria-expanded="true"])
-  )
-  .moreIcon {
+.itemRoot[data-running]:is(:hover, :has(:focus-visible), :has([aria-expanded="true"])) .moreIcon {
   display: block;
 }
 
-.itemRoot:is(:hover, :has(:focus-visible), :has([aria-expanded="true"]))
-  .runningSlot {
+.itemRoot:is(:hover, :has(:focus-visible), :has([aria-expanded="true"])) .runningSlot {
   display: none;
 }
 
@@ -360,4 +353,11 @@
     animation: none;
     transition: none;
   }
+}
+
+.virtualViewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
 }

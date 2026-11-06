@@ -125,8 +125,11 @@ export function createAloRegistry(
               summary: "Alo could not validate the command. No effect was dispatched.",
             };
           }
-          recordCommandResolution({ toolCallId: context.toolCallId, submitted: { name, args },
-            ...(admitted.ok ? { resolved: { name: admitted.name, args: admitted.args } } : { deniedCode: admitted.result.code }) });
+          recordCommandResolution({
+            toolCallId: context.toolCallId,
+            submitted: { name, args },
+            ...(admitted.ok ? { resolved: { name: admitted.name, args: admitted.args } } : { deniedCode: admitted.result.code }),
+          });
           if (!admitted.ok) return admitted.result;
           // Only a referenced, verified app upload crosses the ownership boundary.
           if (database && typeof admitted.args.contentRef === "string") {
@@ -164,7 +167,16 @@ export function createAloRegistry(
           const ledger = context.parentReceiptId || context.derivedDispatch ? undefined : policy?.ledger;
           let claim: ReturnType<NonNullable<typeof ledger>["before"]> | undefined;
           try {
-            claim = ledger?.before(admitted.name, admitted.args, admitted.kind, registry.normalize?.(admitted.name, admitted.args).args);
+            const processMutation =
+              admitted.name === "projects.cli" &&
+              admitted.args.tier === "process-control" &&
+              ["start", "stop"].includes(String(admitted.args.processAction ?? "start"));
+            claim = ledger?.before(
+              admitted.name,
+              admitted.args,
+              processMutation ? "mutation" : admitted.kind,
+              registry.normalize?.(admitted.name, admitted.args).args,
+            );
           } catch (error) {
             const failure = error as { code?: string; message?: string };
             return {
@@ -180,7 +192,10 @@ export function createAloRegistry(
           // Web readiness is acquired lazily for an admitted web action only; denied actions, discovery and
           // ordinary conversation never start a service. Only the validated binding crosses to Alo.
           let webBinding = context.webBinding;
-          if ((admitted.name === "web.search" || admitted.name === "web.next" || admitted.name === "web.read") && context.resolveWebBinding) {
+          if (
+            (admitted.name === "web.search" || admitted.name === "web.next" || admitted.name === "web.read") &&
+            context.resolveWebBinding
+          ) {
             const resolved = await context.resolveWebBinding(context.signal);
             if (!resolved.ok) {
               const unavailable: ActionResult = {
@@ -277,15 +292,37 @@ export function createAloRegistry(
       }
       // Unified public retrieval uses the same lazy service binding as an explicit web action.
       // Admission happens first so discovery cannot start a service outside the step's grants.
-      if (name === "capabilities.search" && args && typeof args === "object" && "target" in args && args.target === "web" && context.resolveWebBinding) {
-        const search = z.object({ query: z.string().min(2).max(128), cursor: z.string().optional(), scope: z.never().optional() }).passthrough().safeParse(args);
+      if (
+        name === "capabilities.search" &&
+        args &&
+        typeof args === "object" &&
+        "target" in args &&
+        args.target === "web" &&
+        context.resolveWebBinding
+      ) {
+        const search = z
+          .object({ query: z.string().min(2).max(128), cursor: z.string().optional(), scope: z.never().optional() })
+          .passthrough()
+          .safeParse(args);
         if (search.success) {
           const action = search.data.cursor ? "web.next" : "web.search";
           const webArgs = search.data.cursor ? { cursor: search.data.cursor } : { query: search.data.query };
-          const admitted = admissionSchema.parse(aloCallSync({ method: "catalog", args: { operation: "admit", name: action, args: webArgs }, context: aloContext(context, database) }));
+          const admitted = admissionSchema.parse(
+            aloCallSync({
+              method: "catalog",
+              args: { operation: "admit", name: action, args: webArgs },
+              context: aloContext(context, database),
+            }),
+          );
           if (!admitted.ok) return admitted.result;
           const resolved = await context.resolveWebBinding(context.signal);
-          if (!resolved.ok) return { action, status: resolved.code === "cancelled" ? "cancelled" : "error", code: resolved.code, summary: resolved.summary };
+          if (!resolved.ok)
+            return {
+              action,
+              status: resolved.code === "cancelled" ? "cancelled" : "error",
+              code: resolved.code,
+              summary: resolved.summary,
+            };
           context = { ...context, webBinding: resolved.binding };
         }
       }

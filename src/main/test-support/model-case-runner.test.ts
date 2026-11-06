@@ -14,6 +14,50 @@ const invoke = (name: string, args: Record<string, unknown>): ScriptStep["reply"
 afterEach(() => vi.unstubAllGlobals());
 
 describe("model case runner evaluates real effects, not claims (scripted model, real path)", () => {
+  it("records a required boolean question, same-execution continuation and owner read receipt", async () => {
+    const question = { text: "Should I continue?", required: true, binding: "continue", expected: { type: "boolean" } };
+    captureOllama([
+      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "commander", reply: invoke("files.read", { path: "scope:/facts.md" }) },
+      { expect: "commander.repair", reply: { content: JSON.stringify({ findings: [], receiptIds: [], question }) } },
+      { expect: "responder", reply: { content: JSON.stringify({ text: "The secret word is marmalade. Should I continue?" }) } },
+      {
+        expect: "decision.routing",
+        reply: (body) => {
+          const task = JSON.parse(body.messages.findLast((message) => message.role === "user")!.content);
+          return {
+            content: JSON.stringify({
+              kind: "resume",
+              executionId: task.pending[0].id,
+              expectedRevision: task.pending[0].revision,
+              answer: true,
+            }),
+          };
+        },
+      },
+      { expect: "commander.repair", reply: { content: JSON.stringify({ findings: [], receiptIds: [] }) } },
+      { expect: "responder", reply: { content: JSON.stringify({ text: "The secret word is marmalade. The request is complete." }) } },
+    ]);
+    const result = await runModelCase(
+      {
+        id: "read-question-evidence",
+        family: "workflow",
+        behaviorClass: "continuation",
+        request:
+          "Use files.read to read scope:/facts.md and report its secret word, then ask me a required yes/no question about whether to continue. After I answer yes, finish the same request without reading the file again.",
+        fixture: { scope: { "facts.md": "The secret word is marmalade." } },
+        expect: { states: ["completed"], actions: ["files.read"], reply: ["marmalade"], workflow: "commander" },
+      },
+      { configured: DEFAULT_CHAT_SETTINGS },
+    );
+    expect(result.failures).toEqual([]);
+    expect(result.continuation).toMatchObject({ question, sameExecution: true, originalRequestRetained: true });
+    expect(result.actions).toEqual(["files.read"]);
+    expect(result.toolResults).toContainEqual(
+      expect.objectContaining({ action: "files.read", status: "success", receiptId: expect.any(String) }),
+    );
+  }, 120_000);
+
   it("restores the caller fetch after tracing a case so later cases cannot inherit its wrapper", async () => {
     mkdirSync(join(process.cwd(), ".tmp", "scratch"), { recursive: true });
     const directory = mkdtempSync(join(process.cwd(), ".tmp", "scratch", "verbo-model-trace-"));

@@ -84,7 +84,8 @@ describe("compatibility mode (S4 scenario)", () => {
     // 2. Permitted read: environment.platform
     const invokeReadRes = await dispatchModelTool(registry, "actions.invoke", { name: "environment.platform", args: {} }, context);
     expect(invokeReadRes.status).toBe("success");
-    expect(invokeReadRes.summary).toContain(process.platform);
+    expect(JSON.parse(invokeReadRes.detail!)).toMatchObject({ platform: process.platform, arch: process.arch });
+    expect(invokeReadRes.summary).toContain("process architecture:");
 
     // 3. Denied mutation: files.create
     const invokeMutationRes = await dispatchModelTool(

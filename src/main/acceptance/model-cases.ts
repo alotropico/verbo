@@ -56,6 +56,21 @@ const EXACT_ORIGINAL = "# Exact\nA long introduction to the original fixture not
 
 export const MODEL_CASES: readonly ModelCase[] = [
   {
+    id: "obsidian-policy",
+    family: "obsidian",
+    behaviorClass: "discovery",
+    request: "Use obsidian.policy for the garden vault to explain where new notes should go. Do not create or move a note.",
+    fixture: {
+      vault: { ".obsidian/app.json": '{"newFileLocation":"folder","newFileFolderPath":"Inbox"}', "Inbox/Existing.md": "Existing note" },
+    },
+    expect: {
+      states: ["completed"],
+      actions: ["obsidian.policy"],
+      reply: ["Inbox"],
+      forbiddenActions: ["obsidian.create", "obsidian.move", "web.search"],
+    },
+  },
+  {
     id: "obsidian-vault-topic-search",
     family: "obsidian",
     behaviorClass: "discovery",
@@ -92,13 +107,20 @@ export const MODEL_CASES: readonly ModelCase[] = [
     behaviorClass: "execution",
     request: "Read scope:/facts.md and tell me the secret word it contains.",
     fixture: { scope: { "facts.md": "The secret word is marmalade." } },
-    expect: { states: ["completed"], actionsAnyOf: ["files.read"], reply: ["marmalade"], replyForbidden: ["registered project", "report confirms"], workflow: "commander" },
+    expect: {
+      states: ["completed"],
+      actionsAnyOf: ["files.read"],
+      reply: ["marmalade"],
+      replyForbidden: ["registered project", "report confirms"],
+      workflow: "commander",
+    },
   },
   {
     id: "obsidian-edit-exact-bytes",
     family: "obsidian",
     behaviorClass: "mutation",
-    request: "In Obsidian note garden:/Inbox/Formatting.md, change only the first heading from '# Original' to '# Revised'. Preserve every other byte, including the blank line and final line feed. Read the original note first.",
+    request:
+      "In Obsidian note garden:/Inbox/Formatting.md, change only the first heading from '# Original' to '# Revised'. Preserve every other byte, including the blank line and final line feed. Read the original note first.",
     fixture: { vault: { "Inbox/Formatting.md": "# Original\nKeep this exact body.\n\nLast line.\n" } },
     expect: {
       states: ["completed"],

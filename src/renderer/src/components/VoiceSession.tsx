@@ -1,49 +1,22 @@
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { cx } from "@/lib/cx";
-import {
-  LOCAL_COMMAND_EVENT,
-  publishCommandStatus,
-} from "@/runtime/command-status";
+import { LOCAL_COMMAND_EVENT, publishCommandStatus } from "@/runtime/command-status";
 import { holdQueueLease, takeQueueLease } from "@/runtime/queue-lease";
 import { startVoiceCapture, type VoiceCapture } from "@/runtime/voice-capture";
 import { useAui, useAuiState, type ThreadMessage } from "@assistant-ui/react";
+import { SettingsNavigationContext } from "./settings-navigation-context";
 import { Button, Textarea } from "@mantine/core";
 import { ChatBlob } from "@/features/chat-blob";
-import {
-  revealTextPrefix,
-  speechProgress,
-  type SpeechCaption,
-} from "@shared/speech-reveal";
-import {
-  silenceSendDecision,
-  joinSpeech,
-  speechChunks,
-  voiceStatusLine,
-  type VoiceDraftResult,
-} from "@shared/voice-draft";
+import { revealTextPrefix, speechProgress, type SpeechCaption } from "@shared/speech-reveal";
+import { silenceSendDecision, joinSpeech, speechChunks, voiceStatusLine, type VoiceDraftResult } from "@shared/voice-draft";
 import { ProgressiveRecognition } from "@shared/progressive-recognition";
 import { MAX_VOICE_TEXT_CHARS, type VoiceInfo } from "@shared/voice";
-import {
-  DEFAULT_VOICE_SETTINGS,
-  VOICE_SETTINGS_EVENT,
-  type VoiceSettings,
-} from "@shared/voice-settings";
+import { DEFAULT_VOICE_SETTINGS, VOICE_SETTINGS_EVENT, type VoiceSettings } from "@shared/voice-settings";
 import { MicIcon, SquareIcon } from "lucide-react";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type PropsWithChildren,
-  type ReactElement,
-} from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren, type ReactElement } from "react";
 import styles from "./VoiceSession.module.css";
 import threadStyles from "./assistant-ui/elements/thread.module.css";
-import {
-  VoiceSessionContext,
-  useVoiceSession,
-  type VoiceSessionValue,
-} from "./voice-session-context";
+import { VoiceSessionContext, useVoiceSession, type VoiceSessionValue } from "./voice-session-context";
 
 function replyText(message: ThreadMessage): string {
   if (message.role !== "assistant") return "";
@@ -58,14 +31,10 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
   const threadId = useAuiState((state) => state.threads.mainThreadId);
   const modelRunning = useAuiState((state) => state.thread.isRunning);
   const [active, setActive] = useState(false);
-  const [capture, setCapture] = useState<"idle" | "listening" | "transcribing">(
-    "idle",
-  );
+  const [capture, setCapture] = useState<"idle" | "listening" | "transcribing">("idle");
   const [paused, setPaused] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const [speechCaption, setSpeechCaption] = useState<SpeechCaption | null>(
-    null,
-  );
+  const [speechCaption, setSpeechCaption] = useState<SpeechCaption | null>(null);
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draftState, setDraftState] = useState({ threadId: "", text: "" });
@@ -104,9 +73,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
         .then((snapshot) => {
           if (threadRef.current !== threadId) return;
           aheadRef.current =
-            snapshot.hold ||
-            Boolean(snapshot.serviceHold) ||
-            snapshot.items.some((item) => item.id !== snapshot.outgoingId);
+            snapshot.hold || Boolean(snapshot.serviceHold) || snapshot.items.some((item) => item.id !== snapshot.outgoingId);
           considerRef.current();
         })
         .catch(() => undefined);
@@ -116,12 +83,8 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
   }, []);
   const playToken = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const applyRef = useRef<(result: VoiceDraftResult) => Promise<void>>(
-    async () => undefined,
-  );
-  const speakRef = useRef<
-    (text: string, origin: string, messageId: string | null) => Promise<void>
-  >(async () => undefined);
+  const applyRef = useRef<(result: VoiceDraftResult) => Promise<void>>(async () => undefined);
+  const speakRef = useRef<(text: string, origin: string, messageId: string | null) => Promise<void>>(async () => undefined);
   const shownRef = useRef("");
   const captionRef = useRef<SpeechCaption | null>(null);
   const flushRef = useRef<() => Promise<void>>(async () => undefined);
@@ -139,8 +102,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
     setDraftState({ threadId: id, text });
   };
 
-  const anchor = (): string | null =>
-    aui.thread().getState().messages.at(-1)?.id ?? null;
+  const anchor = (): string | null => aui.thread().getState().messages.at(-1)?.id ?? null;
 
   const clearCaption = (): void => {
     if (!captionRef.current && shownRef.current.length === 0) return;
@@ -205,11 +167,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
     } catch (caught: unknown) {
       takeQueueLease();
       await window.verbo.queue.release(result.item.id);
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not send the voice draft.",
-      );
+      setError(caught instanceof Error ? caught.message : "Could not send the voice draft.");
     }
   };
 
@@ -219,16 +177,10 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
     return remoteId;
   };
 
-  const playWav = (
-    audio: Uint8Array,
-    token: number,
-    onProgress: (ratio: number) => void,
-  ): Promise<void> => {
+  const playWav = (audio: Uint8Array, token: number, onProgress: (ratio: number) => void): Promise<void> => {
     const copy = new Uint8Array(audio.byteLength);
     copy.set(audio);
-    const url = URL.createObjectURL(
-      new Blob([copy.buffer], { type: "audio/wav" }),
-    );
+    const url = URL.createObjectURL(new Blob([copy.buffer], { type: "audio/wav" }));
     return new Promise((resolve) => {
       const element = new Audio(url);
       audioRef.current = element;
@@ -279,17 +231,9 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
     });
   };
 
-  const speakText = async (
-    text: string,
-    origin: string,
-    messageId: string | null,
-  ): Promise<void> => {
+  const speakText = async (text: string, origin: string, messageId: string | null): Promise<void> => {
     if (!activeRef.current || mutedRef.current) return;
-    const chunks = speechChunks(
-      text,
-      MAX_VOICE_TEXT_CHARS,
-      settingsRef.current.maxSpokenChunks,
-    );
+    const chunks = speechChunks(text, MAX_VOICE_TEXT_CHARS, settingsRef.current.maxSpokenChunks);
     if (chunks.length === 0) return;
     const token = playToken.current + 1;
     playToken.current = token;
@@ -344,14 +288,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
 
   const flushDraft = async (): Promise<void> => {
     const id = aui.threadListItem.getState().remoteId;
-    if (
-      !id ||
-      editingRef.current ||
-      sendingRef.current ||
-      hearingRef.current ||
-      unfinished.current.size ||
-      recognizer.current?.pending
-    )
+    if (!id || editingRef.current || sendingRef.current || hearingRef.current || unfinished.current.size || recognizer.current?.pending)
       return;
     if (aui.thread().getState().isRunning) return;
     sendingRef.current = true;
@@ -372,8 +309,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
   };
 
   const considerSend = (): void => {
-    const quietForMs =
-      quietAt.current === null ? null : performance.now() - quietAt.current;
+    const quietForMs = quietAt.current === null ? null : performance.now() - quietAt.current;
     const silenceSendMs = settingsRef.current.silenceSendMs;
     const decision = silenceSendDecision({
       quietForMs,
@@ -381,8 +317,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       modelRunning: aui.thread().getState().isRunning,
       hasDraft: draftRef.current.trim().length > 0,
       silenceSendMs,
-      recognitionPending:
-        unfinished.current.size > 0 || recognizer.current?.pending === true,
+      recognitionPending: unfinished.current.size > 0 || recognizer.current?.pending === true,
       hearing: hearingRef.current,
       queueHeld: aheadRef.current,
     });
@@ -445,11 +380,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
         });
       },
       preview: (id, text) => {
-        if (
-          listenGen.current === gen &&
-          utteranceModes.current.get(id) === "dictation" &&
-          !editingRef.current
-        )
+        if (listenGen.current === gen && utteranceModes.current.get(id) === "dictation" && !editingRef.current)
           setPreview({ threadId: threadRef.current, id, text });
       },
       commit: async (utteranceId, text) => {
@@ -490,12 +421,9 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       },
       pending: (pending) => {
         if (listenGen.current !== gen) return;
-        const outstanding =
-          pending || unfinished.current.size > 0 || hearingRef.current;
+        const outstanding = pending || unfinished.current.size > 0 || hearingRef.current;
         setRecognizing(outstanding);
-        setCapture(
-          pending ? "transcribing" : activeRef.current ? "listening" : "idle",
-        );
+        setCapture(pending ? "transcribing" : activeRef.current ? "listening" : "idle");
         if (!outstanding) considerRef.current();
       },
     });
@@ -509,10 +437,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       }),
       onSpeechStart: (id) => {
         if (listenGen.current !== gen) return;
-        utteranceMode.current =
-          aui.thread().getState().isRunning || aheadRef.current
-            ? "control"
-            : "dictation";
+        utteranceMode.current = aui.thread().getState().isRunning || aheadRef.current ? "control" : "dictation";
         utteranceModes.current.set(id, utteranceMode.current);
         unfinished.current.add(id);
         setRecognizing(true);
@@ -565,11 +490,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       .catch((caught: unknown) => {
         if (listenGen.current !== gen) return;
         stopListening();
-        setError(
-          caught instanceof Error
-            ? caught.message
-            : "Microphone capture failed. Typed chat still works.",
-        );
+        setError(caught instanceof Error ? caught.message : "Microphone capture failed. Typed chat still works.");
       });
   };
 
@@ -630,9 +551,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       ).detail;
       if (detail?.newThread) aui.threads().switchToNewThread();
       if (detail?.openMemory) {
-        window.dispatchEvent(
-          new CustomEvent("verbo:open-settings", { detail: { tab: "memory" } }),
-        );
+        window.dispatchEvent(new CustomEvent("verbo:open-settings", { detail: { tab: "memory" } }));
       }
     };
     window.addEventListener(LOCAL_COMMAND_EVENT, onCommand);
@@ -688,8 +607,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
     hasDraft: shownDraft.trim().length > 0,
     modelRunning,
   });
-  const shownPreview =
-    preview && preview.threadId === threadId ? preview.text : "";
+  const shownPreview = preview && preview.threadId === threadId ? preview.text : "";
   const transcript = joinSpeech(shownDraft, shownPreview);
   const showDraft = transcript.length > 0 || editing || recognizing;
   const value: VoiceSessionValue = {
@@ -713,9 +631,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
         replaceDraft("");
         return;
       }
-      void window.verbo.voice
-        .discard(id)
-        .then((result) => applyRef.current(result));
+      void window.verbo.voice.discard(id).then((result) => applyRef.current(result));
     },
     sendDraft: () => {
       void (async () => {
@@ -752,7 +668,12 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       const next = { ...settingsRef.current, voiceId: id };
       settingsGen.current += 1;
       settingsRef.current = next;
-      void window.verbo.voice.setSettings(next);
+      void window.verbo.voice
+        .setSettings({ voiceId: id })
+        .then((saved) => {
+          window.dispatchEvent(new CustomEvent(VOICE_SETTINGS_EVENT, { detail: saved }));
+        })
+        .catch(() => setError("Could not save the selected voice."));
     },
     stopSpeech,
     toggle,
@@ -761,9 +682,7 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       editingRef.current = false;
       const id = aui.threadListItem.getState().remoteId;
       if (!id) return;
-      void window.verbo.voice
-        .save({ threadId: id, text: draftRef.current })
-        .then((result) => applyRef.current(result));
+      void window.verbo.voice.save({ threadId: id, text: draftRef.current }).then((result) => applyRef.current(result));
     },
     toggleMuted: () => {
       const next = !mutedRef.current;
@@ -773,15 +692,16 @@ function VoiceSessionProvider({ children }: PropsWithChildren): ReactElement {
       const saved = { ...settingsRef.current, speakReplies: !next };
       settingsGen.current += 1;
       settingsRef.current = saved;
-      void window.verbo.voice.setSettings(saved);
+      void window.verbo.voice
+        .setSettings({ speakReplies: saved.speakReplies })
+        .then((settings) => {
+          window.dispatchEvent(new CustomEvent(VOICE_SETTINGS_EVENT, { detail: settings }));
+        })
+        .catch(() => setError("Could not save reply speech settings."));
     },
   };
 
-  return (
-    <VoiceSessionContext.Provider value={value}>
-      {children}
-    </VoiceSessionContext.Provider>
-  );
+  return <VoiceSessionContext.Provider value={value}>{children}</VoiceSessionContext.Provider>;
 }
 
 export function VoiceDraftPanel(): ReactElement | null {
@@ -789,11 +709,7 @@ export function VoiceDraftPanel(): ReactElement | null {
   const [editing, setEditing] = useState(false);
   if (!session?.showDraft) return null;
   return (
-    <section
-      className={threadStyles.userMessageRoot}
-      aria-label="Pending voice message"
-      data-provisional="true"
-    >
+    <section className={threadStyles.userMessageRoot} aria-label="Pending voice message" data-provisional="true">
       <div className={threadStyles.userContentWrapper}>
         <TextVoiceDraft text={session.transcript || "Recognizing…"} />
         {editing ? (
@@ -830,12 +746,7 @@ export function VoiceDraftPanel(): ReactElement | null {
           >
             Send draft
           </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="subtle"
-            onClick={session.discardDraft}
-          >
+          <Button type="button" size="xs" variant="subtle" onClick={session.discardDraft}>
             Discard
           </Button>
         </div>
@@ -855,12 +766,10 @@ function TextVoiceDraft({ text }: { text: string }): ReactElement {
 
 export function VoiceOrb(): ReactElement | null {
   const session = useVoiceSession();
-  if (!session?.active) return null;
+  const settingsOpened = useContext(SettingsNavigationContext)?.opened ?? false;
+  if (!session?.active || settingsOpened) return null;
   return (
-    <div
-      className={styles.orbDock}
-      data-state={session.speaking ? "playback" : "listening"}
-    >
+    <div className={styles.orbDock} data-state={session.speaking ? "playback" : "listening"}>
       <div className={styles.orb}>
         <ChatBlob />
       </div>
@@ -877,21 +786,12 @@ export function VoiceSessionButton(): ReactElement | null {
       tooltip={label}
       side="bottom"
       type="button"
-      className={cx(
-        threadStyles.composerIconButton,
-        session.active
-          ? threadStyles.composerVoiceLive
-          : threadStyles.composerVoice,
-      )}
+      className={cx(threadStyles.composerIconButton, session.active ? threadStyles.composerVoiceLive : threadStyles.composerVoice)}
       aria-label={label}
       aria-pressed={session.active}
       onClick={session.toggle}
     >
-      {session.active ? (
-        <SquareIcon className={threadStyles.composerIconSm} />
-      ) : (
-        <MicIcon className={threadStyles.composerIconSm} />
-      )}
+      {session.active ? <SquareIcon className={threadStyles.composerIconSm} /> : <MicIcon className={threadStyles.composerIconSm} />}
     </TooltipIconButton>
   );
 }

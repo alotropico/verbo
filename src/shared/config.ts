@@ -11,6 +11,7 @@ export type ChatSettings = {
   keepAlive: string;
   /** Persisted, extensible inference roles. Agent authority is validated separately by the runtime. */
   roles?: Record<string, InferenceRole>;
+  rolePrompts?: import("./role-prompts").RolePrompts;
 };
 
 export type InferenceRole = {

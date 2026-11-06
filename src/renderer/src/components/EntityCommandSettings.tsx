@@ -1,9 +1,5 @@
-import {
-  FolderPlusIcon,
-  ScanSearchIcon,
-  ShieldPlusIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { SettingsLoading } from "./SettingsLoading";
+import { FolderPlusIcon, ScanSearchIcon, ShieldPlusIcon, Trash2Icon } from "lucide-react";
 import {
   Button,
   Checkbox,
@@ -33,44 +29,32 @@ import { ProjectsTable } from "./ProjectsTable";
 import { SettingsDisclosure } from "./SettingsDisclosure";
 import { SettingsSection } from "./SettingsSection";
 import { SettingsLabel } from "./SettingsLabel";
-import {
-  useSettingsAutosave,
-  useSettingsDraft,
-  useSettingsRef,
-  useSettingsForm,
-} from "@/hooks/use-settings-draft";
+import { useSettingsAutosave, useSettingsDraft, useSettingsRef, useSettingsForm } from "@/hooks/use-settings-draft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useConfirmation } from "./confirmation-context";
 import { scopeAliasSchema } from "@shared/files";
 import styles from "./ActionsSettings.module.css";
 
-function ApplicationEditor({
-  application,
-  reload,
-}: {
-  application?: RegisteredApplication;
-  reload: () => void;
-}): ReactElement {
+function ApplicationEditor({ application, reload }: { application: RegisteredApplication; reload: () => void }): ReactElement {
+  const [opened, setOpened] = useSettingsDraft(`application/${application.id}/open`, false);
+  return (
+    <SettingsDisclosure title={application.name} open={opened} onOpenChange={setOpened}>
+      {opened ? <ApplicationForm application={application} reload={reload} /> : null}
+    </SettingsDisclosure>
+  );
+}
+
+function ApplicationForm({ application, reload }: { application?: RegisteredApplication; reload: () => void }): ReactElement {
   const key = `application/${application?.id ?? "new"}/`;
-  const [notice, setNotice] = useSettingsDraft<StatusFeedback | null>(
-    key + "notice",
-    null,
-  );
+  const [notice, setNotice] = useSettingsDraft<StatusFeedback | null>(key + "notice", null);
   const [busy, setBusy] = useSettingsDraft(key + "busy", false);
-  const [opened, setOpened] = useSettingsDraft(key + "open", false);
-  const [aliasSearch, setAliasSearch] = useSettingsDraft(
-    key + "alias-search",
-    "",
-  );
+  const [aliasSearch, setAliasSearch] = useSettingsDraft(key + "alias-search", "");
   const confirm = useConfirmation();
-  const autosave = useSettingsAutosave<ApplicationRegistrationInput>(
-    key + "save",
-    async (value) => {
-      const result = await window.verbo.commands.saveApplication(value);
-      if (!result.ok) throw new Error(result.summary);
-      reload();
-    },
-  );
+  const autosave = useSettingsAutosave<ApplicationRegistrationInput>(key + "save", async (value) => {
+    const result = await window.verbo.commands.saveApplication(value);
+    if (!result.ok) throw new Error(result.summary);
+    reload();
+  });
   const form = useSettingsForm(key + "form", {
     mode: "uncontrolled",
     onValuesChange: () => {
@@ -83,11 +67,7 @@ function ApplicationEditor({
       enabled: application?.enabled ?? true,
       cwdPolicy: application?.cwdPolicy ?? "project",
       arguments:
-        application?.launchArguments
-          .map((binding) =>
-            "literal" in binding ? binding.literal : "{project}",
-          )
-          .join("\n") ?? "{project}",
+        application?.launchArguments.map((binding) => ("literal" in binding ? binding.literal : "{project}")).join("\n") ?? "{project}",
     },
   });
   const save = async (): Promise<void> => {
@@ -98,22 +78,14 @@ function ApplicationEditor({
       aliases: value.aliases,
       executable: value.executable,
       enabled: value.enabled,
-      supportedTargets: application?.supportedTargets ?? [
-        "folder",
-        "repository",
-      ],
+      supportedTargets: application?.supportedTargets ?? ["folder", "repository"],
       supportedPlatforms: ["win32"],
       cwdPolicy: value.cwdPolicy,
-      launchArguments: value.arguments
-        .split("\n")
-        .map((line) =>
-          line === "{project}" ? { target: "path" } : { literal: line },
-        ),
+      launchArguments: value.arguments.split("\n").map((line) => (line === "{project}" ? { target: "path" } : { literal: line })),
     });
     if (!parsed.success) {
       setNotice({
-        text:
-          parsed.error.issues[0]?.message ?? "Check the application settings.",
+        text: parsed.error.issues[0]?.message ?? "Check the application settings.",
         tone: "error",
       });
       return;
@@ -145,12 +117,7 @@ function ApplicationEditor({
       {!application ? <Text fw={500}>Register an application</Text> : null}
       <SimpleGrid type="container" cols={{ base: 1, "640px": 2 }} spacing="sm">
         <TextInput
-          label={
-            <SettingsLabel
-              label="Display name"
-              tip="The name shown for this application in Settings and project choices."
-            />
-          }
+          label={<SettingsLabel label="Display name" tip="The name shown for this application in Settings and project choices." />}
           key={form.key("name")}
           {...form.getInputProps("name")}
         />
@@ -167,18 +134,13 @@ function ApplicationEditor({
           key={form.key("aliases")}
           {...form.getInputProps("aliases")}
         />
+        <TextInput
+          label={<SettingsLabel label="Windows executable" tip="Full path to the installed application’s .exe file." />}
+          placeholder="Choose the installed .exe path"
+          key={form.key("executable")}
+          {...form.getInputProps("executable")}
+        />
       </SimpleGrid>
-      <TextInput
-        label={
-          <SettingsLabel
-            label="Windows executable"
-            tip="Full path to the installed application’s .exe file."
-          />
-        }
-        placeholder="Choose the installed .exe path"
-        key={form.key("executable")}
-        {...form.getInputProps("executable")}
-      />
       <Textarea
         label={
           <SettingsLabel
@@ -191,12 +153,7 @@ function ApplicationEditor({
         key={form.key("arguments")}
         {...form.getInputProps("arguments")}
       />
-      <SimpleGrid
-        type="container"
-        cols={{ base: 1, "640px": 2 }}
-        spacing="md"
-        className={styles.preferenceFields}
-      >
+      <SimpleGrid type="container" cols={{ base: 1, "640px": 2 }} spacing="md" className={styles.preferenceFields}>
         <Select
           label={
             <SettingsLabel
@@ -215,27 +172,19 @@ function ApplicationEditor({
         />
         <Switch
           label={
-            <SettingsLabel
-              label="Available for projects"
-              tip="Allow this trusted application to be selected when opening projects."
-            />
+            <SettingsLabel label="Available for projects" tip="Allow this trusted application to be selected when opening projects." />
           }
           key={form.key("enabled")}
           {...form.getInputProps("enabled", { type: "checkbox" })}
         />
       </SimpleGrid>
       <Text size="xs">
-        Registration trusts this executable and these arguments. Model launches
-        require confirmation. Launch receipts confirm that the program started.
+        Registration trusts this executable and these arguments. Model launches require confirmation. Launch receipts confirm that the
+        program started.
       </Text>
-      <Group gap="xs">
+      <Group gap="xs" justify="flex-end">
         {!application ? (
-          <Button
-            leftSection={<ShieldPlusIcon aria-hidden size={16} />}
-            size="xs"
-            loading={busy}
-            onClick={() => void save()}
-          >
+          <Button leftSection={<ShieldPlusIcon aria-hidden size={16} />} size="xs" loading={busy} onClick={() => void save()}>
             Add and trust application
           </Button>
         ) : null}
@@ -254,9 +203,7 @@ function ApplicationEditor({
                 destructive: true,
                 onConfirm: async () => {
                   await autosave.controller.reset();
-                  const result = await window.verbo.commands.removeApplication(
-                    application.id,
-                  );
+                  const result = await window.verbo.commands.removeApplication(application.id);
                   if (!result.ok) throw new Error(result.summary);
                   reload();
                 },
@@ -267,12 +214,7 @@ function ApplicationEditor({
           </Button>
         ) : null}
       </Group>
-      {application ? (
-        <AutosaveStatus
-          state={autosave.state}
-          retry={() => autosave.controller.retry()}
-        />
-      ) : null}
+      {application ? <AutosaveStatus state={autosave.state} retry={() => autosave.controller.retry()} /> : null}
       {notice ? (
         <StatusMessage display="plain" size="sm" tone={notice.tone}>
           {notice.text}
@@ -280,58 +222,30 @@ function ApplicationEditor({
       ) : null}
     </Stack>
   );
-  return application ? (
-    <SettingsDisclosure
-      title={application.name}
-      open={opened}
-      onOpenChange={setOpened}
-    >
-      {editor}
-    </SettingsDisclosure>
-  ) : (
-    editor
-  );
+  return editor;
 }
 
-function ApplicationDiscovery({
-  data,
-  reload,
-}: {
-  data: EntitySettings;
-  reload: () => void;
-}): ReactElement {
-  const [candidates, setCandidates] = useSettingsDraft<
-    Array<{ name: string; aliases: string[]; executable: string }>
-  >("application-discovery/candidates", []);
+function ApplicationDiscovery({ data, reload }: { data: EntitySettings; reload: () => void }): ReactElement {
+  const [candidates, setCandidates] = useSettingsDraft<Array<{ name: string; aliases: string[]; executable: string }>>(
+    "application-discovery/candidates",
+    [],
+  );
   const [busy, setBusy] = useSettingsDraft("application-discovery/busy", false);
   const [error, setError] = useSettingsDraft("application-discovery/error", "");
-  const [detectionNotice, setDetectionNotice] = useSettingsDraft(
-    "application-discovery/notice",
-    "",
+  const [detectionNotice, setDetectionNotice] = useSettingsDraft("application-discovery/notice", "");
+  const [importSettings, setImportSettings] = useSettingsDraft<ProjectImportSettings>(
+    "application-discovery/import-settings",
+    data.projectImport ?? { enabled: false, applicationIds: [] },
   );
-  const [importSettings, setImportSettings] =
-    useSettingsDraft<ProjectImportSettings>(
-      "application-discovery/import-settings",
-      data.projectImport ?? { enabled: false, applicationIds: [] },
-    );
-  const currentRef = useSettingsRef(
-    "application-discovery/current",
-    importSettings,
-  );
-  const baselineRef = useSettingsRef(
-    "application-discovery/baseline",
-    JSON.stringify(importSettings),
-  );
+  const currentRef = useSettingsRef("application-discovery/current", importSettings);
+  const baselineRef = useSettingsRef("application-discovery/baseline", JSON.stringify(importSettings));
   const confirm = useConfirmation();
-  const autosave = useSettingsAutosave<ProjectImportSettings>(
-    "application-discovery/save",
-    async (value) => {
-      const result = await window.verbo.commands.saveProjectImport(value);
-      if (!result.ok) throw new Error(result.summary);
-      baselineRef.current = JSON.stringify(value);
-      reload();
-    },
-  );
+  const autosave = useSettingsAutosave<ProjectImportSettings>("application-discovery/save", async (value) => {
+    const result = await window.verbo.commands.saveProjectImport(value);
+    if (!result.ok) throw new Error(result.summary);
+    baselineRef.current = JSON.stringify(value);
+    reload();
+  });
   useEffect(() => {
     if (JSON.stringify(currentRef.current) === baselineRef.current) {
       const next = data.projectImport ?? { enabled: false, applicationIds: [] };
@@ -346,14 +260,8 @@ function ApplicationDiscovery({
     currentRef.current = next;
     autosave.controller.schedule(next);
   };
-  const toggle = async (
-    candidate: (typeof candidates)[number],
-    checked: boolean,
-  ): Promise<void> => {
-    const existing = data.applications.find(
-      (app) =>
-        app.executable.toLowerCase() === candidate.executable.toLowerCase(),
-    );
+  const toggle = async (candidate: (typeof candidates)[number], checked: boolean): Promise<void> => {
+    const existing = data.applications.find((app) => app.executable.toLowerCase() === candidate.executable.toLowerCase());
     if (!checked && existing) {
       await confirm({
         title: "Remove application?",
@@ -362,15 +270,9 @@ function ApplicationDiscovery({
         destructive: true,
         onConfirm: async () => {
           await autosave.controller.flush();
-          const result = await window.verbo.commands.removeApplication(
-            existing.id,
-          );
+          const result = await window.verbo.commands.removeApplication(existing.id);
           if (!result.ok) throw new Error(result.summary);
-          chooseFavorites(
-            currentRef.current.applicationIds.filter(
-              (id) => id !== existing.id,
-            ),
-          );
+          chooseFavorites(currentRef.current.applicationIds.filter((id) => id !== existing.id));
           reload();
         },
       });
@@ -384,8 +286,7 @@ function ApplicationDiscovery({
       if (!aliases.length) {
         let suffix = 2;
         let alias = `${candidate.aliases[0].slice(0, 25)}-${suffix}`;
-        while (used.has(alias))
-          alias = `${candidate.aliases[0].slice(0, 25)}-${++suffix}`;
+        while (used.has(alias)) alias = `${candidate.aliases[0].slice(0, 25)}-${++suffix}`;
         aliases = [alias];
       }
       const result = await window.verbo.commands.saveApplication({
@@ -399,22 +300,13 @@ function ApplicationDiscovery({
         launchArguments: [{ target: "path" }],
       });
       if (!result.ok) throw new Error(result.summary);
-      const next = await window.verbo.commands.entities();
-      const added = next.applications.find(
-        (app) =>
-          app.executable.toLowerCase() === candidate.executable.toLowerCase(),
-      );
+      const next = await window.verbo.commands.entities("software");
+      const added = next.applications.find((app) => app.executable.toLowerCase() === candidate.executable.toLowerCase());
       if (added && currentRef.current.applicationIds.length < 16)
-        chooseFavorites([
-          ...new Set([...currentRef.current.applicationIds, added.id]),
-        ]);
+        chooseFavorites([...new Set([...currentRef.current.applicationIds, added.id])]);
       reload();
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Could not register the application.",
-      );
+      setError(cause instanceof Error ? cause.message : "Could not register the application.");
     } finally {
       setBusy(false);
     }
@@ -438,9 +330,7 @@ function ApplicationDiscovery({
                     : "No available programs were detected. You can add an application manually below.",
                 );
               })
-              .catch(() =>
-                setError("Available applications could not be detected."),
-              )
+              .catch(() => setError("Available applications could not be detected."))
               .finally(() => setBusy(false));
           }}
         >
@@ -453,8 +343,7 @@ function ApplicationDiscovery({
         </Text>
       ) : null}
       <Text size="xs" c="dimmed">
-        Select a program to add and trust it. Check its launch arguments below
-        if it needs a special folder option.
+        Select a program to add and trust it. Check its launch arguments below if it needs a special folder option.
       </Text>
       {candidates.map((candidate) => (
         <Checkbox
@@ -462,80 +351,65 @@ function ApplicationDiscovery({
           label={candidate.name}
           description={candidate.executable}
           disabled={busy}
-          checked={data.applications.some(
-            (app) =>
-              app.executable.toLowerCase() ===
-              candidate.executable.toLowerCase(),
-          )}
-          onChange={(event) =>
-            void toggle(candidate, event.currentTarget.checked)
-          }
+          checked={data.applications.some((app) => app.executable.toLowerCase() === candidate.executable.toLowerCase())}
+          onChange={(event) => void toggle(candidate, event.currentTarget.checked)}
         />
       ))}
-      <Switch
-        label={
-          <SettingsLabel
-            label="Use selected applications as favorites on project import"
-            tip="Apply these favorites only to newly imported projects. Existing project preferences stay as they are."
-          />
-        }
-        checked={importSettings.enabled}
-        onChange={(event) => {
-          const next = {
-            ...currentRef.current,
-            enabled: event.currentTarget.checked,
-            applicationIds: event.currentTarget.checked
-              ? [
-                  ...new Set([
-                    ...currentRef.current.applicationIds,
-                    ...data.applications
-                      .filter(
-                        (app) =>
-                          candidates.some(
-                            (candidate) =>
-                              candidate.executable.toLowerCase() ===
-                              app.executable.toLowerCase(),
-                          ) &&
-                          app.enabled &&
-                          app.supportedTargets.includes("folder"),
-                      )
-                      .map((app) => app.id),
-                  ]),
-                ]
-              : currentRef.current.applicationIds,
-          };
-          if (next.applicationIds.length > 16) {
-            setError(
-              "Choose up to 16 applications as favorites for new projects.",
-            );
-            return;
+      <SimpleGrid cols={{ base: 1, sm: 2 }}>
+        <Switch
+          label={
+            <SettingsLabel
+              label="Use selected applications as favorites on project import"
+              tip="Apply these favorites only to newly imported projects. Existing project preferences stay as they are."
+            />
           }
-          currentRef.current = next;
-          setImportSettings(next);
-          autosave.controller.schedule(next);
-        }}
-      />
-      <MultiSelect
-        label={
-          <SettingsLabel
-            label="Applications selected for imports"
-            tip="Choose up to 16 registered applications as favorites for new projects. Newly selected detected programs are added here automatically."
-          />
-        }
-        data={data.applications
-          .filter(
-            (app) => app.enabled && app.supportedTargets.includes("folder"),
-          )
-          .map((app) => ({ value: app.id, label: app.name }))}
-        value={importSettings.applicationIds}
-        maxValues={16}
-        searchable
-        onChange={chooseFavorites}
-      />
-      <AutosaveStatus
-        state={autosave.state}
-        retry={() => autosave.controller.retry()}
-      />
+          checked={importSettings.enabled}
+          onChange={(event) => {
+            const next = {
+              ...currentRef.current,
+              enabled: event.currentTarget.checked,
+              applicationIds: event.currentTarget.checked
+                ? [
+                    ...new Set([
+                      ...currentRef.current.applicationIds,
+                      ...data.applications
+                        .filter(
+                          (app) =>
+                            candidates.some((candidate) => candidate.executable.toLowerCase() === app.executable.toLowerCase()) &&
+                            app.enabled &&
+                            app.supportedTargets.includes("folder"),
+                        )
+                        .map((app) => app.id),
+                    ]),
+                  ]
+                : currentRef.current.applicationIds,
+            };
+            if (next.applicationIds.length > 16) {
+              setError("Choose up to 16 applications as favorites for new projects.");
+              return;
+            }
+            currentRef.current = next;
+            setImportSettings(next);
+            autosave.controller.schedule(next);
+          }}
+        />
+        <MultiSelect
+          label={
+            <SettingsLabel
+              label="Applications selected for imports"
+              tip="Choose up to 16 registered applications as favorites for new projects. Newly selected detected programs are added here automatically."
+            />
+          }
+          data={data.applications
+            .filter((app) => app.enabled && app.supportedTargets.includes("folder"))
+            .map((app) => ({ value: app.id, label: app.name }))}
+          value={importSettings.applicationIds}
+          maxValues={16}
+          searchable
+          onChange={chooseFavorites}
+        />
+      </SimpleGrid>
+      <AutosaveStatus state={autosave.state} retry={() => autosave.controller.retry()} />
       {error ? (
         <StatusMessage display="plain" tone="error">
           {error}
@@ -545,25 +419,22 @@ function ApplicationDiscovery({
   );
 }
 
-export function EntityCommandSettings({
-  module,
-}: {
-  module: "projects" | "software";
-}): ReactElement {
-  const { data: snapshot, error: loadError, reload } = useSettingsResource<EntitySettings>(
-    "entities/registrations",
-    () => window.verbo.commands.entities(),
-  );
+export function EntityCommandSettings({ module }: { module: "projects" | "software" }): ReactElement {
+  const {
+    data: snapshot,
+    error: loadError,
+    loading,
+    reload,
+  } = useSettingsResource<EntitySettings>(`entities/${module}`, () => window.verbo.commands.entities(module));
   // Keep the large table render interruptible while the shared resource rejects stale loads.
   const data = useDeferredValue(snapshot, null);
   const [error, setError] = useSettingsDraft(`${module}/error`, "");
   const [alias, setAlias] = useSettingsDraft(`${module}/alias`, "");
   const [busy, setBusy] = useSettingsDraft(`${module}/busy`, false);
-  const [manualOpen, setManualOpen] = useSettingsDraft(
-    "software/manual-open",
-    false,
-  );
-  const load = useCallback((): void => { void reload(); }, [reload]);
+  const [manualOpen, setManualOpen] = useSettingsDraft("software/manual-open", false);
+  const load = useCallback((): void => {
+    void reload();
+  }, [reload]);
   const changed = useCallback((): void => {
     window.dispatchEvent(new Event("verbo:entities-changed"));
   }, []);
@@ -584,30 +455,20 @@ export function EntityCommandSettings({
       {loadError ? (
         <StatusMessage display="plain" tone="error">
           Registrations could not be loaded.
-          <Button variant="subtle" size="xs" onClick={load}>Retry loading registrations</Button>
+          <Button variant="subtle" size="xs" onClick={load}>
+            Retry loading registrations
+          </Button>
         </StatusMessage>
       ) : null}
-      {!data && !loadError ? (
-        <Text size="sm" c="dimmed">
-          Loading registrations…
-        </Text>
-      ) : null}
+      {(loading || !data) && !loadError ? <SettingsLoading label="Loading registrations…" /> : null}
       {module === "software" ? (
         <>
           {data ? <ApplicationDiscovery data={data} reload={changed} /> : null}
-          <SettingsDisclosure
-            title="Add an application manually"
-            open={manualOpen}
-            onOpenChange={setManualOpen}
-          >
-            <ApplicationEditor reload={changed} />
+          <SettingsDisclosure title="Add an application manually" open={manualOpen} onOpenChange={setManualOpen}>
+            <ApplicationForm reload={changed} />
           </SettingsDisclosure>
           {data?.applications.map((app) => (
-            <ApplicationEditor
-              key={app.id}
-              application={app}
-              reload={changed}
-            />
+            <ApplicationEditor key={app.id} application={app} reload={changed} />
           ))}
         </>
       ) : (
@@ -638,8 +499,7 @@ export function EntityCommandSettings({
                   .pick()
                   .then(async (pick) => {
                     if (!pick.ok) {
-                      if (pick.code !== "cancelled")
-                        throw new Error(pick.summary);
+                      if (pick.code !== "cancelled") throw new Error(pick.summary);
                       return;
                     }
                     const result = await window.verbo.projects.add({
@@ -650,13 +510,7 @@ export function EntityCommandSettings({
                     setAlias("");
                     changed();
                   })
-                  .catch((cause: unknown) =>
-                    setError(
-                      cause instanceof Error
-                        ? cause.message
-                        : "Could not add the project.",
-                    ),
-                  )
+                  .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not add the project."))
                   .finally(() => setBusy(false));
               }}
             >
@@ -678,13 +532,7 @@ export function EntityCommandSettings({
                     if (!result.ok) throw new Error(result.summary);
                     notify({ message: result.summary, tone: "success" });
                   })
-                  .catch((cause: unknown) =>
-                    setError(
-                      cause instanceof Error
-                        ? cause.message
-                        : "Could not enable project writes.",
-                    ),
-                  )
+                  .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Could not enable project writes."))
                   .finally(() => setBusy(false));
               }}
             >
@@ -696,13 +544,7 @@ export function EntityCommandSettings({
               No projects registered yet.
             </Text>
           ) : null}
-          {data?.projects.length ? (
-            <ProjectsTable
-              projects={data.projects}
-              applications={data.applications}
-              reload={changed}
-            />
-          ) : null}
+          {data?.projects.length ? <ProjectsTable projects={data.projects} applications={data.applications} reload={changed} /> : null}
         </>
       )}
     </SettingsSection>

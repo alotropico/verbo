@@ -39,6 +39,14 @@ afterEach(() => {
 });
 
 describe("trusted diagnostic settings and cleanup", () => {
+  it("reports status without performing a storage sweep on a presentation poll", () => {
+    const db = state.database!;
+    db.prepare("INSERT INTO turn_events(id,thread_id,message_id,turn_id,seq,kind,payload_json,created_at) VALUES('expired','chat','reply','old',0,'model_exchange','{}',1)").run();
+    invoke(IPC_CHANNELS.diagnosticsStatus);
+    expect(db.prepare("SELECT 1 FROM turn_events WHERE id='expired'").get()).toBeTruthy();
+    invoke(IPC_CHANNELS.diagnosticsConfigure, { retentionDays: 1 });
+    expect(db.prepare("SELECT 1 FROM turn_events WHERE id='expired'").get()).toBeUndefined();
+  });
   it("rejects foreign senders, frames, forged expiry and invalid bounds", () => {
     for (const channel of [IPC_CHANNELS.diagnosticsStatus, IPC_CHANNELS.diagnosticsConfigure, IPC_CHANNELS.diagnosticsClear]) {
       expect(() => invoke(channel, {}, { sender: {} as IpcMainInvokeEvent["sender"] })).toThrow("sender");

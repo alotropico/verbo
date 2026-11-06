@@ -14,8 +14,8 @@ const ipc = vi.hoisted(() => ({
 }));
 
 const settingsMock = vi.hoisted(() => ({
-  loadWebSettings: vi.fn<() => WebSettings>(),
-  saveWebSettings: vi.fn<(settings: WebSettings) => WebSettings>(),
+  loadWebSettings: vi.fn<() => Promise<WebSettings>>(),
+  saveWebSettings: vi.fn<(settings: WebSettings) => Promise<WebSettings>>(),
 }));
 
 const clientMock = vi.hoisted(() => ({
@@ -29,8 +29,8 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("../web/settings-store", () => ({
-  loadWebSettings: settingsMock.loadWebSettings,
-  saveWebSettings: settingsMock.saveWebSettings,
+  loadWebSettingsAsync: settingsMock.loadWebSettings,
+  saveWebSettingsAsync: settingsMock.saveWebSettings,
 }));
 
 vi.mock("../web/client", () => ({
@@ -85,7 +85,7 @@ describe("web IPC", () => {
     );
   });
 
-  it("handles getSettings via loadWebSettings", () => {
+  it("handles getSettings via async storage", async () => {
     const { invoke } = createFixture();
     const fakeSettings: WebSettings = {
       engines: ["duckduckgo", "brave"],
@@ -93,14 +93,14 @@ describe("web IPC", () => {
       maxSnippetChars: 240,
       timeoutMs: 8000,
     };
-    settingsMock.loadWebSettings.mockReturnValueOnce(fakeSettings);
+    settingsMock.loadWebSettings.mockResolvedValueOnce(fakeSettings);
 
-    const result = invoke(IPC_CHANNELS.webSettingsGet);
+    const result = await invoke(IPC_CHANNELS.webSettingsGet);
     expect(result).toEqual(fakeSettings);
     expect(settingsMock.loadWebSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("handles setSettings with validation; rejects invalid payloads without writing", () => {
+  it("handles setSettings with validation; rejects invalid payloads without writing", async () => {
     const { invoke } = createFixture();
     const valid: WebSettings = {
       engines: ["duckduckgo", "google"],
@@ -108,9 +108,9 @@ describe("web IPC", () => {
       maxSnippetChars: 300,
       timeoutMs: 10000,
     };
-    settingsMock.saveWebSettings.mockReturnValueOnce(valid);
+    settingsMock.saveWebSettings.mockResolvedValueOnce(valid);
 
-    const result = invoke(IPC_CHANNELS.webSettingsSet, valid);
+    const result = await invoke(IPC_CHANNELS.webSettingsSet, valid);
     expect(result).toEqual(valid);
     expect(settingsMock.saveWebSettings).toHaveBeenCalledWith(valid);
 

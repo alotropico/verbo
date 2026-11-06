@@ -114,13 +114,7 @@
 
 .modalContent {
   backdrop-filter: blur(rem(32px));
-  background:
-    linear-gradient(
-      145deg,
-      color-mix(in oklab, var(--foreground) 3%, transparent),
-      transparent 55%
-    ),
-    var(--surface-raised);
+  background: linear-gradient(145deg, color-mix(in oklab, var(--foreground) 3%, transparent), transparent 55%), var(--surface-raised);
   border: rem(1px) solid var(--surface-edge);
   border-radius: var(--radius-panel);
   box-shadow:
@@ -191,4 +185,10 @@
   .input {
     transition: none;
   }
+}
+
+.tab[data-active] {
+  background: var(--sidebar-accent);
+  border-color: var(--primary);
+  color: var(--primary);
 }

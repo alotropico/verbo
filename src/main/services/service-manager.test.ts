@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createServiceManager } from "./service-manager";
 
 function harness(options?: { ollamaUp?: boolean }): {
@@ -45,6 +45,47 @@ function harness(options?: { ollamaUp?: boolean }): {
 }
 
 describe("service manager", () => {
+  it("does not spawn Ollama if the window quits while its initial probe is pending", async () => {
+    let release!: (value: { ok: boolean; version: null }) => void;
+    const spawn = vi.fn(() => ({ pid: 41, kill: vi.fn() }));
+    const manager = createServiceManager({
+      probeOllama: () => new Promise((resolve) => { release = resolve; }),
+      spawnOllama: spawn,
+      waitOllama: async () => true,
+      ensureVoice: async () => ({ mode: "started", detail: "Ready", pid: 42, owned: true }),
+      stopVoiceSpawned: () => undefined,
+      stopVoiceVerified: async () => ({ ok: true, summary: "Stopped" }),
+    });
+    const boot = manager.boot();
+    await manager.shutdown();
+    release({ ok: false, version: null });
+    await boot;
+    expect(spawn).not.toHaveBeenCalled();
+    await manager.start("ollama");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("kills an app-owned process even when shutdown precedes service readiness", async () => {
+    let ready!: (value: boolean) => void;
+    const kill = vi.fn();
+    const wait = vi.fn(() => new Promise<boolean>((resolve) => { ready = resolve; }));
+    const manager = createServiceManager({
+      probeOllama: async () => ({ ok: false, version: null }),
+      spawnOllama: () => ({ pid: 41, kill }),
+      waitOllama: wait,
+      ensureVoice: async () => ({ mode: "started", detail: "Ready", pid: 42, owned: true }),
+      stopVoiceSpawned: () => undefined,
+      stopVoiceVerified: async () => ({ ok: true, summary: "Stopped" }),
+    });
+    const boot = manager.boot();
+    await vi.waitFor(() => expect(wait).toHaveBeenCalledTimes(1));
+    await manager.shutdown();
+    expect(kill).toHaveBeenCalledTimes(1);
+    ready(true);
+    await boot;
+    expect(manager.snapshot().ollama.state).not.toBe("ready");
+    expect(kill).toHaveBeenCalledTimes(1);
+  });
   it("starts Ollama once and leaves voice stopped until requested", async () => {
     const { manager, counts } = harness();
     const [first, second] = await Promise.all([

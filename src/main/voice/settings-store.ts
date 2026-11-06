@@ -1,14 +1,20 @@
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { app } from "electron";
-import {
-  recoverVoiceSettings,
-  voiceSettingsSchema,
-  type VoiceSettings,
-} from "../../shared/voice-settings";
+import { recoverVoiceSettings, voiceSettingsSchema, type VoiceSettings } from "../../shared/voice-settings";
+import { readSettingsFile, updateSettingsFile } from "../services/settings-file";
 
 function settingsPath(): string {
   return join(app.getPath("userData"), "voice-settings.json");
+}
+
+export function loadVoiceSettingsAsync(): Promise<VoiceSettings> {
+  return readSettingsFile(settingsPath(), recoverVoiceSettings);
+}
+
+export function saveVoiceSettingsAsync(settings: Partial<VoiceSettings>): Promise<VoiceSettings> {
+  const patch = voiceSettingsSchema.partial().parse(settings);
+  return updateSettingsFile(settingsPath(), recoverVoiceSettings, (current) => voiceSettingsSchema.parse({ ...current, ...patch }));
 }
 
 export function loadVoiceSettings(): VoiceSettings {

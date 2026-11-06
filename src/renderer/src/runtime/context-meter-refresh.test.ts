@@ -4,7 +4,7 @@ import { startContextMeterRefresh } from "./context-meter-refresh";
 afterEach(() => vi.useRealTimers());
 
 describe("context meter refresh lifecycle", () => {
-  it("never overlaps a slow read and waits five seconds after completion", async () => {
+  it("never overlaps a slow read and waits a minute after completion", async () => {
     vi.useFakeTimers();
     let release!: (value: number) => void;
     const read = vi.fn(
@@ -26,7 +26,7 @@ describe("context meter refresh lifecycle", () => {
     release(1);
     await vi.advanceTimersByTimeAsync(0);
     expect(publish).toHaveBeenCalledWith(1);
-    await vi.advanceTimersByTimeAsync(4999);
+    await vi.advanceTimersByTimeAsync(59_999);
     expect(read).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(read).toHaveBeenCalledTimes(2);
@@ -113,10 +113,27 @@ describe("context meter refresh lifecycle", () => {
       events: new EventTarget(),
       visibilityEvents: new EventTarget(),
     });
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(publish.mock.calls).toEqual([["initial"]]);
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(publish.mock.calls).toEqual([["initial"], ["recovered"]]);
+    stop();
+  });
+
+  it("does one fallback read per minute while app changes refresh immediately", async () => {
+    vi.useFakeTimers();
+    const read = vi.fn(async () => "fresh");
+    const events = new EventTarget();
+    const stop = startContextMeterRefresh({ read, publish: () => undefined, visible: () => true, events, visibilityEvents: new EventTarget() });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(read).toHaveBeenCalledTimes(4);
+    for (const event of ["verbo:memory-changed", "verbo:settings-changed", "focus"]) {
+      events.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(read).toHaveBeenCalledTimes(7);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(read).toHaveBeenCalledTimes(7);
     stop();
   });
 });

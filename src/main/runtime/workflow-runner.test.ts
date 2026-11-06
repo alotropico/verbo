@@ -1,5 +1,5 @@
 import { viewPrepared } from "../test-support/prepared";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -144,88 +144,192 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     { onBranch: true, resolved: true, expected: "retained-vault" },
     { onBranch: false, resolved: true, expected: undefined },
     { onBranch: true, resolved: false, expected: undefined },
-  ])("grounds contextual vault routing in a resolved active-branch target ($onBranch/$resolved)", async ({ onBranch, resolved, expected }) => {
-    let selected: string | undefined = "not-routed";
-    const route: typeof routeGlobalRequest = async (input) => {
-      selected = input.selectedVaultId;
-      return { value: { kind: "clarify", question: "Which vault?" }, corrections: 0 };
-    };
-    const fixture = setup(route, invokeAgent);
-    for (const id of ["prior-assistant", "other-assistant"]) {
-      appendStoredMessage(fixture.database, "thread", undefined, { id, role: "assistant", content: [{ type: "text", text: "Prepared." }] }, "complete", null);
-    }
-    const store = createWorkflowExecutionStore(fixture.database);
-    const prior = store.create({
-      workflowId: "obsidian", definitionVersion: 1, threadId: "thread", branchAnchorId: null,
-      requestMessageId: "prior-user", parameters: { target: "retained-vault" }, firstStepId: "prepare",
-      targets: resolved ? { vault: { id: "retained-vault", kind: "obsidian" } } : {},
-    });
-    store.linkTurn({ executionId: prior.id, turnId: "prior-turn", userMessageId: "prior-user", assistantMessageId: "prior-assistant", relation: "start" });
-    await fixture.controller.admitTurn({ ...fixture.envelope, branchAnchor: onBranch ? "prior-assistant" : "other-assistant", text: "Save it there" }, () => {}).completion;
-    expect(selected).toBe(expected);
-    expect(fixture.effects).not.toHaveBeenCalled();
-  });
-  it.each(["entity", "commands"] as const)("rejects an incomplete %s answer through the real controller and persists its warning", async (mode) => {
-    let generated = 0;
-    const invoke: typeof invokeAgent = async (input) => {
-      let rounds = 0;
-      return invokeAgent({ ...input, model: async () => {
-        generated += 1;
-        if (input.prepared.agentId === "commander") {
-          rounds += 1;
-          return rounds === 1
-            ? [{ message: { tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.search", args: {} } } }] }, done: true }]
-            : [{ message: { content: JSON.stringify({ findings: [], receiptIds: [] }) }, done: true }];
-        }
-        return [{ message: { content: JSON.stringify({ body: mode === "entity" ? "There are 3 restaurants." : "https://docs.example.org `tool help`" }) }, done: true }];
-      } });
-    };
-    const search: Capability = { id: "files.search", description: "Fixture lookup", kind: "read", approval: "none", args: z.object({}), example: {},
-      execute: () => ({ action: "files.search", status: "success", summary: "Read the requested inventory.", detail: JSON.stringify({
-        operation: "enumerate", items: [{ path: "vault:/a.md", type: "file", documentRole: "entity", title: "Cafe A" }],
-        page: { totalKnown: 2, hasMore: true }, scan: { complete: true },
-      }) }),
-    };
-    const fixture = setup(async () => ({ value: { kind: "new", workflowId: "conversational", hints: { target: "note" } }, corrections: 0 }), invoke, undefined, [search], true);
-    await fixture.controller.admitTurn({ ...fixture.envelope, text: mode === "entity" ? "Count restaurants in my notes" : "Find the docs URL and three commands in my notes" }, (event) => fixture.events.push(event)).completion;
-    const reply = fixture.events.flatMap((event) => event.type === "delta" ? [event.text] : []).join("");
-    expect(reply).toContain(mode === "entity" ? "Verified entity total: 2" : "could not verify all requested fields");
-    expect(reply).not.toContain("There are 3 restaurants.");
-    expect(generated).toBe(3);
-    const stored = loadThreadHistory(fixture.database, "thread").messages.find((item) => item.message.role === "assistant")!.message;
-    const parts = z.array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough()).parse(stored.content);
-    const story = projectExecutionStory(executionTraceSchema.parse(parts.find((part) => part.name === "execution-trace")?.data));
-    expect(story.rows.some((row) => row.label === "Answer check" && row.status === "rejected")).toBe(true);
-  });
+  ])(
+    "grounds contextual vault routing in a resolved active-branch target ($onBranch/$resolved)",
+    async ({ onBranch, resolved, expected }) => {
+      let selected: string | undefined = "not-routed";
+      const route: typeof routeGlobalRequest = async (input) => {
+        selected = input.selectedVaultId;
+        return { value: { kind: "clarify", question: "Which vault?" }, corrections: 0 };
+      };
+      const fixture = setup(route, invokeAgent);
+      for (const id of ["prior-assistant", "other-assistant"]) {
+        appendStoredMessage(
+          fixture.database,
+          "thread",
+          undefined,
+          { id, role: "assistant", content: [{ type: "text", text: "Prepared." }] },
+          "complete",
+          null,
+        );
+      }
+      const store = createWorkflowExecutionStore(fixture.database);
+      const prior = store.create({
+        workflowId: "obsidian",
+        definitionVersion: 1,
+        threadId: "thread",
+        branchAnchorId: null,
+        requestMessageId: "prior-user",
+        parameters: { target: "retained-vault" },
+        firstStepId: "prepare",
+        targets: resolved ? { vault: { id: "retained-vault", kind: "obsidian" } } : {},
+      });
+      store.linkTurn({
+        executionId: prior.id,
+        turnId: "prior-turn",
+        userMessageId: "prior-user",
+        assistantMessageId: "prior-assistant",
+        relation: "start",
+      });
+      await fixture.controller.admitTurn(
+        { ...fixture.envelope, branchAnchor: onBranch ? "prior-assistant" : "other-assistant", text: "Save it there" },
+        () => {},
+      ).completion;
+      expect(selected).toBe(expected);
+      expect(fixture.effects).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["entity", "commands"] as const)(
+    "rejects an incomplete %s answer through the real controller and persists its warning",
+    async (mode) => {
+      let generated = 0;
+      const invoke: typeof invokeAgent = async (input) => {
+        let rounds = 0;
+        return invokeAgent({
+          ...input,
+          model: async () => {
+            generated += 1;
+            if (input.prepared.agentId === "commander") {
+              rounds += 1;
+              return rounds === 1
+                ? [
+                    {
+                      message: { tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.search", args: {} } } }] },
+                      done: true,
+                    },
+                  ]
+                : [{ message: { content: JSON.stringify({ findings: [], receiptIds: [] }) }, done: true }];
+            }
+            return [
+              {
+                message: {
+                  content: JSON.stringify({
+                    body: mode === "entity" ? "There are 3 restaurants." : "https://docs.example.org `tool help`",
+                  }),
+                },
+                done: true,
+              },
+            ];
+          },
+        });
+      };
+      const search: Capability = {
+        id: "files.search",
+        description: "Fixture lookup",
+        kind: "read",
+        approval: "none",
+        args: z.object({}),
+        example: {},
+        execute: () => ({
+          action: "files.search",
+          status: "success",
+          summary: "Read the requested inventory.",
+          detail: JSON.stringify({
+            operation: "enumerate",
+            items: [{ path: "vault:/a.md", type: "file", documentRole: "entity", title: "Cafe A" }],
+            page: { totalKnown: 2, hasMore: true },
+            scan: { complete: true },
+          }),
+        }),
+      };
+      const fixture = setup(
+        async () => ({ value: { kind: "new", workflowId: "conversational", hints: { target: "note" } }, corrections: 0 }),
+        invoke,
+        undefined,
+        [search],
+        true,
+      );
+      await fixture.controller.admitTurn(
+        {
+          ...fixture.envelope,
+          text: mode === "entity" ? "Count restaurants in my notes" : "Find the docs URL and three commands in my notes",
+        },
+        (event) => fixture.events.push(event),
+      ).completion;
+      const reply = fixture.events.flatMap((event) => (event.type === "delta" ? [event.text] : [])).join("");
+      expect(reply).toContain(mode === "entity" ? "Verified entity total: 2" : "could not verify all requested fields");
+      expect(reply).not.toContain("There are 3 restaurants.");
+      expect(generated).toBe(3);
+      const stored = loadThreadHistory(fixture.database, "thread").messages.find((item) => item.message.role === "assistant")!.message;
+      const parts = z
+        .array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough())
+        .parse(stored.content);
+      const story = projectExecutionStory(executionTraceSchema.parse(parts.find((part) => part.name === "execution-trace")?.data));
+      expect(story.rows.some((row) => row.label === "Answer check" && row.status === "rejected")).toBe(true);
+    },
+  );
   it("delivers an exact write receipt without a generative confirmation that can misquote it", async () => {
     const purposes: string[] = [];
     let modelCalls = 0;
     const invoke: typeof invokeAgent = async (input) => {
       purposes.push(input.prepared.purpose);
-      return invokeAgent({ ...input, model: async () => {
-        modelCalls += 1;
-        return modelCalls === 1
-          ? [{ message: { tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.literalfixture", args: {} } } }] }, done: true }]
-          : [{ message: { content: JSON.stringify({ findings: [], receiptIds: [] }) }, done: true }];
-      } });
+      return invokeAgent({
+        ...input,
+        model: async () => {
+          modelCalls += 1;
+          return modelCalls === 1
+            ? [
+                {
+                  message: {
+                    tool_calls: [{ function: { name: "actions.invoke", arguments: { name: "files.literalfixture", args: {} } } }],
+                  },
+                  done: true,
+                },
+              ]
+            : [{ message: { content: JSON.stringify({ findings: [], receiptIds: [] }) }, done: true }];
+        },
+      });
     };
     const literal: Capability = {
-      id: "files.literalfixture", description: "Save literal fixture", kind: "mutation", approval: "none", args: z.object({}).strict(), example: {},
-      execute: () => ({ action: "files.literalfixture", status: "success", summary: "Created the requested note.", data: {
-        confirmedWrites: [{ path: "nous:/verbo-command-test.md", content: "Testing note creation.", contentLength: 22, contentSha256: "a".repeat(64) }],
-      } }),
+      id: "files.literalfixture",
+      description: "Save literal fixture",
+      kind: "mutation",
+      approval: "none",
+      args: z.object({}).strict(),
+      example: {},
+      execute: () => ({
+        action: "files.literalfixture",
+        status: "success",
+        summary: "Created the requested note.",
+        data: {
+          confirmedWrites: [
+            { path: "nous:/verbo-command-test.md", content: "Testing note creation.", contentLength: 22, contentSha256: "a".repeat(64) },
+          ],
+        },
+      }),
     };
-    const fixture = setup(async () => ({ value: { kind: "new", workflowId: "commander" }, corrections: 0 }), invoke, undefined, [literal], true);
+    const fixture = setup(
+      async () => ({ value: { kind: "new", workflowId: "commander" }, corrections: 0 }),
+      invoke,
+      undefined,
+      [literal],
+      true,
+    );
+    fixture.envelope.text = 'Create a note with the exact text "Testing note creation."';
     await fixture.controller.admitTurn(fixture.envelope, (event) => fixture.events.push(event)).completion;
-    const reply = fixture.events.flatMap((event) => event.type === "delta" ? [event.text] : []).join("");
+    const reply = fixture.events.flatMap((event) => (event.type === "delta" ? [event.text] : [])).join("");
     expect(reply).toContain("nous:/verbo-command-test.md");
     expect(reply).toContain("Testing note creation.");
     expect(purposes).toEqual(["commander"]);
     expect(fixture.events.some((event) => event.type === "trace_clock" && event.replyProducer === "controller")).toBe(true);
     const storyFromDatabase = (database: DatabaseSync): ReturnType<typeof projectExecutionStory> => {
       const message = loadThreadHistory(database, "thread").messages.find((item) => item.message.role === "assistant")!.message;
-      const parts = z.array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough()).parse(message.content);
-      return projectExecutionStory(executionTraceSchema.parse(parts.find((part) => part.type === "data" && part.name === "execution-trace")?.data));
+      const parts = z
+        .array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough())
+        .parse(message.content);
+      return projectExecutionStory(
+        executionTraceSchema.parse(parts.find((part) => part.type === "data" && part.name === "execution-trace")?.data),
+      );
     };
     const savedStory = storyFromDatabase(fixture.database);
     const reopened = fixture.reopen();
@@ -602,6 +706,7 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
         capabilities,
       );
       mkdirSync(join(fixture.directory, ".obsidian"));
+      writeFileSync(join(fixture.directory, ".obsidian", "app.json"), JSON.stringify({ newFileLocation: "root" }));
       expect(
         createScopeStore(fixture.database).apply({
           removeIds: [],
@@ -629,7 +734,9 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
       await fixture.controller.admitTurn(fixture.envelope, () => undefined).completion;
       const execution = createWorkflowExecutionStore(fixture.database).list("thread")[0]!;
       expect(execution.status).toBe(["edit", "delete"].includes(operation) ? "failed" : "completed");
-      expect(execution.outcome?.status).toBe(operation === "edit" ? "partial" : operation === "delete" ? "blocked" : "completed");
+      expect(execution.outcome?.status, JSON.stringify(execution.outcome)).toBe(
+        operation === "edit" ? "partial" : operation === "delete" ? "blocked" : "completed",
+      );
       expect(dispatched.map((entry) => entry.operation)).toEqual(
         operation === "edit" ? ["read", "edit"] : [operation === "write" ? "create" : operation],
       );
@@ -1009,7 +1116,11 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     const responderInputs: { task: Record<string, unknown>; history: { content: string }[]; invocationId: string }[] = [];
     const invoke: typeof invokeAgent = async (input) => {
       if (viewPrepared(input).modelProfileId === "responder") {
-        responderInputs.push({ task: viewPrepared(input).value as Record<string, unknown>, history: viewPrepared(input).history, invocationId: input.prepared.policy.id });
+        responderInputs.push({
+          task: viewPrepared(input).value as Record<string, unknown>,
+          history: viewPrepared(input).history,
+          invocationId: input.prepared.policy.id,
+        });
         throw new Error("Deterministic fallback after capture");
       }
       const first = responderInputs.length === 0 && !globalThis.__resumed;
@@ -1035,12 +1146,19 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     const { controller, envelope, database, events } = setup(route, invoke);
     await controller.admitTurn({ ...envelope, text: "List my gadgets" }, (event) => events.push(event)).completion;
     expect(responderInputs[0]?.invocationId).toEqual(expect.any(String));
-    expect(events).toContainEqual(expect.objectContaining({ type: "trace_clock", replyProducer: "responder", replyInvocationId: responderInputs[0]?.invocationId }));
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "trace_clock", replyProducer: "responder", replyInvocationId: responderInputs[0]?.invocationId }),
+    );
     expect(events).toContainEqual(expect.objectContaining({ type: "trace_clock", replyProducer: "controller" }));
     const stored = loadThreadHistory(database, "thread").messages.at(-1)!.message;
-    const parts = z.array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough()).parse(stored.content);
+    const parts = z
+      .array(z.object({ type: z.string(), name: z.string().optional(), data: z.unknown().optional() }).passthrough())
+      .parse(stored.content);
     const savedTrace = executionTraceSchema.parse(parts.find((part) => part.name === "execution-trace")?.data);
-    expect(savedTrace.nodes.find((entry) => entry.kind === "reply")?.correlation).toMatchObject({ agentId: "controller", invocationId: responderInputs[0]?.invocationId });
+    expect(savedTrace.nodes.find((entry) => entry.kind === "reply")?.correlation).toMatchObject({
+      agentId: "controller",
+      invocationId: responderInputs[0]?.invocationId,
+    });
     // A message on a different branch of the same thread must never reach the responder.
     appendStoredMessage(database, "thread", undefined, {
       id: "foreign-user",
@@ -1060,42 +1178,63 @@ describe("Controller workflow integration", { timeout: 20_000 }, () => {
     expect(finalReport.task.purposeUnavailable).toBeUndefined();
   }, 60_000);
 
-  it("does not hold a finished read-only request open for an offer the user never asked for, but keeps a requested question", async () => {
-    const run = async (
-      text: string,
-      result: Record<string, unknown> = {
-        action: "environment.platform",
-        status: "success",
-        summary: "Windows",
-        receiptId: "receipt-read",
-        activity: "read",
-      },
-      questionText = "Would you like to explore more?",
-    ): Promise<string | undefined> => {
-      const invoke: typeof invokeAgent = async (input) => {
-        if (viewPrepared(input).modelProfileId === "responder") throw new Error("Deterministic fallback");
-        const output = {
-          findings: ["The fixture platform is Windows."],
-          receiptIds: ["receipt-read"],
-          question: { text: questionText, required: true, expected: { type: "boolean" }, binding: "explore" },
-        };
-        return {
-          output: viewPrepared(input).outputSchema.parse(output),
-          outcome: {
-            stop: "completed",
-            content: JSON.stringify(output),
-            results: [result],
-            rounds: 1,
-            toolRequests: 1,
-            removedCount: 0,
-          },
-        } as never;
+  const runReadOnlyQuestion = async (
+    text: string,
+    result: Record<string, unknown> = {
+      action: "environment.platform",
+      status: "success",
+      summary: "Windows",
+      receiptId: "receipt-read",
+      activity: "read",
+    },
+    questionText = "Would you like to explore more?",
+  ): Promise<string | undefined> => {
+    const invoke: typeof invokeAgent = async (input) => {
+      if (viewPrepared(input).modelProfileId === "responder") throw new Error("Deterministic fallback");
+      const output = {
+        findings: ["The fixture platform is Windows."],
+        receiptIds: ["receipt-read"],
+        question: { text: questionText, required: true, expected: { type: "boolean" }, binding: "explore" },
       };
-      const route: typeof routeGlobalRequest = async () => ({ value: { kind: "new", workflowId: "commander" }, corrections: 0 });
-      const { controller, envelope, database } = setup(route, invoke);
-      await controller.admitTurn({ ...envelope, text }, () => undefined).completion;
-      return createWorkflowExecutionStore(database).list("thread")[0]?.status;
+      return {
+        output: viewPrepared(input).outputSchema.parse(output),
+        outcome: {
+          stop: "completed",
+          content: JSON.stringify(output),
+          results: [result],
+          rounds: 1,
+          toolRequests: 1,
+          removedCount: 0,
+        },
+      } as never;
     };
+    const route: typeof routeGlobalRequest = async () => ({ value: { kind: "new", workflowId: "commander" }, corrections: 0 });
+    const { controller, envelope, database } = setup(route, invoke);
+    await controller.admitTurn({ ...envelope, text }, () => undefined).completion;
+    return createWorkflowExecutionStore(database).list("thread")[0]?.status;
+  };
+  it("preserves receipt and required-input boundaries for multilingual offers and factual confirmations", async () => {
+    const run = runReadOnlyQuestion;
+    expect(await run("Report the platform and explain its architecture.", undefined, "Is the provided explanation accurate?")).toBe(
+      "completed",
+    );
+    expect(await run("Report the platform and ask me to confirm its accuracy.", undefined, "Is the provided explanation accurate?")).toBe(
+      "awaiting_input",
+    );
+    const portugueseOffer = "Deseja que eu liste os outros arquivos ou projetos registrados neste escopo para mais informações?";
+    expect(await run("Leia facts.md e informe a palavra secreta.", undefined, portugueseOffer)).toBe("completed");
+    expect(await run("Leia facts.md e faça uma pergunta obrigatória.", undefined, portugueseOffer)).toBe("awaiting_input");
+    expect(
+      await run(
+        "Leia facts.md.",
+        { action: "files.read", status: "error", summary: "Missing path.", receiptId: "read-error", activity: "read" },
+        portugueseOffer,
+      ),
+    ).toBe("awaiting_input");
+  }, 60_000);
+
+  it("does not hold a finished read-only request open for an offer the user never asked for, but keeps a requested question", async () => {
+    const run = runReadOnlyQuestion;
     expect(await run("Report which platform this machine runs")).toBe("completed");
     const stopped = {
       action: "web.search",

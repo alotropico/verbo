@@ -24,3 +24,5 @@ export type ActionsOverview = {
   agsCheckConfigured: boolean;
   agsCheckPath: string | null;
 };
+
+export type ActionsOverviewScope = "history" | "ags";

@@ -80,7 +80,7 @@ describe("ProjectsTable", () => {
     expect(markup.match(/<table/g)).toHaveLength(1);
     expect(markup.match(/<tbody/g)).toHaveLength(1);
     const body = markup.slice(markup.indexOf("<tbody"));
-    expect(body.match(/<tr/g)).toHaveLength(3);
+    expect(body.match(/<tr/g)).toHaveLength(6);
     expect(markup).not.toMatch(/<button[^>]*aria-expanded/);
     for (const p of projects) {
       const identity = `${p.name} (${p.alias})`;
@@ -118,6 +118,8 @@ describe("ProjectsTable", () => {
     vi.stubGlobal("window", { verbo: { projects: { setWrite } } });
     render(session, [a, b], [], reload);
     (captured.switches.get(label)?.onChange as ((event: unknown) => void) | undefined)?.({ currentTarget: { checked: true } });
+    expect(setWrite).not.toHaveBeenCalled();
+    await session.flush();
     await vi.waitFor(() => expect(session.cell(`project/${a.id}/error`, "").value).toBe("denied"));
     expect(reload).not.toHaveBeenCalled();
     expect(setWrite).toHaveBeenCalledWith({ id: a.id, write: true });
@@ -125,6 +127,7 @@ describe("ProjectsTable", () => {
 
     setWrite.mockResolvedValueOnce({ ok: true as never, summary: "saved", code: "" } as never);
     (captured.switches.get(label)?.onChange as ((event: unknown) => void) | undefined)?.({ currentTarget: { checked: true } });
+    await session.flush();
     await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   });
 

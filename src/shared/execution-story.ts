@@ -325,7 +325,10 @@ function makeCommandActor(node: TraceNode): StoryActor {
   const args = parseJsonSafe(node.argsJson);
   const argAction = tool === "actions.invoke" && typeof args?.id === "string" ? args.id : undefined;
   const action = node.actionId ?? argAction ?? tool;
-  if ((tool === "capabilities.search" && !["files.search", "files.next", "web.search", "web.next"].includes(action)) || action === "capabilities.search") {
+  if (
+    (tool === "capabilities.search" && !["files.search", "files.next", "web.search", "web.next"].includes(action)) ||
+    action === "capabilities.search"
+  ) {
     return {
       kind: "command",
       colorRole: "command",
@@ -488,7 +491,10 @@ function describeCallRow(node: TraceNode, priorCalls: readonly TraceNode[]): { l
   const detail = parseJsonSafe(node.detailJson);
   const summary = node.summary ?? "";
 
-  if ((tool === "capabilities.search" && !["files.search", "files.next", "web.search", "web.next"].includes(action)) || action === "capabilities.search") {
+  if (
+    (tool === "capabilities.search" && !["files.search", "files.next", "web.search", "web.next"].includes(action)) ||
+    action === "capabilities.search"
+  ) {
     const query = typeof args?.query === "string" ? args.query : undefined;
     if (node.lifecycle === "running") {
       return {
@@ -778,7 +784,11 @@ function describeCallRow(node: TraceNode, priorCalls: readonly TraceNode[]): { l
     let warningSuffix: string | undefined;
     if (issue) {
       const providerName = displayEngineName(issue.engine);
-      const reason = /captcha|block/i.test(issue.outcome) ? "CAPTCHA" : /timeout/i.test(issue.outcome) ? "timed out" : issue.outcome.replace(/_/gu, " ");
+      const reason = /captcha|block/i.test(issue.outcome)
+        ? "CAPTCHA"
+        : /timeout/i.test(issue.outcome)
+          ? "timed out"
+          : issue.outcome.replace(/_/gu, " ");
       const extra = (node.providerIssues?.length ?? 0) > 1 ? ` and ${(node.providerIssues?.length ?? 1) - 1} more provider` : "";
       warningSuffix = `[${providerName}] unavailable (${reason})${extra}`;
     }
@@ -828,7 +838,7 @@ function buildModelInspector(
     exchange?.request && typeof exchange.request === "object" && typeof (exchange.request as { model?: unknown }).model === "string"
       ? (exchange.request as { model: string }).model
       : undefined;
-  const modelName = effective?.model ?? configured?.model ?? requestModel ?? "Not captured";
+  const modelName = effective?.model ?? requestModel ?? (configured?.model ? `${configured.model} (configured)` : "Not captured");
   const profileId =
     effective?.profileId ?? configured?.profileId ?? exchange?.agent?.modelProfileId ?? node.correlation?.modelProfileId ?? "Not captured";
 
@@ -881,7 +891,7 @@ function buildModelInspector(
     durationMs !== undefined
       ? `${formatEventDuration(durationMs) ?? `${durationMs}ms`}${
           node.startedAt !== undefined && node.finishedAt !== undefined
-            ? ` · started ${new Date(node.startedAt).toISOString()} / ended ${new Date(node.finishedAt).toISOString()}`
+            ? `${metrics?.wallTimeMs !== undefined && metrics.wallTimeMs !== null ? " provider time" : " stage time"} · stage ${formatEventDuration(Math.max(0, node.finishedAt - node.startedAt))} · started ${new Date(node.startedAt).toISOString()} / ended ${new Date(node.finishedAt).toISOString()}`
             : ""
         }`
       : "Not captured";
@@ -1086,18 +1096,32 @@ export function projectExecutionStory(
     shownBoundaryEvents.add(event.id);
     const dispatch = kind === "agent_dispatch";
     const stop = isRecordData(event.payload) ? event.payload.stop : undefined;
-    const status: StoryStatusSymbol = dispatch ? "succeeded" : stop === "failed" ? "failed" : stop === "cancelled" ? "stopped" : input.status;
+    const status: StoryStatusSymbol = dispatch
+      ? "succeeded"
+      : stop === "failed"
+        ? "failed"
+        : stop === "cancelled"
+          ? "stopped"
+          : input.status;
     const role = event.agent?.modelProfileId ?? event.agent?.agentId ?? inferAgentRole(node);
     const parsed = parseStorySegments(dispatch ? `Dispatched [${role}]` : `Received model-loop output from [${role}]`);
     pushRow({
-      id: `${rowId}:${dispatch ? "dispatch" : "return"}`, nodeId: node.id, stageChipId: chipId,
+      id: `${rowId}:${dispatch ? "dispatch" : "return"}`,
+      nodeId: node.id,
+      stageChipId: chipId,
       actor: makeControllerActor("Controller", "dispatches agent work and receives its model-loop result"),
-      label: dispatch ? "Agent dispatch" : "Agent return", status, statusGlyph: STORY_STATUS_GLYPH[status],
-      message: parsed.message, segments: parsed.segments, phase: dispatch ? "dispatch" : "return",
+      label: dispatch ? "Agent dispatch" : "Agent return",
+      status,
+      statusGlyph: STORY_STATUS_GLYPH[status],
+      message: parsed.message,
+      segments: parsed.segments,
+      phase: dispatch ? "dispatch" : "return",
       causalLinks: { parentStageId: chipId, ...(dispatch ? { consumedByRowId: rowId } : { requestedByRowId: rowId }) },
-      provenance: { invocationId: node.correlation.invocationId,
+      provenance: {
+        invocationId: node.correlation.invocationId,
         ...(node.kind === "step" ? { stepRunId: node.id } : {}),
-        ...(event.agent?.modelProfileId ? { modelProfileId: event.agent.modelProfileId } : {}) },
+        ...(event.agent?.modelProfileId ? { modelProfileId: event.agent.modelProfileId } : {}),
+      },
       inspector: buildCommandInspector(node, "controller", undefined, event),
     });
   };
@@ -1505,7 +1529,8 @@ export function projectExecutionStory(
               ? node.summary.replace(/^Draft rejected:\s*/i, "").replace(/;\s*verified source list used instead\.?$/i, "")
               : "unverified URL cited";
         const citeId = `row:${node.id}:citation-check`;
-        const checkLabel = node.reasonCode === "answer_check_rejected" || subData?.check === "answer_check" ? "Answer check" : "Citation check";
+        const checkLabel =
+          node.reasonCode === "answer_check_rejected" || subData?.check === "answer_check" ? "Answer check" : "Citation check";
         const citeActor = makeControllerActor(checkLabel, "checks the reply against requested fields and verified lookup facts");
         const citeParsed = parseStorySegments(`Draft rejected: ${reasonText}; verified source list used instead`);
         pushRow({
@@ -1665,7 +1690,8 @@ export function projectExecutionStory(
         (ev) => ev.kind === "controller_decision" && isRecordData(ev.payload) && ev.payload.check === "presentation",
       );
       if (presentationSubstitution && isRecordData(presentationSubstitution.payload) && node.lifecycle !== "running") {
-        const reason = typeof presentationSubstitution.payload.reason === "string" ? presentationSubstitution.payload.reason : "reply rejected";
+        const reason =
+          typeof presentationSubstitution.payload.reason === "string" ? presentationSubstitution.payload.reason : "reply rejected";
         const checkParsed = parseStorySegments(`Reply draft rejected: ${reason}; receipt summary used instead`);
         pushRow({
           id: `row:${node.id}:presentation-check`,
@@ -1689,12 +1715,20 @@ export function projectExecutionStory(
       );
       const explicitProducer = node.correlation?.agentId;
       const isControllerReply =
-        explicitProducer === "controller" || anyFailedStage || anyCitationFallback || presentationSubstitution !== undefined || node.outcome === "cancelled";
+        explicitProducer === "controller" ||
+        anyFailedStage ||
+        anyCitationFallback ||
+        presentationSubstitution !== undefined ||
+        node.outcome === "cancelled";
 
       const chipId = `chip:${node.id}`;
       const replyRowId = `row:${node.id}`;
       const replyStatus: StoryStatusSymbol =
-        node.lifecycle === "running" ? "running" : node.reasonCode === "turn_interrupted" || presentationSubstitution !== undefined ? "warning" : "succeeded";
+        node.lifecycle === "running"
+          ? "running"
+          : node.reasonCode === "turn_interrupted" || presentationSubstitution !== undefined
+            ? "warning"
+            : "succeeded";
 
       rail.push({
         id: chipId,
@@ -1716,15 +1750,15 @@ export function projectExecutionStory(
           ? "Composing reply…"
           : node.reasonCode === "turn_interrupted"
             ? "Interrupted work needs review"
-          : anyCitationFallback
-            ? "Verified source list delivered"
-            : presentationSubstitution !== undefined
-              ? "Deterministic receipt summary delivered"
-            : anyFailedStage
-              ? "Failure notice delivered"
-              : hasMutationReceipt
-                ? "Reply composed from the creation receipt"
-                : "Reply delivered";
+            : anyCitationFallback
+              ? "Verified source list delivered"
+              : presentationSubstitution !== undefined
+                ? "Deterministic receipt summary delivered"
+                : anyFailedStage
+                  ? "Failure notice delivered"
+                  : hasMutationReceipt
+                    ? "Reply composed from the creation receipt"
+                    : "Reply delivered";
       const replyParsed = parseStorySegments(replyTemplate);
       const boundary = { node, chipId, rowId: replyRowId, status: replyStatus };
       pushAgentBoundary("agent_dispatch", boundary);
@@ -1745,7 +1779,13 @@ export function projectExecutionStory(
           ? buildCommandInspector(node, "controller", undefined)
           : (() => {
               const replyEx = latestExchange(node.correlation?.invocationId);
-              return buildModelInspector(node, replyActor, replyEx, replyEx ? (inspection?.detailsStatus ?? "available") : detailsStatus, {});
+              return buildModelInspector(
+                node,
+                replyActor,
+                replyEx,
+                replyEx ? (inspection?.detailsStatus ?? "available") : detailsStatus,
+                {},
+              );
             })(),
       });
       pushAgentBoundary("agent_return", boundary);

@@ -28,7 +28,7 @@ vi.mock("../runtime/model-exchange", () => ({ readModelExchangesAsync: state.exc
 vi.mock("../runtime/context-estimate", () => ({ estimateContextMeters: state.estimate }));
 vi.mock("../services/settings-store", async () => {
   const { DEFAULT_CHAT_SETTINGS } = await import("../../shared/config");
-  return { loadSettings: () => DEFAULT_CHAT_SETTINGS, loadSettingsReport: vi.fn(), saveSettings: vi.fn() };
+  return { loadSettings: () => DEFAULT_CHAT_SETTINGS, loadSettingsReportAsync: vi.fn(), saveSettingsAsync: vi.fn(), patchSettingsAsync: vi.fn() };
 });
 vi.mock("../services/conversations", () => ({
   initializeThread: vi.fn(), fetchThread: state.fetch, loadHistory: state.read, appendMessage: state.append,

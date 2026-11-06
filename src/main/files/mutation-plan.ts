@@ -1,10 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ActionResult } from "../../shared/action-contract";
-import type {
-  OperationReview,
-  OperationReviewFailure,
-} from "../../shared/file-mutation";
-import { aloData, settleAloApproval } from "../alo/data-client";
+import type { OperationReview, OperationReviewFailure } from "../../shared/file-mutation";
+import { aloData, aloDataAsync, settleAloApproval } from "../alo/data-client";
 import type { ScopeStore } from "../db/scopes";
 type OperationInput = {
   database: DatabaseSync;
@@ -13,27 +10,15 @@ type OperationInput = {
   threadId: string;
   sessionId?: string;
 };
-export function reviewOperation(
-  input: OperationInput,
-): OperationReview | OperationReviewFailure {
-  return aloData(
-    "operations.review",
-    { operationId: input.operationId },
-    input.threadId,
-  );
+export function reviewOperation(input: OperationInput): OperationReview | OperationReviewFailure {
+  return aloData("operations.review", { operationId: input.operationId }, input.threadId);
 }
-export function abandonPendingPlan(
-  _database: DatabaseSync,
-  operationId: string,
-  threadId?: string,
-): void {
+export function abandonPendingPlan(_database: DatabaseSync, operationId: string, threadId?: string): void {
   if (!threadId) throw new Error("Cancellation needs its trusted thread ID.");
   aloData("operations.abandon", { operationId }, threadId);
 }
-export async function decideOperation(
-  input: OperationInput & { decision: "approve" | "deny" },
-): Promise<ActionResult> {
-  const result = aloData<ActionResult>(
+export async function decideOperation(input: OperationInput & { decision: "approve" | "deny" }): Promise<ActionResult> {
+  const result = await aloDataAsync<ActionResult>(
     "operations.decide",
     { operationId: input.operationId, decision: input.decision },
     input.threadId,
@@ -42,9 +27,5 @@ export async function decideOperation(
   return result;
 }
 export function cancelOperation(input: OperationInput): boolean {
-  return aloData<{ ok: boolean }>(
-    "operations.cancel",
-    { operationId: input.operationId },
-    input.threadId,
-  ).ok;
+  return aloData<{ ok: boolean }>("operations.cancel", { operationId: input.operationId }, input.threadId).ok;
 }

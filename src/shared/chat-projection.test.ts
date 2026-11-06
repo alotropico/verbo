@@ -20,6 +20,32 @@ const listed: ActionResult = {
 };
 
 describe("chat projection", () => {
+  it("updates every streamed text snapshot while reusing unchanged trace inputs", () => {
+    let state = projectChatEvent(emptyChatProjection(), { type: "trace_clock", turnId: "turn", workStartedAt: 100 });
+    state = projectChatEvent(state, {
+      type: "tools", content: "Checking", calls: [{ id: "call", name: "capabilities.list", arguments: {} }],
+    });
+    const pending = state.trace;
+    state = projectChatEvent(state, { type: "delta", text: "First", deliveryId: "first" });
+    expect(state.trace).toBe(pending);
+    expect(state.openText).toBe("First");
+    state = projectChatEvent(state, { type: "delta", text: "First and second", deliveryId: "second" });
+    expect(state.trace).toBe(pending);
+    expect(visibleProjection(state)).toContainEqual({ type: "text", text: "First and second" });
+    state = projectChatEvent(state, { type: "delta", text: "Duplicate", deliveryId: "first" });
+    expect(state.openText).toBe("First and second");
+    expect(state.trace).toBe(pending);
+    expect(state.appliedDeliveryIds).toEqual(["first", "second"]);
+    state = projectChatEvent(state, { type: "tool_result", toolCallId: "call", name: "capabilities.list", args: {}, result: listed });
+    expect(state.trace).not.toBe(pending);
+    const completed = state.trace;
+    state = projectChatEvent(state, { type: "delta", text: "Result" });
+    expect(state.trace).toBe(completed);
+    state = projectChatEvent(state, { type: "trace_clock", resultReadyAt: 200 });
+    expect(state.trace).not.toBe(completed);
+    expect(state.trace?.timing.resultReadyAt).toBe(200);
+  });
+
   it("keeps the last phase active through Decision, execution, and reporting handoffs", () => {
     let state = projectChatEvent(emptyChatProjection(), {
       type: "routing_stage",

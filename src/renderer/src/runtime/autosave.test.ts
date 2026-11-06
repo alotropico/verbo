@@ -1,7 +1,45 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { AutosaveController } from "./autosave";
 
+afterEach(() => vi.useRealTimers());
+
 describe("serialized settings autosave", () => {
+  it("waits five seconds after the last edit, or flushes immediately on blur", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (value: string) => { void value; });
+    const queue = new AutosaveController(save, () => undefined);
+    queue.schedule("first");
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(save).not.toHaveBeenCalled();
+    queue.schedule("second");
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save).toHaveBeenCalledExactlyOnceWith("second");
+    queue.schedule("blurred");
+    await queue.flush();
+    expect(save.mock.calls.map(([value]) => value)).toEqual(["second", "blurred"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains the debounce for edits made during an automatically started save", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const save = vi.fn(async (value: string) => {
+      void value;
+      if (save.mock.calls.length === 1) await new Promise<void>((resolve) => { release = resolve; });
+    });
+    const queue = new AutosaveController(save, () => undefined);
+    queue.schedule("first");
+    await vi.advanceTimersByTimeAsync(5000);
+    queue.schedule("second");
+    release();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(save).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save.mock.calls.map(([value]) => value)).toEqual(["first", "second"]);
+  });
   it("replays failed in-flight partial fields with the newer draft", async () => {
     const written: object[] = [];
     let rejectFirst: ((error: Error) => void) | undefined;

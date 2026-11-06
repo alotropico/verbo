@@ -1,29 +1,18 @@
-import {
-  app,
-  clipboard,
-  dialog,
-  ipcMain,
-  shell,
-  type BrowserWindow,
-  type IpcMainInvokeEvent,
-} from "electron";
+import { projectPreferencesSchema } from "../../shared/application-registration";
+import { describeProject } from "../files/project-description";
+import { readProjectDescriptions, saveProjectDescription } from "../services/project-descriptions";
+import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { inferenceRoles } from "../../shared/config";
 import { z } from "zod";
-import {
-  approvalDecisionSchema,
-  approvalReviewSchema,
-} from "../../shared/action-contract";
+import { approvalDecisionSchema, approvalReviewSchema } from "../../shared/action-contract";
 import { agsHostAddSchema } from "../../shared/ags";
 import { commandReceiptRequestSchema } from "../../shared/command-receipts";
 import { commandPathSchema } from "../../shared/commands";
 import { fileUiQuerySchema } from "../../shared/file-query";
 import { fileSurfaceSchema } from "../../shared/file-surface";
-import {
-  displayFinalPath,
-  scopeCommitSchema,
-  splitScopeAliases,
-} from "../../shared/files";
+import { displayFinalPath, scopeCommitSchema, splitScopeAliases } from "../../shared/files";
 import { parseLocalCommand, routeUtterance } from "../../shared/local-commands";
 import {
   contextEstimateSchema,
@@ -33,11 +22,7 @@ import {
   memoryRemoveArgsSchema,
   memoryUpdateArgsSchema,
 } from "../../shared/memory";
-import {
-  projectAddSchema,
-  projectWriteSetSchema,
-  registeredRootRemoveSchema,
-} from "../../shared/projects";
+import { projectAddSchema, projectWriteSetSchema, registeredRootRemoveSchema } from "../../shared/projects";
 import {
   chatSettingsSchema,
   generateTitleSchema,
@@ -49,6 +34,8 @@ import {
 } from "../../shared/storage-ipc";
 import { registryForDatabase } from "../capabilities/catalog";
 import { settingsClient } from "../alo/settings";
+import { aloDataAsync } from "../alo/data-client";
+import type { FileScopeRecord } from "../../shared/files";
 import { buildActionsOverview } from "../capabilities/overview";
 import { recordActionAudit } from "../db/action-audit";
 import { clearAgsCheck, saveAgsCheck } from "../db/ags-check";
@@ -57,17 +44,9 @@ import { getDatabase } from "../db/database";
 import { createMemoryStore } from "../db/memory";
 import { createRootStore } from "../db/registered-roots";
 import { createScopeStore, type ScopeAddition } from "../db/scopes";
-import {
-  DEFAULT_SCOPE_ALIAS,
-  ensureProposedDefaultDirectory,
-} from "../files/default-scope";
+import { DEFAULT_SCOPE_ALIAS, ensureProposedDefaultDirectory } from "../files/default-scope";
 import { performFileSurface } from "../files/file-surface";
-import {
-  analyzeFolder,
-  applyImportedProjectPreferences,
-  importFolderProjects,
-  updateFolderSettings,
-} from "../files/folder-import";
+import { analyzeFolder, applyImportedProjectPreferences, importFolderProjects, updateFolderSettings } from "../files/folder-import";
 import { decideOperation, reviewOperation } from "../files/mutation-plan";
 import { operationSession } from "../files/mutation-ports";
 import { aliasFromFolderName, isProtectedLocation } from "../files/path-policy";
@@ -79,7 +58,7 @@ import { resolveApproval } from "../runtime/approval-wait";
 import { estimateContextMeters } from "../runtime/context-estimate";
 import { turnController } from "../runtime/controller-service";
 import { executeLocalCommand } from "../runtime/local-command";
-import { executeMemorySettingsAction } from "../runtime/memory-settings";
+import { executeMemorySettingsAction, readMemorySettings } from "../runtime/memory-settings";
 import { refreshModelVision } from "../runtime/model-vision";
 import { inferenceMeasurements } from "../runtime/prompt-eval";
 import { readModelExchangesAsync } from "../runtime/model-exchange";
@@ -100,11 +79,7 @@ import {
   unarchiveThread,
 } from "../services/conversations";
 import { fetchOllamaStatus } from "../services/ollama";
-import {
-  loadSettings,
-  loadSettingsReport,
-  saveSettings,
-} from "../services/settings-store";
+import { loadSettings, loadSettingsReportAsync, saveSettingsAsync, patchSettingsAsync } from "../services/settings-store";
 import { generateThreadTitle } from "../services/thread-title";
 import { generateWelcomeLine } from "../services/welcome-line";
 import { discoverApplications } from "../software/application-discovery";
@@ -116,10 +91,7 @@ import { registerVoiceIpc } from "./voice-ipc";
 import { registerWebIpc } from "./web-ipc";
 import { registerWindowIpc } from "./window-ipc";
 
-function assertTrustedWindow(
-  event: IpcMainInvokeEvent,
-  mainWindow: BrowserWindow,
-): void {
+function assertTrustedWindow(event: IpcMainInvokeEvent, mainWindow: BrowserWindow): void {
   if (event.sender !== mainWindow.webContents) {
     throw new Error("Untrusted IPC sender");
   }
@@ -132,7 +104,10 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   registerDiagnosticIpc(mainWindow);
   ipcMain.handle(IPC_CHANNELS.modelExchanges, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    const identity = z.object({ threadId: threadIdSchema, messageId: z.string().min(1).max(128) }).strict().parse(payload);
+    const identity = z
+      .object({ threadId: threadIdSchema, messageId: z.string().min(1).max(128) })
+      .strict()
+      .parse(payload);
     assertRunnerThread(identity.threadId);
     return readModelExchangesAsync(getDatabase(), identity);
   });
@@ -156,13 +131,10 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     return initializeThread(id);
   });
 
-  ipcMain.handle(
-    IPC_CHANNELS.threadsRename,
-    (event, remoteId: unknown, title: unknown) => {
-      assertTrustedWindow(event, mainWindow);
-      renameThread(threadIdSchema.parse(remoteId), titleSchema.parse(title));
-    },
-  );
+  ipcMain.handle(IPC_CHANNELS.threadsRename, (event, remoteId: unknown, title: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    renameThread(threadIdSchema.parse(remoteId), titleSchema.parse(title));
+  });
 
   ipcMain.handle(IPC_CHANNELS.threadsArchive, (event, remoteId: unknown) => {
     assertTrustedWindow(event, mainWindow);
@@ -186,20 +158,15 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     return fetchThread(id);
   });
 
-  ipcMain.handle(
-    IPC_CHANNELS.threadsGenerateTitle,
-    async (event, payload: unknown) => {
-      assertTrustedWindow(event, mainWindow);
-      const data = generateTitleSchema.parse(payload);
-      const title = titleSchema.parse(
-        await generateThreadTitle(data.threadId, data.messages, loadSettings()),
-      );
-      // The runtime shows the streamed title immediately and calls rename only to
-      // settle a race. The generated title has to be stored here to survive reload.
-      renameThread(data.threadId, title);
-      return title;
-    },
-  );
+  ipcMain.handle(IPC_CHANNELS.threadsGenerateTitle, async (event, payload: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const data = generateTitleSchema.parse(payload);
+    const title = titleSchema.parse(await generateThreadTitle(data.threadId, data.messages, loadSettings()));
+    // The runtime shows the streamed title immediately and calls rename only to
+    // settle a race. The generated title has to be stored here to survive reload.
+    renameThread(data.threadId, title);
+    return title;
+  });
 
   ipcMain.handle(IPC_CHANNELS.messagesLoad, (event, threadId: unknown) => {
     assertTrustedWindow(event, mainWindow);
@@ -223,9 +190,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     ) {
       const live = liveTurnForThread(data.threadId);
       const managed = getDatabase()
-        .prepare(
-          "SELECT 1 FROM turn_events WHERE thread_id=? AND message_id=? LIMIT 1",
-        )
+        .prepare("SELECT 1 FROM turn_events WHERE thread_id=? AND message_id=? LIMIT 1")
         .get(data.threadId, String(data.message.id));
       if (managed || live?.assistantMessageId === data.message.id) return;
     }
@@ -233,18 +198,15 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     turnDispatcher().reconcileBranches();
   });
 
-  ipcMain.handle(
-    IPC_CHANNELS.ollamaWelcomeLine,
-    async (event, payload: unknown) => {
-      assertTrustedWindow(event, mainWindow);
-      const data = welcomeLineSchema.parse(payload);
-      return generateWelcomeLine(data, loadSettings());
-    },
-  );
+  ipcMain.handle(IPC_CHANNELS.ollamaWelcomeLine, async (event, payload: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const data = welcomeLineSchema.parse(payload);
+    return generateWelcomeLine(data, loadSettings());
+  });
 
   ipcMain.handle(IPC_CHANNELS.ollamaStatus, async (event) => {
     assertTrustedWindow(event, mainWindow);
-    const settings = loadSettings();
+    const { settings } = await loadSettingsReportAsync();
     const status = await fetchOllamaStatus();
     if (!status.ok) return status;
     const hasModel = status.models.includes(settings.model);
@@ -257,30 +219,23 @@ export function registerIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle(IPC_CHANNELS.settingsGet, (event) => {
     assertTrustedWindow(event, mainWindow);
-    return loadSettingsReport();
+    return loadSettingsReportAsync();
   });
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (event, settings: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return saveSettings(chatSettingsSchema.parse(settings));
+    return saveSettingsAsync(chatSettingsSchema.parse(settings));
   });
   ipcMain.handle(IPC_CHANNELS.settingsPatch, (event, input: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const patch = chatSettingsSchema.partial().strict().parse(input);
-    return saveSettings(
-      chatSettingsSchema.parse({ ...loadSettings(), ...patch }),
-    );
+    return patchSettingsAsync(patch);
   });
 
-  ipcMain.handle(IPC_CHANNELS.memoryList, (event, payload: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.memoryList, async (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const query = memoryBrowserSchema.parse(payload ?? {});
-    const store = createMemoryStore(getDatabase());
-    return {
-      ...store.list({ ...query, limit: 100, unassignedFirst: true }),
-      usage: store.usage(),
-      changes: store.recentChanges(),
-    };
+    return readMemorySettings(query);
   });
 
   ipcMain.handle(IPC_CHANNELS.memoryAdd, (event, payload: unknown) => {
@@ -306,10 +261,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     const data = memoryCommandSchema.parse(payload);
     const database = getDatabase();
     const parsed = parseLocalCommand(data.text);
-    if (!(
-      routeUtterance(data.text, data.source).kind === "new-chat" ||
-      (parsed.handled && parsed.name === "memories")
-    )) {
+    if (!(routeUtterance(data.text, data.source).kind === "new-chat" || (parsed.handled && parsed.name === "memories"))) {
       if (!data.threadId)
         return {
           status: "error",
@@ -326,9 +278,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
       if (!queued.ok) return { status: "error", summary: queued.summary };
       if (queued.start) {
         const turnId = randomUUID();
-        const send = (
-          chatEvent?: import("../../shared/chat-ipc").ChatEvent,
-        ): void => {
+        const send = (chatEvent?: import("../../shared/chat-ipc").ChatEvent): void => {
           if (!mainWindow.isDestroyed())
             mainWindow.webContents.send(IPC_CHANNELS.turnStarted, {
               turnId,
@@ -371,32 +321,32 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.commandsReceipt, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = commandReceiptRequestSchema.parse(payload);
-    return readCommandReceipt(
-      getDatabase(),
-      data.receiptId,
-      data.threadId,
-      data.offset,
-    );
+    return readCommandReceipt(getDatabase(), data.receiptId, data.threadId, data.offset);
   });
   ipcMain.handle(IPC_CHANNELS.commandsSettings, (event) => {
     assertTrustedWindow(event, mainWindow);
     return settingsClient.commands();
   });
-  ipcMain.handle(IPC_CHANNELS.entitiesSettings, (event) => {
+  ipcMain.handle(IPC_CHANNELS.entitiesSettings, async (event, input: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return settingsClient.entities();
+    const module = z.enum(["projects", "software"]).optional().parse(input);
+    const settings = await settingsClient.entities(module);
+    if (module === "software") return settings;
+    const descriptions = await readProjectDescriptions(join(app.getPath("userData"), "project-descriptions.json"));
+    return { ...settings, projects: settings.projects.map((project) => ({ ...project, description: descriptions[project.id] ?? "" })) };
   });
   ipcMain.handle(IPC_CHANNELS.applicationsSave, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     return settingsClient.save("settings.applications.save", payload);
   });
-  ipcMain.handle(
-    IPC_CHANNELS.projectsPreferencesSave,
-    (event, payload: unknown) => {
-      assertTrustedWindow(event, mainWindow);
-      return settingsClient.save("settings.project-preferences.save", payload);
-    },
-  );
+  ipcMain.handle(IPC_CHANNELS.projectsPreferencesSave, async (event, payload: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const { description, ...preferences } = projectPreferencesSchema.parse(payload);
+    const saved = await settingsClient.save("settings.project-preferences.save", preferences);
+    if (saved.ok && description !== undefined)
+      await saveProjectDescription(join(app.getPath("userData"), "project-descriptions.json"), preferences.id, description);
+    return saved;
+  });
   ipcMain.handle(IPC_CHANNELS.applicationsRemove, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = registeredRootRemoveSchema.parse(payload);
@@ -414,17 +364,11 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     assertTrustedWindow(event, mainWindow);
     return settingsClient.save("settings.save", payload);
   });
-  ipcMain.handle(
-    IPC_CHANNELS.commandsReset,
-    async (event, payload: unknown) => {
-      assertTrustedWindow(event, mainWindow);
-      const data = z
-        .object({ nodeId: commandPathSchema })
-        .strict()
-        .parse(payload);
-      await settingsClient.reset(data.nodeId);
-    },
-  );
+  ipcMain.handle(IPC_CHANNELS.commandsReset, async (event, payload: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const data = z.object({ nodeId: commandPathSchema }).strict().parse(payload);
+    await settingsClient.reset(data.nodeId);
+  });
 
   ipcMain.handle(IPC_CHANNELS.contextEstimate, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
@@ -436,10 +380,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
       audience: data.audience,
       ...(data.threadId ? { threadId: data.threadId } : {}),
       numCtx: inferenceRoles(settings)[data.audience ?? "conversational"]?.numCtx ?? settings.numCtx,
-      lastInference: inferenceMeasurements.latest(
-        data.threadId,
-        data.audience ?? "conversational",
-      ),
+      lastInference: inferenceMeasurements.latest(data.threadId, data.audience ?? "conversational"),
     });
   });
 
@@ -474,12 +415,17 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     });
   });
 
-  ipcMain.handle(IPC_CHANNELS.filesList, (event) => {
+  ipcMain.handle(IPC_CHANNELS.filesList, async (event) => {
     assertTrustedWindow(event, mainWindow);
-    const store = createScopeStore(getDatabase());
+    const { scopes } = await aloDataAsync<{ scopes: FileScopeRecord[] }>("settings.scopes.read");
+    const path = join(app.getAppPath(), ".tmp");
     return {
-      scopes: store.list(),
-      proposal: store.proposal(app.getAppPath()),
+      scopes,
+      proposal: {
+        alias: DEFAULT_SCOPE_ALIAS,
+        path,
+        saved: scopes.some((scope) => scope.aliases.includes(DEFAULT_SCOPE_ALIAS) || scope.path.toLowerCase() === path.toLowerCase()),
+      },
     };
   });
 
@@ -526,9 +472,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     assertTrustedWindow(event, mainWindow);
     const data = scopeCommitSchema.parse(payload);
     const store = createScopeStore(getDatabase());
-    const previous = new Map(
-      store.list().map((scope) => [scope.id, scope.kind ?? "none"]),
-    );
+    const previous = new Map(store.list().map((scope) => [scope.id, scope.kind ?? "none"]));
     const additions: ScopeAddition[] = [];
     for (const pick of data.picks) {
       const path = consumePick(pick.pickId);
@@ -561,9 +505,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     if (
       data.acceptDefault &&
       !aliases.has(DEFAULT_SCOPE_ALIAS) &&
-      !additions.some((item) =>
-        splitScopeAliases(item.alias).includes(DEFAULT_SCOPE_ALIAS),
-      )
+      !additions.some((item) => splitScopeAliases(item.alias).includes(DEFAULT_SCOPE_ALIAS))
     ) {
       additions.push({
         alias: DEFAULT_SCOPE_ALIAS,
@@ -582,8 +524,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     let imported = 0;
     const warnings: string[] = [];
     for (const scope of result.scopes) {
-      if (scope.kind !== "projects" || previous.get(scope.id) === "projects")
-        continue;
+      if (scope.kind !== "projects" || previous.get(scope.id) === "projects") continue;
       const discovery = importFolderProjects(getDatabase(), scope.path);
       imported += discovery.imported;
       warnings.push(...discovery.warnings);
@@ -615,45 +556,51 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     });
   });
 
-  ipcMain.handle(
-    IPC_CHANNELS.operationsConfirm,
-    async (event, payload: unknown) => {
-      assertTrustedWindow(event, mainWindow);
-      const data = approvalDecisionSchema.parse(payload);
-      const database = getDatabase();
-      const scopes = createScopeStore(database);
-      const review = reviewOperation({
-        database,
-        scopes,
-        operationId: data.operationId,
-        threadId: data.threadId,
-        sessionId: operationSession(),
-      });
-      if (!review.ok) return review;
-      if (review.status !== "pending") {
-        return {
-          ok: false,
-          code: "replayed",
-          summary: "That operation is no longer waiting.",
-        };
-      }
-      const decision = await decideOperation({
-        database,
-        scopes,
-        operationId: data.operationId,
-        threadId: data.threadId,
-        sessionId: operationSession(),
-        decision: data.decision,
-      });
-      if (decision.operationId && !resolveApproval(decision.operationId, decision))
-        turnController().settleRecoveredApproval(decision.operationId, data.threadId, decision);
-      return decision;
-    },
-  );
-
-  ipcMain.handle(IPC_CHANNELS.actionsOverview, (event) => {
+  ipcMain.handle(IPC_CHANNELS.operationsConfirm, async (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return buildActionsOverview(getDatabase());
+    const data = approvalDecisionSchema.parse(payload);
+    const database = getDatabase();
+    const scopes = createScopeStore(database);
+    const review = reviewOperation({
+      database,
+      scopes,
+      operationId: data.operationId,
+      threadId: data.threadId,
+      sessionId: operationSession(),
+    });
+    if (!review.ok) return review;
+    if (review.status !== "pending") {
+      return {
+        ok: false,
+        code: "replayed",
+        summary: "That operation is no longer waiting.",
+      };
+    }
+    const decision = await decideOperation({
+      database,
+      scopes,
+      operationId: data.operationId,
+      threadId: data.threadId,
+      sessionId: operationSession(),
+      decision: data.decision,
+    });
+    if (decision.operationId && !resolveApproval(decision.operationId, decision))
+      turnController().settleRecoveredApproval(decision.operationId, data.threadId, decision);
+    return decision;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.actionsOverview, (event, input: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    return buildActionsOverview(getDatabase(), z.enum(["history", "ags"]).optional().parse(input));
+  });
+
+  ipcMain.handle(IPC_CHANNELS.projectsDescribe, async (event, payload: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const { id } = registeredRootRemoveSchema.parse(payload);
+    const { projects } = await settingsClient.entities("projects");
+    const project = projects.find((item) => item.id === id);
+    if (!project) throw new Error("Project is no longer registered.");
+    return { description: await describeProject(project.path) };
   });
 
   ipcMain.handle(IPC_CHANNELS.projectsAdd, (event, payload: unknown) => {
@@ -668,21 +615,11 @@ export function registerIpc(mainWindow: BrowserWindow): void {
       };
     }
     const database = getDatabase();
-    const saved = createRootStore(
-      database,
-      "registered_projects",
-      "project",
-    ).add(data.alias, path);
+    const saved = createRootStore(database, "registered_projects", "project").add(data.alias, path);
     if (saved.ok) {
-      const access = setProjectWriteAccess(
-        saved.root,
-        createScopeStore(database),
-        true,
-      );
+      const access = setProjectWriteAccess(saved.root, createScopeStore(database), true);
       if (!access.ok) {
-        createRootStore(database, "registered_projects", "project").remove(
-          saved.root.id,
-        );
+        createRootStore(database, "registered_projects", "project").remove(saved.root.id);
         return access;
       }
       applyImportedProjectPreferences(database, saved.root.id);
@@ -703,10 +640,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     const data = projectWriteSetSchema.parse(payload);
     const database = getDatabase();
     const projects = createRootStore(database, "registered_projects", "project").list();
-    const targets =
-      data.id === "all"
-        ? projects
-        : projects.filter((project) => project.id === data.id);
+    const targets = data.id === "all" ? projects : projects.filter((project) => project.id === data.id);
     if (targets.length === 0)
       return {
         ok: false as const,
@@ -732,20 +666,14 @@ export function registerIpc(mainWindow: BrowserWindow): void {
       });
     }
     const summary = `${data.write ? "Enabled" : "Disabled"} write access for ${changed} project${changed === 1 ? "" : "s"}.${failures.length ? ` Failed: ${failures.join(" ")}` : ""}`;
-    return failures.length
-      ? { ok: false as const, code: "partial", summary }
-      : { ok: true as const, summary };
+    return failures.length ? { ok: false as const, code: "partial", summary } : { ok: true as const, summary };
   });
 
   ipcMain.handle(IPC_CHANNELS.projectsRemove, (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = registeredRootRemoveSchema.parse(payload);
     const database = getDatabase();
-    const removed = createRootStore(
-      database,
-      "registered_projects",
-      "project",
-    ).remove(data.id);
+    const removed = createRootStore(database, "registered_projects", "project").remove(data.id);
     if (removed.ok) {
       recordActionAudit(database, {
         actor: "ui",
@@ -770,10 +698,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
       };
     }
     const database = getDatabase();
-    const saved = createRootStore(database, "ags_hosts", "AGS host").add(
-      data.alias,
-      path,
-    );
+    const saved = createRootStore(database, "ags_hosts", "AGS host").add(data.alias, path);
     if (saved.ok) {
       recordActionAudit(database, {
         actor: "ui",
@@ -790,9 +715,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     assertTrustedWindow(event, mainWindow);
     const data = registeredRootRemoveSchema.parse(payload);
     const database = getDatabase();
-    const removed = createRootStore(database, "ags_hosts", "AGS host").remove(
-      data.id,
-    );
+    const removed = createRootStore(database, "ags_hosts", "AGS host").remove(data.id);
     if (removed.ok) {
       recordActionAudit(database, {
         actor: "ui",

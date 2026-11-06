@@ -51,7 +51,15 @@ describe("workflow transitions", () => {
         if (step.agentId === "writer")
           return {
             status: "succeeded",
-            output: { contentRef: "new-body-ref" },
+            output: {
+              contentRef: "new-body-ref",
+              ...(step.id === "write-body"
+                ? {
+                    path: "same.md",
+                    notePolicy: { folder: "", templateId: "builtin:note-v1", templateHash: "a".repeat(64), literal: false },
+                  }
+                : {}),
+            },
           };
         if (step.id === "save-edit")
           expect(bound).toMatchObject({

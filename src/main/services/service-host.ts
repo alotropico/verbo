@@ -18,6 +18,7 @@ type VoiceModule = {
 };
 
 let singleton: ServiceManager | null = null;
+let initializing: Promise<ServiceManager> | null = null;
 let voiceStopOwned = (): void => undefined;
 let voiceStopVerified = async (): Promise<{
   ok: boolean;
@@ -113,8 +114,13 @@ export function createRunnerModelService(): ServiceManager {
   });
 }
 
-export async function serviceManager(appPath: string, options: { voiceEnabled?: boolean } = {}): Promise<ServiceManager> {
-  if (singleton) return singleton;
+export function serviceManager(appPath: string, options: { voiceEnabled?: boolean } = {}): Promise<ServiceManager> {
+  if (singleton) return Promise.resolve(singleton);
+  initializing ??= initializeServiceManager(appPath, options).finally(() => { initializing = null; });
+  return initializing;
+}
+
+async function initializeServiceManager(appPath: string, options: { voiceEnabled?: boolean }): Promise<ServiceManager> {
   const root = repoRoot(appPath);
   let ensureVoice = async (): Promise<{
     mode: string;

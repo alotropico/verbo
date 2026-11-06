@@ -54,3 +54,15 @@
 .tableViewport {
   scrollbar-width: none;
 }
+
+.tableContainer {
+  container-type: inline-size;
+}
+
+.description {
+  max-inline-size: calc(100cqw - 2 * var(--mantine-spacing-sm));
+}
+
+.description :global(.mantine-Button-root) {
+  align-self: flex-end;
+}

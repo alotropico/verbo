@@ -2,29 +2,20 @@ import { prepareInvocation, type PreparedPackage } from "./preparation";
 import type { ProjectRoutingProjection } from "./preparation/project-projector";
 import type { ChatSettings } from "../../shared/config";
 import type { ExecutionSummary } from "../../shared/workflows";
-import {
-  isSemanticVaultAlias,
-  type FolderCard,
-  type RoutingInventory,
-} from "../files/routing-inventory";
+import { isSemanticVaultAlias, type FolderCard, type RoutingInventory } from "../files/routing-inventory";
 import type { CapabilityRegistry } from "../capabilities/registry";
 import type { RequestGate } from "../runtime/request-gate";
 import type { createWorkflowRegistry } from "../workflows/registry";
 import type { ContextSource } from "./cts";
 import { constrainedDecision, globalDecisionSchema, type GlobalDecision } from "./decision";
 import { invokeAgent, type TurnBudget } from "./invoke";
+import { requiresCurrentInformation } from "./preparation/current-information";
 
-const SEMANTIC_DEFAULT_FOLDER_ALIASES = new Set([
-  "default folder",
-  "my default folder",
-  "default save folder",
-]);
+const SEMANTIC_DEFAULT_FOLDER_ALIASES = new Set(["default folder", "my default folder", "default save folder"]);
 
 function isSemanticDefaultFolderAlias(hint?: string | null): boolean {
   if (!hint) return false;
-  return SEMANTIC_DEFAULT_FOLDER_ALIASES.has(
-    hint.trim().toLowerCase().replace(/:$/u, "").replace(/\s+/gu, " "),
-  );
+  return SEMANTIC_DEFAULT_FOLDER_ALIASES.has(hint.trim().toLowerCase().replace(/:$/u, "").replace(/\s+/gu, " "));
 }
 
 const VAULT_REQUEST_PHRASE =
@@ -42,12 +33,7 @@ export function bindVaultRouting(
   if (value.kind !== "new") return value;
   const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
   if (value.workflowId !== "obsidian") {
-    if (
-      !value.targetHint &&
-      vaults.length === 1 &&
-      (VAULT_REQUEST_PHRASE.test(request) ||
-        isSemanticVaultAlias(value.hints?.scope))
-    ) {
+    if (!value.targetHint && vaults.length === 1 && (VAULT_REQUEST_PHRASE.test(request) || isSemanticVaultAlias(value.hints?.scope))) {
       return { ...value, targetHint: vaults[0]!.id };
     }
     return value;
@@ -67,9 +53,9 @@ export function bindVaultRouting(
   if (vaults.length === 1) return { ...value, targetHint: vaults[0]!.id };
   if (vaults.length < 2) return value;
   return {
-        kind: "clarify",
-        question: `Which vault should I use? Available vaults: ${vaults.map((vault) => vault.aliases[0] ?? vault.id).join(", ")}.`,
-      };
+    kind: "clarify",
+    question: `Which vault should I use? Available vaults: ${vaults.map((vault) => vault.aliases[0] ?? vault.id).join(", ")}.`,
+  };
 }
 
 function mentions(text: string, token: string): boolean {
@@ -143,6 +129,16 @@ export function bindWebRouting(
   request: string,
   webAvailability: CapabilityAvailability,
 ): import("./decision").GlobalDecision {
+  if (
+    value.kind === "new" &&
+    value.workflowId === "conversational" &&
+    (webAvailability === "ready" || webAvailability === "offline") &&
+    requiresCurrentInformation(request) &&
+    !value.targetHint &&
+    !["note", "file", "project", "code"].includes(value.hints?.target ?? "")
+  ) {
+    return { ...value, hints: { ...value.hints, kind: "answer", target: "web" } };
+  }
   if (value.kind !== "new" || value.workflowId !== "commander") return value;
   if (webAvailability === "ready" || webAvailability === "offline") return value;
   if (/\b(?:search the web|web search|google|look up online|search online|search the internet)\b/i.test(request)) {
@@ -323,6 +319,9 @@ export async function routeGlobalRequest(input: {
       const prepared = prepareInvocation({
         purpose: "routing",
         request: input.request,
+        registeredCommands: [...new Set(input.request.match(/\b[a-z]+\.[a-z][a-zA-Z]*\b/gu) ?? [])]
+          .filter((id) => input.registry.resolve(id).ok)
+          .slice(0, 8),
         workflows: input.workflows(),
         inventory: input.inventory,
         projects: input.projects,
@@ -376,6 +375,20 @@ export async function routeGlobalRequest(input: {
         unavailable: input.projectsUnavailable,
         selectedVaultId: input.selectedVaultId,
       });
+      if (
+        ["new", "clarify"].includes(folderBound.kind) &&
+        /\b(?:where should (?:we|i) save notes like (?:that|this) one|obsidian\.policy)\b/iu.test(input.request)
+      ) {
+        const vaults = input.inventory.folders.filter((folder) => folder.kind === "obsidian");
+        const target = folderBound.kind === "new" ? (folderBound.targetHint ?? input.selectedVaultId) : input.selectedVaultId;
+        if (!target && vaults.length > 1 && folderBound.kind === "clarify") return folderBound;
+        return {
+          kind: "new",
+          workflowId: "conversational",
+          ...(target || vaults.length === 1 ? { targetHint: target ?? vaults[0]!.id } : {}),
+          hints: { kind: "answer", target: "note" },
+        };
+      }
       return bindResumeAnswer(bindWebRouting(folderBound, input.request, webAvailability), input.request, input.pending);
     },
   });

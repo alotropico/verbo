@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Group, Stack, Switch, Tooltip } from "@mantine/core";
+import { ActionIcon, Button, Group, SimpleGrid, Stack, Switch, Tooltip } from "@mantine/core";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
 import { allowedEngines, type EngineId, type WebStatus } from "@shared/web";
@@ -11,6 +11,7 @@ import { SettingsSection } from "./SettingsSection";
 import { SettingsSlider } from "./SettingsSlider";
 import { StatusMessage } from "./StatusMessage";
 import styles from "./WebSettings.module.css";
+import { startPresentationPoll } from "@/runtime/presentation-poll";
 
 const ENGINE_META: Record<EngineId, { label: string; description: string }> = {
   duckduckgo: { label: "DuckDuckGo", description: "Privacy-focused general web search" },
@@ -43,12 +44,9 @@ export function WebSettings(): ReactElement {
 
 function LoadedWebSettings({ initialSettings }: { initialSettings: WebSettings }): ReactElement {
   const [draft, setDraft] = useSettingsDraft("web/draft", initialSettings);
-  const autosave = useSettingsAutosave<WebSettings>(
-    "web/save",
-    async (next) => {
-      await window.verbo.web.setSettings(next);
-    },
-  );
+  const autosave = useSettingsAutosave<WebSettings>("web/save", async (next) => {
+    await window.verbo.web.setSettings(next);
+  });
 
   const [service, setService] = useState<ServiceView | null>(null);
   const [status, setStatus] = useState<WebStatus | null>(null);
@@ -71,29 +69,16 @@ function LoadedWebSettings({ initialSettings }: { initialSettings: WebSettings }
   };
 
   useEffect(() => {
-    let cancelled = false;
-    const poll = async (): Promise<void> => {
-      try {
-        const snap = await window.verbo.services.snapshot();
-        if (!cancelled) setService(snap.web);
-      } catch {
-        // ignore
-      }
-      try {
-        const stat = await window.verbo.web.status();
-        if (!cancelled) setStatus(stat);
-      } catch {
-        // ignore
-      }
-    };
-    void poll();
-    const interval = window.setInterval(() => {
-      void poll();
-    }, 15000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
+    return startPresentationPoll({
+      read: () => Promise.allSettled([window.verbo.services.snapshot(), window.verbo.web.status()]),
+      publish: ([snapshot, status]) => {
+        if (snapshot.status === "fulfilled") setService(snapshot.value.web);
+        if (status.status === "fulfilled") setStatus(status.value);
+      },
+      visible: () => document.visibilityState !== "hidden",
+      visibilityEvents: document,
+      intervalMs: 15000,
+    });
   }, []);
 
   const updateDraft = (updater: (prev: WebSettings) => WebSettings): void => {
@@ -172,14 +157,14 @@ function LoadedWebSettings({ initialSettings }: { initialSettings: WebSettings }
         <Stack gap="xs">
           <div className={styles.serviceHeader}>
             <div>
-              {service?.state === "ready" ? (
+              {!service ? (
+                <SettingsLoading label="Checking the web search service…" />
+              ) : service.state === "ready" ? (
                 <StatusMessage display="outline" size="xs" tone="success">
                   Web search service is ready.
                 </StatusMessage>
               ) : service?.state === "starting" ? (
-                <StatusMessage display="outline" size="xs" tone="info">
-                  Web search service is starting…
-                </StatusMessage>
+                <SettingsLoading label="Starting the web search service…" />
               ) : service?.state === "error" ? (
                 <StatusMessage display="outline" size="xs" tone="error">
                   {service.error || service.detail || "Web search service error."}
@@ -268,7 +253,7 @@ function LoadedWebSettings({ initialSettings }: { initialSettings: WebSettings }
       </SettingsSection>
 
       <SettingsSection title="Search parameters" description="Configure pagination size, snippet length, and query timeouts.">
-        <Stack gap="md">
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
           <SettingsSlider
             label="Page size"
             description="Number of organic results returned per page (1 to 10)."
@@ -299,7 +284,7 @@ function LoadedWebSettings({ initialSettings }: { initialSettings: WebSettings }
             display={`${draft.timeoutMs} ms`}
             onChange={(val) => updateDraft((prev) => ({ ...prev, timeoutMs: val }))}
           />
-        </Stack>
+        </SimpleGrid>
       </SettingsSection>
 
       <Group justify="flex-end">

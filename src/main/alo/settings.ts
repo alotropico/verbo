@@ -15,7 +15,7 @@ type SaveResults = {
 };
 type SettingsClient = {
   commands: () => Promise<ReturnType<typeof commandSettingsSnapshot>>;
-  entities: () => Promise<EntitySettings>;
+  entities: (module?: "projects" | "software") => Promise<EntitySettings>;
   save: <Method extends keyof SaveResults>(method: Method, args: unknown) => Promise<SaveResults[Method]>;
   reset: (nodeId: string) => Promise<void>;
 };
@@ -41,9 +41,11 @@ export function createSettingsClient(call = aloCall): SettingsClient {
   };
   return {
     commands: () => ordered(async () => commandSettingsSnapshot(await read("settings.read"))),
-    entities: () =>
+    entities: (module) =>
       ordered(async (): Promise<EntitySettings> => {
         const settings = await read<Omit<EntitySettings, "projects"> & { projects: RegisteredProject[] }>("settings.entities.read");
+        // Applications needs saved registrations only, never project write-access discovery.
+        if (module === "software") return { ...settings, projects: [] };
         const { scopes } = await read<{ scopes: FileScopeRecord[] }>("settings.scopes.read");
         return {
           ...settings,

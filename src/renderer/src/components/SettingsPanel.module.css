@@ -3,10 +3,9 @@
   flex-direction: column;
   flex: 1;
   margin-inline: auto;
-  max-inline-size: 1200px;
   min-height: 0;
   min-width: 0;
-  padding: var(--mantine-spacing-lg);
+  padding: var(--mantine-spacing-lg) var(--mantine-spacing-lg) 0;
   width: 100%;
 }
 
@@ -70,6 +69,7 @@
 .commandsPanel {
   display: flex;
   overflow: hidden;
+  padding-block-end: 0;
 }
 
 .commandsPanel[data-hidden] {
@@ -169,4 +169,15 @@
   .tab {
     transition: none;
   }
+}
+
+.boundedContent {
+  margin-inline: auto;
+  max-inline-size: rem(1000px);
+  width: 100%;
+}
+
+.workspace :global(.mantine-Button-root) {
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
 }

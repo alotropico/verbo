@@ -59,11 +59,14 @@ export function useSettingsForm<Values extends Record<string, unknown>>(
   key: string,
   options: UseFormInput<Values> & { initialValues: Values },
 ): UseFormReturnType<Values> {
-  const [snapshot, setSnapshot] = useSettingsDraft(key, {
+  // Persist drafts without subscribing the form owner to every uncontrolled keystroke.
+  const cell = useSettingsSession().cell(key, {
     values: options.initialValues,
     baseline: options.initialValues,
     errors: options.initialErrors ?? ({} as FormErrors),
   });
+  const snapshot = cell.value;
+  const setSnapshot = cell.set;
   const form = useForm<Values>({
     ...options,
     initialValues: snapshot.values,

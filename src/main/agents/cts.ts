@@ -1,3 +1,4 @@
+import { rolePrompt } from "./role-prompts";
 import { lstatSync, readFileSync } from "node:fs";
 import type { AgentId, WorkflowAttribution } from "../../shared/workflows";
 import type { CapabilityPatch, ContextPatch } from "../workflows/definition";
@@ -35,6 +36,7 @@ export function resolveCTS(input: {
   let ids = [...profile.contextSources];
   for (const patch of [input.workflow, input.step]) {
     if (!patch) continue;
+    if (patch.promptMode === "replace") ids = ids.filter((id) => !id.startsWith("notes."));
     if (patch.replace) ids = [...patch.replace];
     ids = [...new Set([...ids, ...(patch.include ?? [])])].filter((id) => !patch.exclude?.includes(id));
   }
@@ -89,7 +91,9 @@ export function resolveCTS(input: {
   const dataSources = sources.filter((source) => source.kind === "data");
   const instructions = [
     IMMUTABLE_AGENT_INSTRUCTIONS,
-    input.includeProfileInstructions === false ? undefined : profile.instructions,
+    input.includeProfileInstructions === false || input.workflow?.promptMode === "replace" || input.step?.promptMode === "replace"
+      ? undefined
+      : rolePrompt(input.agentId),
     input.workflow?.instructions,
     input.step?.instructions,
     input.trustedInstructions,

@@ -4,10 +4,7 @@ export const contextAudiences = agentIdSchema.options;
 export const contextAudiencesSchema = z
   .array(agentIdSchema)
   .max(4)
-  .refine(
-    (values) => new Set(values).size === values.length,
-    "Duplicate recipient.",
-  );
+  .refine((values) => new Set(values).size === values.length, "Duplicate recipient.");
 
 /** Hard cap for global entries with inclusion `always`. Override only in the store. */
 export const ALWAYS_ON_MEMORY_TOKEN_BUDGET = 512;
@@ -37,15 +34,9 @@ export const memoryUpdateArgsSchema = z
     audiences: contextAudiencesSchema.optional(),
   })
   .strict()
-  .refine(
-    (value) =>
-      value.text !== undefined ||
-      value.inclusion !== undefined ||
-      value.audiences !== undefined,
-    {
-      message: "Update needs text or inclusion.",
-    },
-  );
+  .refine((value) => value.text !== undefined || value.inclusion !== undefined || value.audiences !== undefined, {
+    message: "Update needs text or inclusion.",
+  });
 
 export const memoryRemoveArgsSchema = z
   .object({
@@ -71,6 +62,8 @@ export const memoryListArgsSchema = z
 
 export const memoryBrowserSchema = z
   .object({
+    inclusion: z.enum(memoryInclusions).optional(),
+    audience: agentIdSchema.optional(),
     scope: z.enum(memoryScopes).optional(),
     threadId: memoryIdSchema.optional(),
     offset: z.number().int().min(0).max(100_000).optional(),

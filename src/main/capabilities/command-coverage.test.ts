@@ -77,7 +77,7 @@ describe("command coverage map and surface classification (Slice 11 / D-16)", ()
     };
 
     const catalogCommands = settings.entries.filter((e) => e.kind !== "category");
-    expect(catalogCommands).toHaveLength(49);
+    expect(catalogCommands).toHaveLength(50);
 
     const catalogIds = new Set(catalogCommands.map((e) => e.id));
     const mappedIds = new Set(COMMAND_COVERAGE_MAP.map((e) => e.id));
@@ -92,7 +92,7 @@ describe("command coverage map and surface classification (Slice 11 / D-16)", ()
       expect(catalogIds.has(id), `Coverage command ${id} must exist in Alo catalog`).toBe(true);
     }
 
-    expect(COMMAND_COVERAGE_MAP).toHaveLength(49);
+    expect(COMMAND_COVERAGE_MAP).toHaveLength(50);
 
     // Verify family distribution across the 8 families
     const families = new Set(COMMAND_COVERAGE_MAP.map((e) => e.family));

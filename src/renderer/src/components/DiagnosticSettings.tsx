@@ -1,15 +1,35 @@
-import { Button, Group, Stack, Switch, Text } from "@mantine/core";
+import { useConfirmation } from "./confirmation-context";
+import { SettingsLoading } from "./SettingsLoading";
+import { Button, Group, SimpleGrid, Stack, Switch, Text } from "@mantine/core";
 import { useEffect, useState, type ReactElement } from "react";
 import type { DiagnosticSettingsPatch, DiagnosticStatus } from "@shared/diagnostic-settings";
 import { SettingsSection } from "./SettingsSection";
 import { ChoiceInput } from "./ChoiceInput";
 import { StatusMessage } from "./StatusMessage";
+import { useSettingsAutosave, useSettingsDraft } from "@/hooks/use-settings-draft";
+import { startPresentationPoll } from "@/runtime/presentation-poll";
+import { AutosaveStatus } from "./AutosaveStatus";
 
 export function DiagnosticSettings(): ReactElement {
+  const confirm = useConfirmation();
   const [status, setStatus] = useState<DiagnosticStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [draft, setDraft] = useSettingsDraft<DiagnosticSettingsPatch>("diagnostics/draft", {});
+  const autosave = useSettingsAutosave<DiagnosticSettingsPatch>(
+    "diagnostics/save",
+    async (patch) => {
+      const saved = await window.verbo.diagnostics.configure(patch);
+      setStatus(saved);
+      setDraft((current) => {
+        const remaining = { ...current };
+        for (const key of Object.keys(patch) as (keyof DiagnosticSettingsPatch)[]) if (remaining[key] === patch[key]) delete remaining[key];
+        return remaining;
+      });
+    },
+    (previous, next) => ({ ...previous, ...next }),
+  );
   const refresh = (): void => {
     setError("");
     void window.verbo.diagnostics
@@ -18,41 +38,28 @@ export function DiagnosticSettings(): ReactElement {
       .catch(() => setError("Could not read diagnostic settings."));
   };
   useEffect(() => {
-    let cancelled = false;
-    const read = (): void => {
-      void window.verbo.diagnostics
-        .status()
-        .then((next) => {
-          if (!cancelled) setStatus(next);
-        })
-        .catch(() => {
-          if (!cancelled) setError("Could not read diagnostic settings.");
-        });
-    };
-    read();
-    const timer = setInterval(read, 30_000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
+    return startPresentationPoll({
+      read: () => window.verbo.diagnostics.status(),
+      publish: setStatus,
+      visible: () => document.visibilityState !== "hidden",
+      visibilityEvents: document,
+      intervalMs: 30_000,
+      onError: () => setError("Could not read diagnostic settings."),
+    });
   }, []);
-  const change = async (patch: DiagnosticSettingsPatch): Promise<void> => {
-    setBusy(true);
+  const change = (patch: DiagnosticSettingsPatch): void => {
     setError("");
     setNotice("");
-    try {
-      setStatus(await window.verbo.diagnostics.configure(patch));
-    } catch {
-      setError("Could not save diagnostic settings. Your last saved policy remains in effect.");
-    } finally {
-      setBusy(false);
-    }
+    setDraft((current) => ({ ...current, ...patch }));
+    autosave.controller.schedule(patch);
   };
   const clear = async (): Promise<void> => {
     setBusy(true);
     setError("");
     try {
+      await autosave.controller.reset();
       const result = await window.verbo.diagnostics.clear();
+      setDraft({});
       setStatus(result);
       setNotice(
         `Cleared ${result.deletedRows} diagnostic records. Conversations and execution stories were kept.${result.protectedTurns ? " Active runs were kept." : ""}`,
@@ -96,33 +103,39 @@ export function DiagnosticSettings(): ReactElement {
                 Active runs currently prevent complete cleanup. New detail capture is bounded until space is available.
               </StatusMessage>
             ) : null}
-            <ChoiceInput
-              label="Keep diagnostics"
-              data={choices([1, 7, 30, 90], status.settings.retentionDays, (value) => `${value} day${value === 1 ? "" : "s"}`)}
-              disabled={busy}
-              allowDeselect={false}
-              value={String(status.settings.retentionDays)}
-              onChange={(value) => {
-                if (value) void change({ retentionDays: Number(value) });
-              }}
-            />
-            <ChoiceInput
-              label="Diagnostic storage limit"
-              data={choices(
-                [50_000_000, 100_000_000, 500_000_000, 1_000_000_000],
-                status.settings.maxBytes,
-                (value) => `${value / 1_000_000} MB`,
-              )}
-              disabled={busy}
-              allowDeselect={false}
-              value={String(status.settings.maxBytes)}
-              onChange={(value) => {
-                if (value) void change({ maxBytes: Number(value) });
-              }}
-            />
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              <ChoiceInput
+                label="Keep diagnostics"
+                data={choices(
+                  [1, 7, 30, 90],
+                  draft.retentionDays ?? status.settings.retentionDays,
+                  (value) => `${value} day${value === 1 ? "" : "s"}`,
+                )}
+                disabled={busy}
+                allowDeselect={false}
+                value={String(draft.retentionDays ?? status.settings.retentionDays)}
+                onChange={(value) => {
+                  if (value) void change({ retentionDays: Number(value) });
+                }}
+              />
+              <ChoiceInput
+                label="Diagnostic storage limit"
+                data={choices(
+                  [50_000_000, 100_000_000, 500_000_000, 1_000_000_000],
+                  draft.maxBytes ?? status.settings.maxBytes,
+                  (value) => `${value / 1_000_000} MB`,
+                )}
+                disabled={busy}
+                allowDeselect={false}
+                value={String(draft.maxBytes ?? status.settings.maxBytes)}
+                onChange={(value) => {
+                  if (value) void change({ maxBytes: Number(value) });
+                }}
+              />
+            </SimpleGrid>
             <Switch
               label="Record exact diagnostics for 15 minutes"
-              checked={status.capturePolicy === "exact"}
+              checked={draft.exactCapture ?? status.capturePolicy === "exact"}
               disabled={busy}
               description="Includes unredacted requests, responses and images on disk. Standard views and exports remain redacted. Exact records follow the same retention limits."
               onChange={(event) => {
@@ -133,16 +146,28 @@ export function DiagnosticSettings(): ReactElement {
               <Text size="sm">Exact recording ends at {new Date(status.settings.exactCaptureUntil!).toLocaleTimeString()}.</Text>
             ) : null}
             <Group>
-              <Button variant="default" disabled={busy} onClick={() => void clear()}>
+              <Button
+                variant="outline"
+                color="red"
+                loading={busy}
+                onClick={() =>
+                  void confirm({
+                    title: "Clear saved diagnostics?",
+                    message: "Permanently delete saved diagnostic records? Conversations, execution stories and active runs will be kept.",
+                    confirmLabel: "Clear diagnostics",
+                    destructive: true,
+                    onConfirm: clear,
+                  })
+                }
+              >
                 Clear saved diagnostics
               </Button>
             </Group>
           </>
         ) : !error ? (
-          <Text size="sm" c="dimmed">
-            Loading diagnostic settings…
-          </Text>
+          <SettingsLoading label="Loading diagnostic settings…" />
         ) : null}
+        <AutosaveStatus state={autosave.state} retry={() => autosave.controller.retry()} />
       </Stack>
     </SettingsSection>
   );

@@ -29,7 +29,7 @@ export function SettingsDisclosure({
       </Collapsible.Trigger>
       <Collapsible.Panel className={styles.panel}>
         <Stack gap="sm" p="md" pt={0}>
-          {children}
+          {open === false ? null : children}
         </Stack>
       </Collapsible.Panel>
     </Collapsible.Root>

@@ -17,7 +17,6 @@ export function registerDiagnosticIpc(mainWindow: BrowserWindow): void {
   mainWindow.once("closed", unsubscribe);
   ipcMain.handle(IPC_CHANNELS.diagnosticsStatus, (event) => {
     assertTrustedWindow(event, mainWindow);
-    maintainDiagnostics(getDatabase());
     return diagnosticStatus(getDatabase());
   });
   ipcMain.handle(IPC_CHANNELS.diagnosticsConfigure, (event, input: unknown) => {

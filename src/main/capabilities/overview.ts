@@ -2,41 +2,30 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
   ActionCatalogEntry,
   ActionsOverview,
+  ActionsOverviewScope,
 } from "../../shared/actions-overview";
-import { readAgsCheck } from "../db/ags-check";
-import { recentActionAudits } from "../db/action-audit";
-import { createRootStore } from "../db/registered-roots";
-import { registryForDatabase } from "./catalog";
+import type { AgsCheckConfig } from "../db/ags-check";
+import { aloDataAsync } from "../alo/data-client";
+import { settingsClient } from "../alo/settings";
 
-export function buildActionsOverview(database: DatabaseSync): ActionsOverview {
-  const registry = registryForDatabase(database);
-  const catalog: ActionCatalogEntry[] = [];
-  for (const category of registry.list().children) {
-    catalog.push({
-      id: category.id,
-      description: category.description,
-      kind: category.kind,
-    });
-    for (const child of registry.list(category.id).children) {
-      const described = registry.describe([child.id]).entries[0];
-      catalog.push({
-        id: child.id,
-        description: child.description,
-        kind: child.kind,
-        ...(described?.approval ? { approval: described.approval } : {}),
-      });
-    }
-  }
-  const check = readAgsCheck(database);
+export async function buildActionsOverview(_database: DatabaseSync, scope?: ActionsOverviewScope): Promise<ActionsOverview> {
+  void _database;
+  const settings = scope ? undefined : await settingsClient.commands();
+  const entries = settings?.entries ?? [];
+  const catalog: ActionCatalogEntry[] = settings?.nodes.map((node) => {
+    const entry = entries.find((entry) => entry.id === node.id);
+    return { id: node.id, description: node.description,
+      kind: entry?.kind ?? "category", ...(entry?.approval ? { approval: entry.approval } : {}) };
+  }) ?? [];
+  const history = scope === "ags" ? [] : await aloDataAsync<ActionsOverview["history"]>("history.read", { limit: scope === "history" ? 12 : 40 });
+  const projects = scope ? [] : await aloDataAsync<ActionsOverview["projects"]>("settings.projects.list");
+  const agsHosts = scope === "history" ? [] : await aloDataAsync<ActionsOverview["agsHosts"]>("settings.ags-hosts.list");
+  const check = scope === "history" ? { configured: false, path: null } : await aloDataAsync<AgsCheckConfig>("settings.ags-check.read");
   return {
     catalog,
-    history: recentActionAudits(database),
-    projects: createRootStore(
-      database,
-      "registered_projects",
-      "project",
-    ).list(),
-    agsHosts: createRootStore(database, "ags_hosts", "AGS host").list(),
+    history,
+    projects,
+    agsHosts,
     agsCheckConfigured: check.configured,
     agsCheckPath: check.path,
   };

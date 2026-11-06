@@ -22,7 +22,9 @@ function entityInventory(finding: string): z.infer<typeof entityInventorySchema>
   try {
     const parsed = entityInventorySchema.safeParse(JSON.parse(finding.slice(ENTITY_INVENTORY.length)));
     return parsed.success ? parsed.data : undefined;
-  } catch { return; }
+  } catch {
+    return;
+  }
 }
 const confirmedWriteSchema = z.object({
   path: z.string().min(1).max(1024),
@@ -36,10 +38,24 @@ function confirmedWrite(finding: string): z.infer<typeof confirmedWriteSchema> |
   try {
     const parsed = confirmedWriteSchema.safeParse(JSON.parse(finding.slice(CONFIRMED_WRITE.length)));
     return parsed.success ? parsed.data : undefined;
-  } catch { return; }
+  } catch {
+    return;
+  }
 }
 export function hasConfirmedWrites(outcome: VerifiedOutcome): boolean {
   return outcome.findings.some((finding) => confirmedWrite(finding) !== undefined);
+}
+export function conciseWriteConfirmation(outcome: VerifiedOutcome): string | undefined {
+  if (outcome.status !== "completed" || outcome.uncertainReceiptIds.length || outcome.question) return;
+  const paths = [
+    ...new Set(
+      outcome.findings.flatMap((finding) => {
+        const write = confirmedWrite(finding);
+        return write ? [write.path] : [];
+      }),
+    ),
+  ];
+  return paths.length ? paths.map((path) => `Saved ${path}.`).join("\n") : undefined;
 }
 export const WEB_SOURCES = "Web sources:\n";
 export const RECYCLE_BIN_NOTICE = "Deleted items were sent to the Recycle Bin.";
@@ -114,6 +130,7 @@ function entityLines(
 const webResultData = z
   .object({
     query: z.string().max(300).optional(),
+    retrievedAt: z.iso.datetime().optional(),
     results: z.array(z.object({ title: z.string(), url: z.string(), snippet: z.string(), engine: z.string() }).passthrough()).max(100),
     returnedCount: z.number().int().nonnegative().optional(),
     totalCached: z.number().int().nonnegative().optional(),
@@ -145,6 +162,9 @@ function webFindings(result: ActionResult): string[] {
   if (!parsed.success) return [];
   const data = parsed.data;
   const findings: string[] = [];
+  findings.push(
+    `Evidence: search snippets only${data.retrievedAt ? `; retrieved ${data.retrievedAt}` : "; retrieval time not captured"}. Publication and event dates are unverified unless stated in the source evidence; forecasts are not observed results.`,
+  );
   const returned = data.returnedCount ?? data.results.length;
   const facts = [
     `Web search${data.query ? ` for "${data.query.slice(0, 200)}"` : ""}: ${returned} source${returned === 1 ? "" : "s"} returned`,
@@ -174,8 +194,30 @@ function webFindings(result: ActionResult): string[] {
   return findings;
 }
 
-const URL_PATTERN = /https?:\/\/[^\s<>()[\]"']+/giu;
-const trimUrl = (url: string): string => url.replace(/[.,;:!?]+$/u, "");
+const URL_PATTERN = /https?:\/\/[^\s<>[\]"']+|\bwww\.[^\s<>[\]"']+|\]\(\/\/[^\s)]+/giu;
+
+/** Markdown destinations retain URL punctuation that a bare-text autolink may discard. */
+function markdownSourceTargets(text: string): string[] {
+  const targets: string[] = [];
+  let cursor = 0;
+  while ((cursor = text.indexOf("](", cursor)) !== -1) {
+    cursor += 2;
+    const angled = text[cursor] === "<";
+    if (angled) cursor++;
+    const start = cursor;
+    let depth = 0;
+    while (cursor < text.length) {
+      const char = text[cursor]!;
+      if (angled ? char === ">" : /\s/u.test(char) || (char === ")" && depth === 0)) break;
+      if (char === "(") depth++;
+      if (char === ")") depth--;
+      cursor++;
+    }
+    const target = text.slice(start, cursor);
+    if (/^(?:https?:\/\/|\/\/|www\.)/iu.test(target)) targets.push(target);
+  }
+  return targets;
+}
 
 /** Source URLs carried by verified web findings. */
 export function verifiedWebUrls(findings: readonly string[]): string[] {
@@ -211,8 +253,21 @@ export function checkGroundedReply(text: string, findings: readonly string[]): G
   }
   const verified = verifiedWebUrls(findings);
   if (verified.length === 0) return { ok: true, text };
-  const mentioned = (text.match(URL_PATTERN) ?? []).map(trimUrl);
-  const unverified = mentioned.filter((url) => !verified.includes(url));
+  let remaining = text;
+  let cited = false;
+  for (const url of [...new Set(verified)].sort((a, b) => b.length - a.length)) {
+    // A verified URL prefix must not authorize an invented URL suffix.
+    remaining = remaining.replace(
+      new RegExp(url.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&") + "(?=$|[\\s<>\\[\\]\"'`]|[),.;:!?]+(?=$|[\\s<>\\[\\]\"'`]))", "gu"),
+      () => {
+        cited = true;
+        return " ";
+      },
+    );
+  }
+  const unverified = [
+    ...new Set([...markdownSourceTargets(text).filter((url) => !verified.includes(url)), ...(remaining.match(URL_PATTERN) ?? [])]),
+  ];
   if (unverified.length > 0) {
     return {
       ok: false,
@@ -222,7 +277,7 @@ export function checkGroundedReply(text: string, findings: readonly string[]): G
       verifiedUrls: verified,
     };
   }
-  if (!verified.some((url) => mentioned.includes(url))) {
+  if (!cited) {
     return {
       ok: false,
       code: "missing_verified_url",
@@ -244,6 +299,22 @@ export function validateGroundedReply(text: string, findings: readonly string[])
 
 /** Deterministic, truthful reply from verified findings when a candidate fails validation. */
 export function groundedFallback(findings: readonly string[]): string {
+  const urls = verifiedWebUrls(findings);
+  if (urls.length) {
+    const sources = [...new Set(urls)].slice(0, 3).map((url) => {
+      const line = findings
+        .filter((f) => f.startsWith(WEB_SOURCES))
+        .flatMap((f) => f.slice(WEB_SOURCES.length).split("\n"))
+        .find((line) => line.startsWith(url));
+      const title =
+        line
+          ?.split(" — ")[1]
+          ?.replace(/[[\]<>]/gu, "")
+          .slice(0, 120) || new URL(url).hostname;
+      return `[${title}](${url})`;
+    });
+    return `I found relevant sources, but could not verify a complete answer. ${sources.join(" · ")}`;
+  }
   return fallbackFindings(findings).join("\n\n");
 }
 
@@ -253,11 +324,14 @@ function fallbackFindings(findings: readonly string[]): string[] {
     .filter((finding) => !finding.replace(/^Recorded result: /u, "").startsWith(FILE_EXCERPTS))
     .map((finding) => {
       const inventory = entityInventory(finding);
-      if (inventory) return [
-        inventory.exactTotal === null ? "Entity total is not established (partial scan)." : `Verified entity total: ${inventory.exactTotal}.`,
-        ...inventory.names.map((name) => `- ${name}`),
-        ...(inventory.more ? ["More entity records remain; these names are a bounded page."] : []),
-      ].join("\n");
+      if (inventory)
+        return [
+          inventory.exactTotal === null
+            ? "Entity total is not established (partial scan)."
+            : `Verified entity total: ${inventory.exactTotal}.`,
+          ...inventory.names.map((name) => `- ${name}`),
+          ...(inventory.more ? ["More entity records remain; these names are a bounded page."] : []),
+        ].join("\n");
       const write = confirmedWrite(finding);
       if (!write) return finding;
       const header = `Saved ${write.path} (${write.contentLength} characters).`;
@@ -282,13 +356,21 @@ export function commandResultFindings(result: ActionResult): string[] {
   if (result.action === "web.search" || result.action === "web.next") return [...findings, ...webFindings(result)];
   if (result.action === "web.read") {
     const page = z
-      .object({ url: z.string(), title: z.string().optional(), content: z.string(), truncated: z.boolean().optional() })
+      .object({
+        url: z.string(),
+        title: z.string().optional(),
+        content: z.string(),
+        truncated: z.boolean().optional(),
+        retrievedAt: z.iso.datetime().optional(),
+      })
       .passthrough()
       .safeParse(result.data);
     if (page.success) {
       const title = (page.data.title ?? "").replace(/\s+/gu, " ").slice(0, 200);
       findings.push(`${WEB_SOURCES}${page.data.url}${title ? ` — ${title}` : ""}`);
-      findings.push(`Page text of ${page.data.url}${page.data.truncated ? " (truncated)" : ""}:\n${page.data.content.slice(0, 1500)}`);
+      findings.push(
+        `Page text of ${page.data.url}${page.data.truncated || page.data.content.length > 1500 ? " (truncated)" : ""}${page.data.retrievedAt ? `; retrieved ${page.data.retrievedAt}` : ""}:\n${page.data.content.slice(0, 1500)}`,
+      );
     }
     return findings;
   }
@@ -304,9 +386,11 @@ export function commandResultFindings(result: ActionResult): string[] {
     )
       findings.push(RECYCLE_BIN_NOTICE);
     if (["files.list", "files.search", "files.next", "projects.files"].includes(result.action)) {
-      if (detail.operation === "enumerate" && Array.isArray(detail.items) && detail.items.every(
-        (item: Record<string, unknown>) => item && item.documentRole === "entity" && typeof item.title === "string",
-      )) {
+      if (
+        detail.operation === "enumerate" &&
+        Array.isArray(detail.items) &&
+        detail.items.every((item: Record<string, unknown>) => item && item.documentRole === "entity" && typeof item.title === "string")
+      ) {
         const inventory = entityInventorySchema.safeParse({
           exactTotal: detail.page?.totalKnown ?? null,
           names: detail.items.slice(0, 20).map((item: { title: string }) => item.title),
@@ -387,12 +471,33 @@ export function commandResultFindings(result: ActionResult): string[] {
 
 /** Only an explicit optional offer is dispensable; missing arguments remain required input. */
 export function isOptionalCompletionOffer(question: string, request: string, lastResult?: ActionResult): boolean {
+  const normalizedRequest = request.normalize("NFD").replace(/\p{M}/gu, "");
   if (
+    /^(?:is|are) (?:the |this |these )?(?:(?:provided|reported|retrieved|above) )?(?:information|explanation|answer|summary|report|results?|facts?|details?) (?:accurate|correct|clear|helpful)\?$/iu.test(
+      question.trim(),
+    ) &&
+    !/\b(?:ask|question|confirm\w*|yes\/no|yes or no|pergunt\w*|pregunt\w*)\b/iu.test(normalizedRequest)
+  )
+    return true;
+  if (
+    /\b(?:pergunt\w*|pregunt\w*|confirm\w*|sim\s*\/\s*nao|si\s*\/\s*no|resum\w*|explic\w*|detalh\w*|detall\w*|liste|listar|enumera\w*)\b/iu.test(
+      normalizedRequest,
+    ) ||
     /\b(?:ask|question|confirm|confirmation|yes\/no|yes or no|summary|summari[sz]e|overview|breakdown|explore|discuss|cover|details?|focus|sections?|analy[sz]e|analysis|explain|explanation)\b/iu.test(
       request,
     )
   )
     return false;
+  // These complete offers add a separate read-only listing; arbitrary suffixes could ask for a mutation.
+  if (
+    /^(?:Deseja|Quer|Gostaria de) (?:que eu liste|listar) (?:os )?outros arquivos(?: ou projetos)?(?: registrados)?(?: neste escopo)?(?: para mais informaç[õo]es)?\?$/iu.test(
+      question.trim(),
+    ) ||
+    /^¿?(?:Quieres|Deseas) (?:que enumere|enumerar) (?:los )?otros archivos(?: o proyectos)?(?: registrados)?(?: en este [áa]mbito)?(?: para m[áa]s informaci[óo]n)?\?$/iu.test(
+      question.trim(),
+    )
+  )
+    return true;
   // A target/choice clause can make a summary question necessary to the requested work.
   if (/\b(?:which|where|what|whether|or)\b/iu.test(question)) return false;
   // A new-topic search offer cannot supply input for pages that have already been exhausted.
@@ -519,7 +624,7 @@ export function freezeWorkflowOutcome(database: DatabaseSync, execution: Workflo
       workflowId: execution.workflowId,
       status,
       requestMessageId: execution.requestMessageId,
-      findings: receipts.flatMap(({ result }) => commandResultFindings(result)).slice(0, 30),
+      findings: boundedFindings(receipts.flatMap(({ result }) => commandResultFindings(result))),
       ...(result?.status === "awaiting_input" ? { question: result.question } : {}),
       receiptIds: receipts.map((receipt) => receipt.id),
       uncertainReceiptIds: uncertain,
@@ -534,6 +639,15 @@ export const presentationSchema = z
   })
   .strict();
 export type WorkflowPresentation = z.infer<typeof presentationSchema>;
+
+export function boundedFindings(findings: string[]): string[] {
+  return findings.length <= 30
+    ? findings
+    : [
+        ...findings.slice(0, 29),
+        `${findings.length - 29} further findings omitted by the report size limit; absence from this report does not establish absence from the sources.`,
+      ];
+}
 
 export { PRESENTATION_INSTRUCTION } from "../agents/text/presentation";
 
@@ -553,6 +667,15 @@ export function checkPresentation(
   const parsed = presentationSchema.safeParse(candidate);
   if (!parsed.success) return { ok: false, code: "invalid_schema", reason: "Presentation did not match schema" };
   const text = parsed.data.text;
+  if (
+    outcome.findings.some((finding) => /process architecture/iu.test(finding)) &&
+    /\b(?:processor|cpu|hardware) architecture\b/iu.test(text)
+  )
+    return {
+      ok: false,
+      code: "misstated_process_architecture",
+      reason: "Presentation relabeled process architecture as hardware architecture",
+    };
   if (context?.originalPurpose) {
     const missing = missingLookupFields(context.originalPurpose, text);
     if (missing.length) return { ok: false, code: "missing_requested_fields", reason: `Reply omitted ${missing.join(", ")}` };
@@ -580,13 +703,6 @@ export function checkPresentation(
   )
     return { ok: false, code: "repeated_answered_question", reason: "Presentation repeated an already settled question" };
   const replyWords = new Set(text.toLowerCase().match(/[a-z0-9-]+/gu) ?? []);
-  const sourceUrls = verifiedWebUrls(outcome.findings);
-  if (sourceUrls.length) {
-    if (sourceUrls.some((url) => !text.includes(url)))
-      return { ok: false, code: "omitted_source_url", reason: "Presentation omitted a verified source URL" };
-    if ((text.match(URL_PATTERN) ?? []).map(trimUrl).some((url) => !sourceUrls.includes(url)))
-      return { ok: false, code: "unverified_url_cited", reason: "Presentation cited an unverified URL" };
-  }
   for (const finding of outcome.findings) {
     const write = confirmedWrite(finding);
     if (write && !text.includes(write.path))
@@ -659,6 +775,35 @@ export function readableReportInput(
 }
 
 export function deterministicPresentation(outcome: VerifiedOutcome): string {
+  const status = {
+    completed: "The requested work completed.",
+    awaiting_input: "The workflow is waiting for your input.",
+    partial: "Some work completed; the remaining work needs attention.",
+    blocked: "The workflow could not complete.",
+    failed: "The workflow stopped with an error.",
+    cancelled: "You stopped the workflow. Completed effects are retained.",
+  }[outcome.status];
+  if (verifiedWebUrls(outcome.findings).length) {
+    return [
+      ...(outcome.status === "completed" ? [] : [status]),
+      groundedFallback(outcome.findings),
+      ...new Set(outcome.errors.map((error) => error.summary)),
+      ...(outcome.uncertainReceiptIds.length ? ["Some dispatched effects are uncertain and will not be replayed."] : []),
+      outcome.question?.text,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  if (
+    outcome.status === "completed" &&
+    !outcome.question &&
+    outcome.errors.length === 0 &&
+    outcome.uncertainReceiptIds.length === 0 &&
+    outcome.findings.length === 1
+  ) {
+    const platform = /^Operating system: ([^;.\n]{1,80}); process architecture: ([a-z0-9]{1,16})\.$/iu.exec(outcome.findings[0]!);
+    if (platform) return `This machine runs ${platform[1]}; its process architecture is ${platform[2]}.`;
+  }
   const lookupFindings = outcome.findings.map((finding) => finding.replace(/^Recorded result: /u, ""));
   // A failed lookup never reached synthesis; explain the interruption instead of copying its evidence.
   if (
@@ -685,14 +830,6 @@ export function deterministicPresentation(outcome: VerifiedOutcome): string {
       .filter(Boolean)
       .join("\n\n");
   }
-  const status = {
-    completed: "The requested work completed.",
-    awaiting_input: "The workflow is waiting for your input.",
-    partial: "Some work completed; the remaining work needs attention.",
-    blocked: "The workflow could not complete.",
-    failed: "The workflow stopped with an error.",
-    cancelled: "You stopped the workflow. Completed effects are retained.",
-  }[outcome.status];
   return [
     status,
     ...fallbackFindings(outcome.findings),

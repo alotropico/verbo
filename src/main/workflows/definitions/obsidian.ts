@@ -58,12 +58,14 @@ export const obsidianWorkflow: WorkflowDefinition = {
       modelProfileId: "commander",
       context: {
         instructions:
-          "The request already names the note and its destination, and the writer has prepared the note body in contentRef. Call actions.invoke with name=\"obsidian.create\" and args containing vault, path, and the supplied contentRef. Do NOT pass inline content when contentRef is supplied (content and contentRef are mutually exclusive). Never answer or decline without calling obsidian.create. Do not ask the user to confirm; the host asks for approval itself when it is required. Ask only if a required parameter is genuinely missing.",
+          'The host resolved note placement and template policy, and prepared the exact body in contentRef. Call actions.invoke with name="obsidian.create" and args containing the selected vault and supplied path and contentRef exactly. Never substitute a root path or different body. Omit inline content. The host obtains approval. If required data is absent, ask only for that missing choice.',
       },
       input: {
         request,
         target,
         contentRef: { ref: "steps.write-body.output.contentRef" },
+        path: { ref: "steps.write-body.output.path" },
+        notePolicy: { ref: "steps.write-body.output.notePolicy" },
         operation: "write",
       },
       inputSchemaId: "commander.input.v1",

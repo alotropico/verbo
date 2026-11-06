@@ -68,10 +68,10 @@ export class SettingsSession {
         error: "",
       });
       const notify = (next: AutosaveState): void => {
-        state.set(next);
+        state.set((previous) => previous.status === next.status && previous.error === next.error ? previous : next);
         if (next.status === "saved") this.onSaved();
       };
-      const controller = new AutosaveController(save, notify, 350, merge);
+      const controller = new AutosaveController(save, notify, 5000, merge);
       this.autosaves.set(key, { controller, state, notify });
     }
     return this.autosaves.get(key) as StoredAutosave<Value>;

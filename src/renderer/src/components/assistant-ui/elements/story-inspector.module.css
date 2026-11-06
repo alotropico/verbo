@@ -71,6 +71,13 @@
   padding: rem(6px) rem(8px);
 }
 
+.tab[data-active] {
+  background: var(--sidebar-accent);
+  border-color: var(--primary);
+  color: var(--primary);
+  font-weight: 600;
+}
+
 .panel {
   display: flex;
   flex-direction: column;

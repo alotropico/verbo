@@ -1,9 +1,8 @@
+import { DEFAULT_ROLE_PROMPTS, type RolePrompts } from "./role-prompts";
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from "./config";
 import { chatSettingsSchema, inferenceRoleSchema } from "./storage-ipc";
 
-export const CONTEXT_PRESETS = [
-  2048, 4096, 8192, 16384, 32768, 65536, 131072,
-] as const;
+export const CONTEXT_PRESETS = [2048, 4096, 8192, 16384, 32768, 65536, 131072] as const;
 
 export type SettingsRecovery = {
   settings: ChatSettings;
@@ -20,60 +19,36 @@ export function recoverSettings(raw: unknown): SettingsRecovery {
   if (!isRecord(raw)) {
     return {
       settings: { ...DEFAULT_CHAT_SETTINGS },
-      issues: [
-        "Settings file was not an object. Other saved fields could not be read.",
-      ],
+      issues: ["Settings file was not an object. Other saved fields could not be read."],
     };
   }
 
   const issues: string[] = [];
-  const model =
-    typeof raw.model === "string" && raw.model.trim()
-      ? raw.model
-      : DEFAULT_CHAT_SETTINGS.model;
-  if (
-    model === DEFAULT_CHAT_SETTINGS.model &&
-    raw.model !== DEFAULT_CHAT_SETTINGS.model
-  ) {
-    issues.push(
-      "Saved model was missing. The default model is shown until you save another.",
-    );
+  const model = typeof raw.model === "string" && raw.model.trim() && raw.model.length <= 128 ? raw.model : DEFAULT_CHAT_SETTINGS.model;
+  if (model === DEFAULT_CHAT_SETTINGS.model && raw.model !== DEFAULT_CHAT_SETTINGS.model) {
+    issues.push("Saved model was missing. The default model is shown until you save another.");
   }
-  const think =
-    typeof raw.think === "boolean" ? raw.think : DEFAULT_CHAT_SETTINGS.think;
-  if (typeof raw.think !== "boolean")
-    issues.push(
-      "Saved thinking value was invalid and was left at the default.",
-    );
+  const think = typeof raw.think === "boolean" ? raw.think : DEFAULT_CHAT_SETTINGS.think;
+  if (typeof raw.think !== "boolean") issues.push("Saved thinking value was invalid and was left at the default.");
   const temperature =
-    typeof raw.temperature === "number" &&
-    raw.temperature >= 0 &&
-    raw.temperature <= 2
+    typeof raw.temperature === "number" && raw.temperature >= 0 && raw.temperature <= 2
       ? raw.temperature
       : DEFAULT_CHAT_SETTINGS.temperature;
-  if (
-    temperature === DEFAULT_CHAT_SETTINGS.temperature &&
-    raw.temperature !== DEFAULT_CHAT_SETTINGS.temperature
-  ) {
+  if (temperature === DEFAULT_CHAT_SETTINGS.temperature && raw.temperature !== DEFAULT_CHAT_SETTINGS.temperature) {
     issues.push("Saved temperature was outside 0–2. Other settings were kept.");
   }
   const numCtx =
-    typeof raw.numCtx === "number" &&
-    Number.isInteger(raw.numCtx) &&
-    raw.numCtx >= 512 &&
-    raw.numCtx <= 131072
+    typeof raw.numCtx === "number" && Number.isInteger(raw.numCtx) && raw.numCtx >= 512 && raw.numCtx <= 131072
       ? raw.numCtx
       : DEFAULT_CHAT_SETTINGS.numCtx;
-  if (
-    numCtx === DEFAULT_CHAT_SETTINGS.numCtx &&
-    raw.numCtx !== DEFAULT_CHAT_SETTINGS.numCtx
-  ) {
+  if (numCtx === DEFAULT_CHAT_SETTINGS.numCtx && raw.numCtx !== DEFAULT_CHAT_SETTINGS.numCtx) {
     issues.push("Saved context size was invalid. Other settings were kept.");
   }
   const keepAlive =
-    typeof raw.keepAlive === "string" && raw.keepAlive.trim()
+    typeof raw.keepAlive === "string" && raw.keepAlive.trim() && raw.keepAlive.length <= 32
       ? raw.keepAlive
       : DEFAULT_CHAT_SETTINGS.keepAlive;
+  if (raw.keepAlive !== keepAlive) issues.push("Saved keep-alive value was invalid. Other settings were kept.");
 
   const roles: NonNullable<ChatSettings["roles"]> = {};
   if (isRecord(raw.roles)) {
@@ -83,12 +58,29 @@ export function recoverSettings(raw: unknown): SettingsRecovery {
       else issues.push(`Saved role ${id.slice(0, 80)} was invalid; other roles were kept.`);
     }
   }
-  return { settings: { model, think, temperature, numCtx, keepAlive, ...(Object.keys(roles).length ? { roles } : {}) }, issues };
+  const rolePrompts: RolePrompts = {};
+  if (isRecord(raw.rolePrompts)) {
+    for (const [id, text] of Object.entries(raw.rolePrompts)) {
+      if (Object.hasOwn(DEFAULT_ROLE_PROMPTS, id) && typeof text === "string" && text.length <= 24000)
+        rolePrompts[id as keyof RolePrompts] = text;
+      else issues.push(`Saved role prompt ${id.slice(0, 80)} was invalid; other prompts were kept.`);
+    }
+  }
+  return {
+    settings: {
+      ...(Object.keys(rolePrompts).length ? { rolePrompts } : {}),
+      model,
+      think,
+      temperature,
+      numCtx,
+      keepAlive,
+      ...(Object.keys(roles).length ? { roles } : {}),
+    },
+    issues,
+  };
 }
 
-export function contextChoices(
-  current: number,
-): { value: string; label: string }[] {
+export function contextChoices(current: number): { value: string; label: string }[] {
   const presets = CONTEXT_PRESETS.map((value) => ({
     value: String(value),
     label: value >= 1024 ? `${value / 1024}K (${value})` : String(value),

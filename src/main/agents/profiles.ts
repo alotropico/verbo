@@ -1,7 +1,6 @@
 import { DEFAULT_CHAT_SETTINGS, inferenceRoles, type ChatSettings } from "../../shared/config";
 import type { AgentId } from "../../shared/workflows";
-import { COMMANDER_INSTRUCTIONS } from "./text/commander";
-import { RESPONSE_STYLE_INSTRUCTIONS } from "./text/response-style";
+import { DEFAULT_ROLE_PROMPTS } from "../../shared/role-prompts";
 import type { CapabilityGrant } from "./policy";
 
 import { IMMUTABLE_AGENT_INSTRUCTIONS } from "./text/immutable";
@@ -17,30 +16,28 @@ const noGrants: CapabilityGrant = { modules: [], actions: [] };
 export const AGENT_PROFILES: Record<AgentId, AgentProfile> = {
   decision: {
     id: "decision",
-    instructions:
-      "Return only the constrained JSON decision requested. Select a listed value or clarify/cannot_classify. You cannot execute actions.",
+    instructions: DEFAULT_ROLE_PROMPTS.decision,
     contextSources: ["routing", "notes.decision"],
     grants: noGrants,
     tools: false,
   },
   conversational: {
     id: "conversational",
-    instructions: `Respond naturally to the user using the supplied conversation. ${RESPONSE_STYLE_INSTRUCTIONS} You have no external tools; do not claim to have read, saved or modified external resources.`,
+    instructions: DEFAULT_ROLE_PROMPTS.conversational,
     contextSources: ["dialogue", "attachments", "notes.conversational"],
     grants: noGrants,
     tools: false,
   },
   writer: {
     id: "writer",
-    instructions:
-      "Compose or revise the requested content using the supplied sources. Preserve supplied identity/revision as data. Do not invent taxonomy, paths, permissions or completed effects. Return the requested output contract only.",
+    instructions: DEFAULT_ROLE_PROMPTS.writer,
     contextSources: ["notes.writer"],
     grants: noGrants,
     tools: false,
   },
   commander: {
     id: "commander",
-    instructions: COMMANDER_INSTRUCTIONS,
+    instructions: DEFAULT_ROLE_PROMPTS.commander,
     contextSources: ["notes.commander"],
     grants: {
       modules: ["environment", "files", "projects", "software", "ags", "memory", "web"],

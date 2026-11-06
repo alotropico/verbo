@@ -1,3 +1,4 @@
+import { SettingsLoading } from "./SettingsLoading";
 import { SimpleGrid, Stack, Switch } from "@mantine/core";
 import { ChoiceInput } from "./ChoiceInput";
 import { useEffect, useState, type ReactElement } from "react";
@@ -36,19 +37,8 @@ function useVoiceStatus(): VoiceStatus | null {
   return status;
 }
 
-function EngineStatus({
-  status,
-  engine,
-}: {
-  status: VoiceStatus | null;
-  engine: "stt" | "tts";
-}): ReactElement {
-  if (!status)
-    return (
-      <StatusMessage display="outline" size="xs" tone="info">
-        Checking the voice service…
-      </StatusMessage>
-    );
+function EngineStatus({ status, engine }: { status: VoiceStatus | null; engine: "stt" | "tts" }): ReactElement {
+  if (!status) return <SettingsLoading label="Checking the voice service…" />;
   if (!status.ok)
     return (
       <StatusMessage display="outline" size="xs" tone="error">
@@ -59,14 +49,8 @@ function EngineStatus({
   const name = engine === "stt" ? "Speech recognition" : "Speech playback";
   return (
     <Stack gap={4}>
-      <StatusMessage
-        display="outline"
-        size="xs"
-        tone={ready ? "success" : "warning"}
-      >
-        {ready
-          ? `${name} is ready.`
-          : `${name} is not ready. Typed chat still works.`}
+      <StatusMessage display="outline" size="xs" tone={ready ? "success" : "warning"}>
+        {ready ? `${name} is ready.` : `${name} is not ready. Typed chat still works.`}
       </StatusMessage>
       {ready ? null : (
         <StatusMessage display="plain" size="xs" tone="warning">
@@ -77,27 +61,13 @@ function EngineStatus({
   );
 }
 
-export function ListeningSettings({
-  value,
-  onChange,
-}: {
-  value: VoiceSettings;
-  onChange: (next: VoiceSettings) => void;
-}): ReactElement {
+export function ListeningSettings({ value, onChange }: { value: VoiceSettings; onChange: (next: VoiceSettings) => void }): ReactElement {
   const status = useVoiceStatus();
   return (
     <Stack gap="md">
-      <SettingsSection
-        title="Listening"
-        description="Tune speech recognition and when your voice draft is sent."
-      >
+      <SettingsSection title="Listening" description="Tune speech recognition and when your voice draft is sent.">
         <EngineStatus status={status} engine="stt" />
-        <SimpleGrid
-          type="container"
-          cols={{ base: 1, "640px": 2 }}
-          spacing="md"
-          className={styles.formFields}
-        >
+        <SimpleGrid type="container" cols={{ base: 1, "640px": 2 }} spacing="md" className={styles.formFields}>
           <ChoiceInput
             label={
               <SettingsLabel
@@ -179,20 +149,12 @@ export function ListeningSettings({
   );
 }
 
-export function SpeechSettings({
-  value,
-  onChange,
-}: {
-  value: VoiceSettings;
-  onChange: (next: VoiceSettings) => void;
-}): ReactElement {
+export function SpeechSettings({ value, onChange }: { value: VoiceSettings; onChange: (next: VoiceSettings) => void }): ReactElement {
   const status = useVoiceStatus();
   const installed = status?.ok ? status.voices : [];
   const known = installed.some((voice) => voice.id === value.voiceId);
   const choices = [
-    ...(value.voiceId && !known
-      ? [{ value: value.voiceId, label: `${value.voiceId} (saved)` }]
-      : []),
+    ...(value.voiceId && !known ? [{ value: value.voiceId, label: `${value.voiceId} (saved)` }] : []),
     ...installed.map((voice) => ({
       value: voice.id,
       label: `${voice.id} (${voice.language})`,
@@ -200,46 +162,22 @@ export function SpeechSettings({
   ];
   return (
     <Stack gap="md">
-      <SettingsSection
-        title="Spoken replies"
-        description="Choose how Verbo reads responses aloud."
-      >
+      <SettingsSection title="Spoken replies" description="Choose how Verbo reads responses aloud.">
         <EngineStatus status={status} engine="tts" />
-        <SimpleGrid
-          type="container"
-          cols={{ base: 1, "640px": 2 }}
-          spacing="md"
-          className={styles.formFields}
-        >
+        <SimpleGrid type="container" cols={{ base: 1, "640px": 2 }} spacing="md" className={styles.formFields}>
           <Switch
-            label={
-              <SettingsLabel
-                label="Speak replies"
-                tip="Read answers aloud. The microphone pauses during playback."
-              />
-            }
+            label={<SettingsLabel label="Speak replies" tip="Read answers aloud. The microphone pauses during playback." />}
             checked={value.speakReplies}
-            onChange={(event) =>
-              onChange({ ...value, speakReplies: event.currentTarget.checked })
-            }
+            onChange={(event) => onChange({ ...value, speakReplies: event.currentTarget.checked })}
           />
           <ChoiceInput
-            label={
-              <SettingsLabel
-                label="Reply voice"
-                tip="Choose an installed voice. An empty choice uses the first available voice."
-              />
-            }
+            label={<SettingsLabel label="Reply voice" tip="Choose an installed voice. An empty choice uses the first available voice." />}
             data={choices}
-            placeholder={
-              choices.length ? "First installed voice" : "No voices installed"
-            }
+            placeholder={choices.length ? "First installed voice" : "No voices installed"}
             disabled={choices.length === 0}
             clearable
             value={value.voiceId || null}
-            onChange={(voiceId) =>
-              onChange({ ...value, voiceId: voiceId ?? "" })
-            }
+            onChange={(voiceId) => onChange({ ...value, voiceId: voiceId ?? "" })}
             nothingFoundMessage="No voice installed"
           />
           <SettingsSlider
@@ -250,9 +188,7 @@ export function SpeechSettings({
             max={4}
             step={1}
             display={String(value.maxSpokenChunks)}
-            onChange={(maxSpokenChunks) =>
-              onChange({ ...value, maxSpokenChunks })
-            }
+            onChange={(maxSpokenChunks) => onChange({ ...value, maxSpokenChunks })}
           />
         </SimpleGrid>
       </SettingsSection>

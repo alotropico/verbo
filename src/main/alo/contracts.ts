@@ -1,13 +1,17 @@
 import { z } from "zod";
 import { actionResultSchema, actorKinds } from "../../shared/action-contract";
 import { attributionSchema } from "../../shared/workflows";
+import { projectProcessBindingSchema } from "../../shared/project-process";
 
 export const BRIDGE_VERSION = 2 as const;
 export const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 
 export const webServiceBindingSchema = z
   .object({
-    baseUrl: z.string().url().regex(/^http:\/\/127\.0\.0\.1:\d+$/),
+    baseUrl: z
+      .string()
+      .url()
+      .regex(/^http:\/\/127\.0\.0\.1:\d+$/),
     apiVersion: z.string().min(1).max(32),
     /** Verified, unpredictable identity of the running service process (health and search must repeat it). */
     serviceInstanceId: z.string().min(16).max(128),
@@ -16,7 +20,10 @@ export const webServiceBindingSchema = z
     settingsVersion: z.string().regex(/^[0-9a-f]{16,64}$/),
     settings: z
       .object({
-        engines: z.array(z.enum(["duckduckgo", "brave", "bing", "google", "wikipedia", "github"])).min(1).max(6),
+        engines: z
+          .array(z.enum(["duckduckgo", "brave", "bing", "google", "wikipedia", "github"]))
+          .min(1)
+          .max(6),
         timeoutMs: z.number().int().min(2000).max(20000),
       })
       .strict(),
@@ -53,12 +60,10 @@ export const wireContextSchema = z
     parentReceiptId: z.string().min(1).max(128).optional(),
     attribution: attributionSchema.optional(),
     webBinding: webServiceBindingSchema.optional(),
+    processBinding: projectProcessBindingSchema.optional(),
   })
   .strict()
-  .refine(
-    (value) => value.actor !== "model" || value.policy !== undefined,
-    "Model calls require a trusted invocation policy.",
-  );
+  .refine((value) => value.actor !== "model" || value.policy !== undefined, "Model calls require a trusted invocation policy.");
 export const bridgeRequestSchema = z
   .object({
     version: z.literal(BRIDGE_VERSION),
@@ -85,6 +90,8 @@ export const bridgeRequestSchema = z
       "settings.ags-check.save",
       "settings.ags-check.clear",
       "settings.obsidian.read",
+      "settings.note-policy.resolve",
+      "settings.note-policy.save",
       "settings.obsidian.save",
       "memory.snapshot",
       "memory.settings.read",

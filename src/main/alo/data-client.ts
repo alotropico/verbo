@@ -22,13 +22,14 @@ export function aloData<T>(
   return dataResult<T>(method, result);
 }
 
-/** Presentation reads must not block Electron's main event loop on an owner process. */
+/** UI owner calls must not block Electron's main event loop. Context is constructed in main, never supplied by the renderer. */
 export async function aloDataAsync<T>(
   method: BridgeRequest["method"],
   args: unknown = {},
   threadId = "alo-settings",
+  context: BridgeRequest["context"] = { actor: "ui", threadId },
 ): Promise<T> {
-  return dataResult<T>(method, await aloCall({ method, args, context: { actor: "ui", threadId } }, AbortSignal.timeout(10_000)));
+  return dataResult<T>(method, await aloCall({ method, args, context }, AbortSignal.timeout(10_000)));
 }
 
 function dataResult<T>(method: BridgeRequest["method"], result: unknown): T {

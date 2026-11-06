@@ -72,6 +72,7 @@
   min-height: 0;
   min-width: 0;
   overflow: auto;
+  padding-block-end: var(--mantine-spacing-lg);
   padding-inline-end: var(--mantine-spacing-xs);
   position: relative;
 }

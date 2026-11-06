@@ -1,3 +1,5 @@
+import { configureRolePrompts } from "./agents/role-prompts";
+import { readRolePrompts } from "./services/settings-store";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import { app, BrowserWindow, dialog, nativeTheme, session, shell } from "electron";
 import { join } from "path";
@@ -18,6 +20,8 @@ import { resetWebClient } from "./web/client";
 import { visualRunnerPaths, type VisualRunnerPaths } from "./runner/paths";
 import { bootstrapVisualRunner } from "./runner/bootstrap";
 import { getVisualRunner } from "./runner/session";
+import { createProjectProcessOwner } from "./platform/project-process-owner";
+import { configureProcessOwner } from "./alo/process-owner-binding";
 import { registerVisualRunnerIpc } from "./runner/ipc";
 
 let hiddenTest: HiddenTestPaths | undefined;
@@ -31,21 +35,38 @@ try {
     app.setPath("userData", isolated.userData);
     app.setPath("sessionData", isolated.sessionData);
   }
-  if (visibleRunner && !app.requestSingleInstanceLock()) app.exit(1);
+  if (!app.requestSingleInstanceLock()) app.exit(1);
 } catch (error) {
   console.error("Hidden acceptance launch rejected:", error);
   app.exit(1);
 }
 
+configureRolePrompts(readRolePrompts);
 nativeTheme.themeSource = "dark";
 
 let mainWindow: BrowserWindow | null = null;
+app.on("second-instance", () => {
+  if (hiddenTest) return;
+  if (mainWindow?.isMinimized()) mainWindow.restore();
+  mainWindow?.show();
+  mainWindow?.focus();
+});
 let stopDiagnosticMaintenance = (): void => {};
 let shutdownServices = async (): Promise<void> => {};
+let quitting = false;
+let projectProcesses: ReturnType<typeof createProjectProcessOwner> | undefined;
+let processShutdown: Promise<void> | undefined;
+let processShutdownComplete = false;
+configureProcessOwner(() => {
+  projectProcesses ??= createProjectProcessOwner({ directory: app.getPath("userData") });
+  return projectProcesses.binding();
+});
 
 app.on("will-quit", () => {
   resetWebClient();
-  void shutdownServices();
+  void shutdownServices().catch((error: unknown) => {
+    console.warn("Background service shutdown failed:", error instanceof Error ? error.message : "Unknown shutdown error");
+  });
 });
 
 function createWindow(): void {
@@ -154,28 +175,41 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  createWindow();
   if (visibleRunner) {
     shutdownServices = bootstrapVisualRunner(visibleRunner);
   } else {
-    const services = await serviceManager(app.getAppPath(), { voiceEnabled: !hiddenTest });
-    shutdownServices = () => services.shutdown();
-    await services.boot();
-    if (!hiddenTest)
-      void voiceBridge()
-        .status()
-        .then((status) => {
-          if (status.ok) {
-            console.log("Voice service reachable.");
-            return;
-          }
-          console.log(`${status.detail}`);
-        })
-        .catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : "Voice status failed.";
-          console.log(`${message} Typed chat still works.`);
-        });
+    // Service readiness must never gate showing or navigating the window.
+    const starting = serviceManager(app.getAppPath(), { voiceEnabled: !hiddenTest });
+    shutdownServices = async () => {
+      await (await starting).shutdown();
+    };
+    void starting
+      .then(async (services) => {
+        if (quitting) {
+          await services.shutdown();
+          return;
+        }
+        await services.boot();
+        if (!hiddenTest && !quitting)
+          void voiceBridge()
+            .status()
+            .then((status) => {
+              if (status.ok) {
+                console.log("Voice service reachable.");
+                return;
+              }
+              console.log(`${status.detail}`);
+            })
+            .catch((error: unknown) => {
+              const message = error instanceof Error ? error.message : "Voice status failed.";
+              console.log(`${message} Typed chat still works.`);
+            });
+      })
+      .catch((error: unknown) => {
+        console.warn("Background services could not start:", error instanceof Error ? error.message : "Unknown startup error");
+      });
   }
-  createWindow();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -188,7 +222,15 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (projectProcesses && !processShutdownComplete) {
+    event.preventDefault();
+    processShutdown ??= projectProcesses.shutdown().finally(() => {
+      processShutdownComplete = true;
+      app.quit();
+    });
+  }
+  quitting = true;
   stopDiagnosticMaintenance();
   resetWebClient();
   closeDatabase();

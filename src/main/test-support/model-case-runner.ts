@@ -47,7 +47,13 @@ export type ModelCaseResult = {
   failures: string[];
   actions: string[];
   /** Every dispatched command result (action, status, code, summary) for diagnosis. */
-  toolResults?: { action: string; status: string; code?: string; summary: string }[];
+  toolResults?: { action: string; status: string; code?: string; summary: string; receiptId?: string }[];
+  continuation?: {
+    executionId: string;
+    question: unknown;
+    sameExecution: boolean;
+    originalRequestRetained: boolean;
+  };
   finalText: string;
   /** All prior replies remain diagnostic evidence; only the latest reply satisfies final publication assertions. */
   conversationText?: string;
@@ -81,7 +87,14 @@ const textOf = (content: unknown): string =>
 
 export async function runModelCase(
   modelCase: ModelCase,
-  options: { configured: ChatSettings; directory?: string },
+  options: {
+    configured: ChatSettings;
+    directory?: string;
+    followUp?: string;
+    environment?: Parameters<typeof runWorkflowTurn>[0]["environment"];
+    webFixture?: Parameters<CaseEnv["webHost"]>[0];
+    webEngines?: import("../../shared/web").EngineId[];
+  },
 ): Promise<ModelCaseResult> {
   const started = performance.now();
   const failures: string[] = [];
@@ -172,7 +185,7 @@ export async function runModelCase(
     let resolveWebBinding: Parameters<typeof runWorkflowTurn>[0]["resolveWebBinding"];
     if (modelCase.fixture.web) {
       const stopped = modelCase.fixture.web === "stopped";
-      const host = stopped ? undefined : await env.webHost();
+      const host = stopped ? undefined : await env.webHost(options.webFixture);
       if (host) hosts.push(host);
       resolveWebBinding = createWebBindingResolver({
         ensureWeb: async () => ({
@@ -190,7 +203,7 @@ export async function runModelCase(
           createWebClient({ baseUrl: host!.baseUrl, token: host!.token, getSettings: () => getDefaultWebSettings() as never }).status(
             signal,
           ),
-        loadSettings: () => ({ ...getDefaultWebSettings(), engines: ["duckduckgo"] }),
+        loadSettings: () => ({ ...getDefaultWebSettings(), engines: options.webEngines ?? ["duckduckgo"] }),
         tokenPath: () => host?.tokenPath ?? "",
         baseUrl: host?.baseUrl,
       });
@@ -211,6 +224,7 @@ export async function runModelCase(
           ...input,
           database: env.database,
           settings: options.configured,
+          environment: options.environment,
           assets,
           registry: env.registry,
           gate,
@@ -241,11 +255,38 @@ export async function runModelCase(
     const store = createWorkflowExecutionStore(env.database);
     let execution = store.list("coverage-thread")[0];
     let answeredQuestion: string | undefined;
-    if (modelCase.behaviorClass === "continuation") {
+    let continuation: ModelCaseResult["continuation"];
+    if (options.followUp && execution?.status === "completed") {
+      await send(options.followUp, { branchAnchor: "assistant-one", userMessageId: "user-two", assistantMessageId: "assistant-two" });
+      execution = store.list("coverage-thread")[0];
+    } else if (modelCase.behaviorClass === "continuation" || options.followUp) {
       if (execution?.status !== "awaiting_input") failures.push(`continuation case did not pause for input (status ${execution?.status})`);
       else {
         answeredQuestion = execution.question?.text;
-        await send("yes", { branchAnchor: "assistant-one", userMessageId: "user-two", assistantMessageId: "assistant-two" });
+        const pending = execution;
+        if (!pending.question?.required || (!options.followUp && pending.question.expected.type !== "boolean"))
+          failures.push("continuation did not request the required yes/no answer");
+        if (options.followUp && roots.some((root, index) => JSON.stringify(snapshot(root)) !== JSON.stringify(before[index])))
+          failures.push("a file effect occurred before the configuration answer");
+        await send(options.followUp ?? "yes", {
+          branchAnchor: "assistant-one",
+          userMessageId: "user-two",
+          assistantMessageId: "assistant-two",
+        });
+        const resumed = store.list("coverage-thread")[0];
+        continuation = {
+          executionId: pending.id,
+          question: pending.question,
+          sameExecution: resumed?.id === pending.id,
+          originalRequestRetained:
+            resumed?.requestMessageId === pending.requestMessageId &&
+            textOf(
+              loadThreadHistory(env.database, "coverage-thread").messages.find((item) => item.message.id === resumed?.requestMessageId)
+                ?.message.content,
+            ) === modelCase.request,
+        };
+        if (!continuation.sameExecution) failures.push("continuation started another execution");
+        if (!continuation.originalRequestRetained) failures.push("continuation lost the original request");
       }
       execution = store.list("coverage-thread")[0];
     }
@@ -253,17 +294,23 @@ export async function runModelCase(
     stepResult = execution?.checkpoint.result;
     workflow = execution?.workflowId;
 
-    for (const event of events)
-      if ((event.type === "tool_result" || event.type === "approval") && event.name === "actions.invoke" && event.result.action)
-        actions.push(event.result.action);
-    const toolResults = events.flatMap((event) =>
-      event.type === "tool_result" && event.name === "actions.invoke"
+    const commandEvents = events.flatMap((event) =>
+      (event.type === "tool_result" || event.type === "approval") &&
+      (event.name === "actions.invoke" ||
+        (event.name === "capabilities.search" && ["web.search", "web.next", "files.search", "files.next"].includes(event.result.action)))
+        ? [event]
+        : [],
+    );
+    for (const event of commandEvents) if (event.result.action) actions.push(event.result.action);
+    const toolResults = commandEvents.flatMap((event) =>
+      event.type === "tool_result"
         ? [
             {
               action: event.result.action,
               status: event.result.status,
               code: event.result.code,
               summary: event.result.summary.slice(0, 240),
+              receiptId: event.result.receiptId,
             },
           ]
         : [],
@@ -319,6 +366,7 @@ export async function runModelCase(
       failures,
       actions,
       toolResults,
+      ...(continuation ? { continuation } : {}),
       finalText,
       conversationText: assistantTexts.join("\n"),
       executionStatus,

@@ -14,6 +14,8 @@ export type ApplicationOption = {
 export function projectFormValues(project: ProjectSettings): ProjectPreferences {
   return {
     id: project.id,
+    ...(project.developmentProcesses ? { developmentProcesses: project.developmentProcesses } : {}),
+    ...(project.description !== undefined ? { description: project.description } : {}),
     name: project.name,
     aliases: project.aliases.filter((alias) => alias !== project.alias),
     enabled: project.enabled,

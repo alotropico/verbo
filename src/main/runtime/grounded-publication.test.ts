@@ -195,11 +195,11 @@ describe("verified web findings (R-03 unit)", () => {
       errors: [],
     }) as VerifiedOutcome;
 
-  it("accepts a presentation that cites every returned source; rejects omitted and invented URLs (fallback is used)", () => {
+  it("accepts a presentation citing at least one returned source; rejects missing and invented URLs", () => {
     const findings = commandResultFindings(webResult());
     const verified = outcome(findings);
     expect(validatePresentation(verified, { text: `Sources: ${VERIFIED} and https://example.com/second.` })).toBeDefined();
-    expect(validatePresentation(verified, { text: `Only ${VERIFIED}.` })).toBeUndefined(); // omitted required source
+    expect(validatePresentation(verified, { text: `Only ${VERIFIED}.` })).toBeDefined();
     expect(
       validatePresentation(verified, { text: `${VERIFIED} https://example.com/second https://evil.example/invented` }),
     ).toBeUndefined(); // invented
@@ -226,7 +226,9 @@ describe("verified web findings (R-03 unit)", () => {
     expect(validateGroundedReply("A local answer.", ["Read the note."])).toBe("A local answer.");
     const fallback = groundedFallback(findings);
     expect(fallback).toContain(VERIFIED);
-    expect(fallback).toContain("results are partial");
+    expect(findings.join("\n")).toContain("results are partial");
+    expect(fallback).toContain("could not verify a complete answer");
+    expect(fallback).not.toContain("results are partial");
   });
 });
 
@@ -342,13 +344,11 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
 
   it("v2 conversational web: the real runner publishes a reply citing a verified source", async () => {
     const fixture = setup();
-    const requests = await fixture.run("Search the web for what the Verbo docs say", v2Web(`According to ${VERIFIED}, the documented fact holds.`));
-    expect(requests.map((request) => request.label)).toEqual([
-      "decision.routing",
-      "commander",
-      "commander",
-      "conversational",
-    ]);
+    const requests = await fixture.run(
+      "Search the web for what the Verbo docs say",
+      v2Web(`According to ${VERIFIED}, the documented fact holds.`),
+    );
+    expect(requests.map((request) => request.label)).toEqual(["decision.routing", "commander", "commander", "conversational"]);
     // Synthesis is tool-free and received the verified source identities (and not the model-invented finding).
     const synthesis = requests[3]!;
     expect(synthesis.body.tools).toBeUndefined();
@@ -408,8 +408,9 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
     expect(good.status).toBe("completed");
     expect(good.requests.some((request) => request.label === "responder")).toBe(true);
     const dropped = await run(`Found: ${VERIFIED}.`);
-    expect(dropped.text).toContain("https://example.com/second");
-    expect(dropped.text).toContain("The requested work completed.");
+    expect(dropped.text).toBe(`Found: ${VERIFIED}.`);
+    expect(dropped.status).toBe("completed");
+    expect(dropped.requests.some((request) => request.label === "responder")).toBe(true);
     const invented = await run(`Found: ${VERIFIED} https://example.com/second https://invented.example/x`);
     expect(invented.text).not.toContain("invented.example");
     const partial = await run();

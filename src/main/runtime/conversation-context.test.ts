@@ -1,8 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { buildTurnContext, wireOverheadTokens, contextTokens, type ContextMessage } from "./context-builder";
+import { buildTurnContext, compactToolResult, wireOverheadTokens, contextTokens, type ContextMessage } from "./context-builder";
 import { toOllamaMessages } from "./ollama-wire";
 
 describe("history-aware reference assembly", () => {
+  it("preserves searchable URLs and omission counts when web results must be compacted", () => {
+    const payload = {
+      action: "web.search",
+      status: "success",
+      summary: "Found sources.",
+      data: {
+        retrievedAt: "2026-11-05T20:00:00Z",
+        results: Array.from({ length: 8 }, (_, i) => ({
+          url: `https://example.org/${i}`,
+          title: `Source ${i}`,
+          snippet: "evidence ".repeat(100),
+        })),
+      },
+    };
+    const compacted = JSON.parse(compactToolResult(JSON.stringify(payload)));
+    expect(compacted.data.results.map((row: { url: string }) => row.url)).toEqual(
+      Array.from({ length: 5 }, (_, i) => `https://example.org/${i}`),
+    );
+    expect(compacted.data.resultsOmitted).toBe(3);
+    expect(compacted.data.retrievedAt).toBe(payload.data.retrievedAt);
+    const built = buildTurnContext({
+      history: [{ role: "user", content: "old history ".repeat(2000) }],
+      userText: "Read the returned sources",
+      instructions: "Use verified URLs",
+      numCtx: 1024,
+      toolEvents: [{ role: "tool", toolName: "actions.invoke", content: JSON.stringify(compacted) }],
+    });
+    expect(built.ok).toBe(true);
+    if (built.ok) {
+      expect(built.removedCount).toBeGreaterThan(0);
+      expect(built.messages.find((message) => message.role === "tool")?.content).toContain("https://example.org/0");
+    }
+  });
   const history: ContextMessage[] = [
     { messageId: "old", role: "user", content: "x".repeat(1000) },
     { messageId: "one", role: "user", content: "identical text" },
@@ -17,46 +50,33 @@ describe("history-aware reference assembly", () => {
       request: "current request",
       attachments: ["attachment"],
       explicitReferences: ["identical text"],
-      contentRefs: refs.filter(
-        (ref) => !kept.some((message) => message.messageId === ref.messageId),
-      ),
+      contentRefs: refs.filter((ref) => !kept.some((message) => message.messageId === ref.messageId)),
     });
 
-  it.each([8192, 460, 300])(
-    "deduplicates by final history identity with a %i context",
-    (numCtx) => {
-      const built = buildTurnContext({
-        history,
-        renderUserText,
-        userText: "",
-        instructions: "reply",
-        numCtx,
-        toolEvents: [],
-      });
-      expect(built.ok).toBe(true);
-      if (!built.ok) return;
-      const retained = built.messages.slice(1, -1);
-      const request = JSON.parse(built.messages.at(-1)!.content);
-      for (const ref of refs)
-        expect(
-          request.contentRefs.some(
-            (item: typeof ref) => item.messageId === ref.messageId,
-          ),
-        ).toBe(
-          !retained.some((message) => message.messageId === ref.messageId),
-        );
-      expect(
-        retained.filter((message) => message.content === "identical text"),
-      ).toHaveLength(2);
-      expect(request.attachments).toEqual(["attachment"]);
-      expect(request.explicitReferences).toEqual(["identical text"]);
-      expect(request.request).toBe("current request");
-      expect(JSON.stringify(toOllamaMessages(built.messages))).not.toContain(
-        '"messageId":"one"',
+  it.each([8192, 460, 300])("deduplicates by final history identity with a %i context", (numCtx) => {
+    const built = buildTurnContext({
+      history,
+      renderUserText,
+      userText: "",
+      instructions: "reply",
+      numCtx,
+      toolEvents: [],
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const retained = built.messages.slice(1, -1);
+    const request = JSON.parse(built.messages.at(-1)!.content);
+    for (const ref of refs)
+      expect(request.contentRefs.some((item: typeof ref) => item.messageId === ref.messageId)).toBe(
+        !retained.some((message) => message.messageId === ref.messageId),
       );
-      expect(built.removedCount).toBe(numCtx === 300 ? 1 : 0);
-    },
-  );
+    expect(retained.filter((message) => message.content === "identical text")).toHaveLength(2);
+    expect(request.attachments).toEqual(["attachment"]);
+    expect(request.explicitReferences).toEqual(["identical text"]);
+    expect(request.request).toBe("current request");
+    expect(JSON.stringify(toOllamaMessages(built.messages))).not.toContain('"messageId":"one"');
+    expect(built.removedCount).toBe(numCtx === 300 ? 1 : 0);
+  });
 
   it("keeps specialized excerpts with empty history", () => {
     const built = buildTurnContext({
@@ -68,10 +88,7 @@ describe("history-aware reference assembly", () => {
       toolEvents: [],
     });
     expect(built.ok).toBe(true);
-    if (built.ok)
-      expect(JSON.parse(built.messages.at(-1)!.content).contentRefs).toEqual(
-        refs,
-      );
+    if (built.ok) expect(JSON.parse(built.messages.at(-1)!.content).contentRefs).toEqual(refs);
   });
 
   it("accounts for the actual wire tool schemas, not a constant, when tools is enabled", () => {

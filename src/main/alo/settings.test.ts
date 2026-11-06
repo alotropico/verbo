@@ -3,6 +3,14 @@ import { aloData, createAloRootStore } from "./data-client";
 import { readCommandSettingsSnapshot } from "./registry";
 import { createSettingsClient } from "./settings";
 
+it("reads stored Applications without requesting project scopes or scanning disk", async () => {
+  const call = vi.fn<typeof import("./client").aloCall>().mockResolvedValue({ applications: [], projects: [{ id: "unused" }], projectImport: { enabled: false, applicationIds: [] } });
+  const result = await createSettingsClient(call).entities("software");
+  expect(result).toEqual({ applications: [], projects: [], projectImport: { enabled: false, applicationIds: [] } });
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(call.mock.calls[0][0].method).toBe("settings.entities.read");
+});
+
 it("orders writes and whole entity snapshots without blocking the event loop", async () => {
   let release!: (value: unknown) => void;
   const call = vi

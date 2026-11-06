@@ -1,6 +1,7 @@
 import { Tooltip } from "@mantine/core";
 import { useAuiState } from "@assistant-ui/react";
-import { useMemo, useSyncExternalStore, type ReactElement } from "react";
+import { useContext, useMemo, useSyncExternalStore, type ReactElement } from "react";
+import { SettingsNavigationContext } from "@/components/settings-navigation-context";
 import { executionTraceSchema } from "@shared/execution-trace";
 import { timestampMs } from "@/runtime/thread-activity";
 import {
@@ -11,6 +12,8 @@ import {
 } from "@/runtime/relative-time";
 import { messageSentAt, subscribeMessageTimes } from "@/runtime/message-time";
 import styles from "./thread.module.css";
+
+const inactiveClock = (): (() => void) => () => undefined;
 
 function traceReadyAt(
   parts: readonly { type: string; name?: string; data?: unknown }[],
@@ -24,6 +27,7 @@ function traceReadyAt(
 }
 
 export function MessageTime(): ReactElement | null {
+  const settingsOpened = useContext(SettingsNavigationContext)?.opened ?? false;
   const role = useAuiState((state) => state.message.role);
   const id = useAuiState((state) => state.message.id);
   const running = useAuiState(
@@ -42,7 +46,7 @@ export function MessageTime(): ReactElement | null {
     () => messageSentAt(id),
     () => messageSentAt(id),
   );
-  const now = useSyncExternalStore(subscribeClock, readClock, () => Date.now());
+  const now = useSyncExternalStore(settingsOpened ? inactiveClock : subscribeClock, readClock, readClock);
   const at = useMemo(() => {
     if (role === "assistant") {
       if (readyAt !== undefined) return readyAt;

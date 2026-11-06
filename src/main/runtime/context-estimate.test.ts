@@ -5,9 +5,30 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { migrateDatabase, VERBO_MIGRATIONS } from "../db/migrate";
 import { createMemoryStore } from "../db/memory";
-import { estimateContextMeters } from "./context-estimate";
+import { estimateContextMeters, historyForThread } from "./context-estimate";
 
 describe("context meter preview", { timeout: 20_000 }, () => {
+  it("counts only the active edit branch", () => {
+    const database = new DatabaseSync(":memory:");
+    migrateDatabase(database, VERBO_MIGRATIONS);
+    try {
+      database.prepare("INSERT INTO threads(id,title,created_at,updated_at) VALUES('t','Fixture',1,1)").run();
+      for (const [id, parent, text] of [
+        ["u", null, "Question"],
+        ["old", "u", "Abandoned answer"],
+        ["new", "u", "Current answer"],
+      ])
+        database
+          .prepare(
+            "INSERT INTO messages(id,thread_id,parent_id,role,content_json,status,created_at) VALUES(?,'t',?,'assistant',?,'complete',1)",
+          )
+          .run(id!, parent ?? null, JSON.stringify({ content: text }));
+      database.prepare("UPDATE threads SET head_id='new' WHERE id='t'").run();
+      expect(historyForThread(database, "t").map((message) => message.id)).toEqual(["u", "new"]);
+    } finally {
+      database.close();
+    }
+  });
   it.skipIf(!["baseline", "candidate"].includes(process.env.VERBO_CONTEXT_TIMING ?? ""))(
     "measures empty and small chat preview responsiveness with the prepared owner",
     async () => {

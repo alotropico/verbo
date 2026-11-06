@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { useConfirmation } from "./confirmation-context";
 import { StatusMessage } from "./StatusMessage";
 import styles from "./ServiceControls.module.css";
+import { startPresentationPoll } from "@/runtime/presentation-poll";
 
 type ServiceView = {
   name: "ollama" | "voice" | "web";
@@ -34,24 +35,26 @@ export function ServiceControls(): ReactElement {
   const [pending, setPending] = useState<null | "ollama" | "voice">(null);
 
   useEffect(() => {
-    let cancelled = false;
-    const load = async (): Promise<void> => {
-      const [next, settings, status] = await Promise.all([
-        window.verbo.services.snapshot(),
-        window.verbo.settings.get(),
-        window.verbo.ollama.status(),
-      ]);
-      if (cancelled) return;
-      setServices(next);
-      setModel(settings.settings.model);
-      if (status.ok) setModels(status.models);
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 15000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    let initial = true;
+    return startPresentationPoll({
+      read: () => {
+        // Keep the configured name visible when Ollama is offline, without rereading it on every poll.
+        const settings = initial ? window.verbo.settings.get() : Promise.resolve(null);
+        initial = false;
+        return Promise.all([window.verbo.services.snapshot(), window.verbo.ollama.status(), settings]);
+      },
+      publish: ([next, status, settings]) => {
+        setServices(next);
+        if (settings) setModel(settings.settings.model);
+        if (status.ok) {
+          setModels(status.models);
+          setModel(status.configuredModel);
+        }
+      },
+      visible: () => document.visibilityState !== "hidden",
+      visibilityEvents: document,
+      intervalMs: 15000,
+    });
   }, []);
 
   const ollama = services?.ollama;

@@ -13,6 +13,7 @@ import type { ProjectRoutingProjection } from "./project-projector";
 import type { CapabilityAvailability } from "../routing";
 import type { RuntimeFact } from "./runtime-facts";
 import type { ClosingTask } from "../../runtime/prelimit-closing";
+import type { DescribeResult } from "../../capabilities/registry";
 
 export type PreparationPurpose =
   "routing" | "decision" | "conversational" | "writer" | "commander" | "responder" | "repair" | "closing" | "compat";
@@ -20,6 +21,7 @@ export type PreparationPurpose =
 export type RoutingPreparationRequest = {
   purpose: "routing";
   request: string;
+  registeredCommands?: string[];
   workflows: Array<{ id: string; version: number; description: string; routing: string }>;
   inventory: RoutingInventory;
   /** Registered-project awareness from owner snapshots; absent when discovery was stale/unavailable. */
@@ -87,6 +89,12 @@ export type WriterPreparationRequest = {
 
 export type CommanderPreparationRequest = {
   purpose: "commander";
+  /** Main-owned registry descriptions; filtered against the final invocation policy before exposure. */
+  commandCards?: DescribeResult["entries"];
+  /** Bounded routing suggestion, using the backend-selected source root; never grants authority. */
+  suggestedLookup?: { root: string; query: string };
+  /** Main-recognized read/question phase. Answer settlement is validated by the workflow runner. */
+  readQuestion?: { path: string; finishAfterAnswer: boolean; answered: boolean };
   modelProfileId?: string;
   attribution?: WorkflowAttribution;
   value: unknown;
@@ -121,6 +129,7 @@ export type ResponderPreparationRequest = {
   history?: ContextMessage[];
   sources?: ContextSource[];
   invocationId?: string;
+  trustedInstructions?: string;
 };
 
 export type RepairPreparationRequest = {
@@ -199,4 +208,7 @@ export type PreparedPackage<T = unknown> = {
   renderValue?: (history: readonly ContextMessage[]) => unknown;
   terminalOutput?: (result: ActionResult) => T | undefined;
   runtimeFacts?: RuntimeFact[];
+  /** Main-owned phase transition; only narrows the wire/dispatch surface to contract output. */
+  finalization?: () => Record<string, unknown> | undefined;
+  finalizationSchema?: Record<string, unknown>;
 };

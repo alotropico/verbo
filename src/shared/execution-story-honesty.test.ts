@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectExecutionStory } from "./execution-story";
 import { EXECUTION_TRACE_VERSION, evaluateTrace, executionTraceSchema, type ExecutionTrace, type TraceNode } from "./execution-trace";
-import type { ExchangeTrace } from "./model-exchange";
+import type { ExchangeTrace, ModelExchange } from "./model-exchange";
 
 // Stage H regressions: the story may only state what the trace recorded.
 
@@ -33,37 +33,117 @@ const decision = node({ id: "route", kind: "routing", label: "Decision", order: 
 const reply = node({ id: "reply", kind: "reply", label: "Reply", order: 9 });
 
 describe("execution story honesty", () => {
+  it("prefers the captured request model and labels configuration-only fallbacks", () => {
+    const invocationId = "model-choice";
+    const stage = node({
+      id: "model-stage",
+      kind: "step",
+      label: "Direct reply",
+      order: 1,
+      correlation: { stepId: "direct-reply", invocationId, agentId: "conversational" },
+    });
+    const exchange: ModelExchange = {
+      id: "exchange",
+      startedAt: 1,
+      status: "completed",
+      capture: "full",
+      configuredSettings: { model: "configured" },
+      request: { model: "actually-sent" },
+      response: [],
+      invocation: { id: invocationId, agentId: "conversational", allowed: {}, discoverable: {}, forbidden: [] },
+    };
+    const inspect = (
+      request: ModelExchange["request"],
+    ): ReturnType<typeof projectExecutionStory>["rows"][number]["inspector"] | undefined =>
+      projectExecutionStory(trace([decision, stage, reply]), {
+        inspection: { threadId: "t", messageId: "m", requests: [{ ...exchange, request }], events: [] },
+      }).rows.find((row) => row.nodeId === stage.id)?.inspector;
+    expect(inspect(exchange.request)).toMatchObject({ modelName: "actually-sent" });
+    expect(inspect(null)).toMatchObject({ modelName: "configured (configured)" });
+  });
   it("keeps a saved restart notice incomplete while preserving pending approval as waiting", () => {
-    const recovered = evaluateTrace({ turnId: "restarted", calls: [], clock: { assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" } });
+    const recovered = evaluateTrace({
+      turnId: "restarted",
+      calls: [],
+      clock: { assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" },
+    });
     const saved = executionTraceSchema.parse(JSON.parse(JSON.stringify(recovered)));
     const story = projectExecutionStory(saved);
     expect(story.verdict).toMatchObject({ verdict: "Incomplete", reason: "interrupted by restart" });
     expect(story.rail.find((chip) => chip.label === "Reply")?.status).toBe("warning");
-    expect(story.rows.find((row) => row.label === "Reply")).toMatchObject({ actor: { kind: "controller" }, message: "Interrupted work needs review" });
+    expect(story.rows.find((row) => row.label === "Reply")).toMatchObject({
+      actor: { kind: "controller" },
+      message: "Interrupted work needs review",
+    });
     expect(story.defaultExpanded).toBe(true);
-    const waiting = evaluateTrace({ turnId: "restarted", calls: [{ id: "approval", toolName: "actions.invoke", order: 0,
-      result: { action: "files.edit", status: "requires_confirmation", summary: "Review edit.", operationId: "operation" } }],
-      clock: { assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" } });
+    const waiting = evaluateTrace({
+      turnId: "restarted",
+      calls: [
+        {
+          id: "approval",
+          toolName: "actions.invoke",
+          order: 0,
+          result: { action: "files.edit", status: "requires_confirmation", summary: "Review edit.", operationId: "operation" },
+        },
+      ],
+      clock: { assumeReady: true, stop: "paused", interrupted: true, replyProducer: "controller" },
+    });
     expect(projectExecutionStory(waiting).verdict.verdict).toBe("Waiting");
-    expect(projectExecutionStory(evaluateTrace({ turnId: "done", calls: [], clock: { assumeReady: true, stop: "completed", replyProducer: "controller" } })).verdict.verdict).toBe("Answered");
+    expect(
+      projectExecutionStory(
+        evaluateTrace({ turnId: "done", calls: [], clock: { assumeReady: true, stop: "completed", replyProducer: "controller" } }),
+      ).verdict.verdict,
+    ).toBe("Answered");
   });
   it("uses an owner admission matched by tool-call ID and never guesses argument resolution", () => {
-    const snapshot = trace([decision, node({ id: "call-one", kind: "call", label: "files.search", order: 1,
-      argsJson: JSON.stringify({ name: "search", args: { root: "my vault" } }), correlation: { toolCallId: "call-one" } }), reply]);
-    const event: ExchangeTrace = { id: "resolution", order: 1, createdAt: 1, kind: "command_resolution", capture: "full", payload: {
-      toolCallId: "call-one", submitted: { name: "search", args: { root: "my vault" } }, resolved: { name: "files.search", args: { root: "nous:/", pageSize: 20 } },
-    } };
+    const snapshot = trace([
+      decision,
+      node({
+        id: "call-one",
+        kind: "call",
+        label: "files.search",
+        order: 1,
+        argsJson: JSON.stringify({ name: "search", args: { root: "my vault" } }),
+        correlation: { toolCallId: "call-one" },
+      }),
+      reply,
+    ]);
+    const event: ExchangeTrace = {
+      id: "resolution",
+      order: 1,
+      createdAt: 1,
+      kind: "command_resolution",
+      capture: "full",
+      payload: {
+        toolCallId: "call-one",
+        submitted: { name: "search", args: { root: "my vault" } },
+        resolved: { name: "files.search", args: { root: "nous:/", pageSize: 20 } },
+      },
+    };
     const options = { inspection: { threadId: "t", messageId: "m", requests: [], events: [], trace: [event] } };
-    expect(projectExecutionStory(snapshot, options).rows.find((row) => row.nodeId === "call-one")?.inspector)
-      .toMatchObject({ submittedArgs: { args: { root: "my vault" } }, resolvedArgs: { root: "nous:/", pageSize: 20 }, argumentSource: "owner-admission" });
+    expect(projectExecutionStory(snapshot, options).rows.find((row) => row.nodeId === "call-one")?.inspector).toMatchObject({
+      submittedArgs: { args: { root: "my vault" } },
+      resolvedArgs: { root: "nous:/", pageSize: 20 },
+      argumentSource: "owner-admission",
+    });
     expect(projectExecutionStory(snapshot).rows.find((row) => row.nodeId === "call-one")?.inspector).not.toHaveProperty("resolvedArgs");
   });
   it("shows agent boundaries only when their correlated events were recorded", () => {
-    const operation = node({ id: "op", kind: "step", label: "Operate", order: 1,
-      correlation: { stepId: "operate", invocationId: "invocation-one", agentId: "commander" } });
+    const operation = node({
+      id: "op",
+      kind: "step",
+      label: "Operate",
+      order: 1,
+      correlation: { stepId: "operate", invocationId: "invocation-one", agentId: "commander" },
+    });
     const snapshot = trace([decision, operation, reply]);
     const events: ExchangeTrace[] = ["agent_dispatch", "agent_return"].map((kind, index) => ({
-      id: `boundary-${index}`, order: index, createdAt: index, kind: kind as ExchangeTrace["kind"], capture: "full", payload: {},
+      id: `boundary-${index}`,
+      order: index,
+      createdAt: index,
+      kind: kind as ExchangeTrace["kind"],
+      capture: "full",
+      payload: {},
       agent: { agentId: "commander", invocationId: "invocation-one" },
     }));
     const inspection = { threadId: "thread", messageId: "message", requests: [], events: [], trace: events };
@@ -73,12 +153,25 @@ describe("execution story honesty", () => {
     expect(projectExecutionStory(snapshot, { inspection }).rows.some((row) => row.label === "Agent dispatch")).toBe(false);
   });
   it.each(["routing", "reply"] as const)("includes recorded %s boundaries with exact invocation links", (kind) => {
-    const stage = node({ id: kind, kind, label: kind, order: 1,
-      correlation: { workflowId: "commander", invocationId: "exact-invocation", agentId: kind === "routing" ? "decision" : "responder" } });
+    const stage = node({
+      id: kind,
+      kind,
+      label: kind,
+      order: 1,
+      correlation: { workflowId: "commander", invocationId: "exact-invocation", agentId: kind === "routing" ? "decision" : "responder" },
+    });
     const events: ExchangeTrace[] = ["agent_dispatch", "agent_return"].map((eventKind, index) => ({
-      id: `event-${index}`, order: index, createdAt: index, kind: eventKind as ExchangeTrace["kind"], capture: "full",
+      id: `event-${index}`,
+      order: index,
+      createdAt: index,
+      kind: eventKind as ExchangeTrace["kind"],
+      capture: "full",
       payload: index ? { stop: "failed" } : {},
-      agent: { agentId: kind === "routing" ? "decision" : "writer", modelProfileId: kind === "routing" ? "decision" : "responder", invocationId: "exact-invocation" },
+      agent: {
+        agentId: kind === "routing" ? "decision" : "writer",
+        modelProfileId: kind === "routing" ? "decision" : "responder",
+        invocationId: "exact-invocation",
+      },
     }));
     const snapshot = trace([stage]);
     const inspection = { threadId: "t", messageId: "m", requests: [], events: [], trace: events };
@@ -88,9 +181,15 @@ describe("execution story honesty", () => {
     expect(dispatch?.causalLinks.consumedByRowId).toBe(`row:${kind}`);
     expect(returned?.causalLinks.requestedByRowId).toBe(`row:${kind}`);
     expect(returned?.status).toBe("failed");
-    expect(returned?.provenance).toMatchObject({ invocationId: "exact-invocation", modelProfileId: kind === "routing" ? "decision" : "responder" });
+    expect(returned?.provenance).toMatchObject({
+      invocationId: "exact-invocation",
+      modelProfileId: kind === "routing" ? "decision" : "responder",
+    });
     expect(returned?.provenance).not.toHaveProperty("stepRunId");
-    const foreign = { ...inspection, trace: events.map((event) => ({ ...event, agent: { ...event.agent!, invocationId: "other-invocation" } })) };
+    const foreign = {
+      ...inspection,
+      trace: events.map((event) => ({ ...event, agent: { ...event.agent!, invocationId: "other-invocation" } })),
+    };
     expect(projectExecutionStory(snapshot, { mode: "all-events", inspection: foreign }).rows).toHaveLength(1);
     expect(projectExecutionStory(snapshot, { inspection }).rows).toHaveLength(1);
   });
@@ -101,40 +200,90 @@ describe("execution story honesty", () => {
       node({ id: "reply", kind: "reply", label: "Reply", order: 2, correlation }),
     ]);
     const events: ExchangeTrace[] = ["agent_dispatch", "agent_return"].map((kind, index) => ({
-      id: `event-${index}`, order: index, createdAt: index, kind: kind as ExchangeTrace["kind"], capture: "full", payload: {},
+      id: `event-${index}`,
+      order: index,
+      createdAt: index,
+      kind: kind as ExchangeTrace["kind"],
+      capture: "full",
+      payload: {},
       agent: { agentId: "conversational", invocationId: "same-invocation" },
     }));
-    const all = projectExecutionStory(snapshot, { mode: "all-events", inspection: { threadId: "t", messageId: "m", requests: [], events: [], trace: events } });
+    const all = projectExecutionStory(snapshot, {
+      mode: "all-events",
+      inspection: { threadId: "t", messageId: "m", requests: [], events: [], trace: events },
+    });
     expect(all.rows.filter((row) => row.label === "Agent dispatch" || row.label === "Agent return")).toHaveLength(2);
     expect(all.rows.filter((row) => row.label === "Reply")).toHaveLength(1);
   });
 
   it("retains original and owner-resolved scope provenance through serialization", () => {
-    const projected = evaluateTrace({ turnId: "turn", calls: [{ id: "search-one", toolName: "capabilities.search", order: 0,
-      args: { query: "restaurant", target: "note", scope: "my vault" },
-      result: { action: "files.search", status: "success", summary: "Found a note.", data: {
-        search: { searched: [{ scope: "nous:/", resolutionOrigin: "unique-kind", resolvedArgs: { root: "nous:/", profile: "documents" } }] },
-      } },
-    }] });
+    const projected = evaluateTrace({
+      turnId: "turn",
+      calls: [
+        {
+          id: "search-one",
+          toolName: "capabilities.search",
+          order: 0,
+          args: { query: "restaurant", target: "note", scope: "my vault" },
+          result: {
+            action: "files.search",
+            status: "success",
+            summary: "Found a note.",
+            data: {
+              search: {
+                searched: [{ scope: "nous:/", resolutionOrigin: "unique-kind", resolvedArgs: { root: "nous:/", profile: "documents" } }],
+              },
+            },
+          },
+        },
+      ],
+    });
     const persisted = executionTraceSchema.parse(JSON.parse(JSON.stringify(projected)));
     const inspector = projectExecutionStory(persisted).rows.find((row) => row.nodeId === "search-one")?.inspector;
-    expect(inspector).toMatchObject({ submittedArgs: { scope: "my vault" }, resolvedScope: "nous:/", resolutionOrigin: "unique-kind",
-      resolvedArgs: { root: "nous:/", profile: "documents" } });
+    expect(inspector).toMatchObject({
+      submittedArgs: { scope: "my vault" },
+      resolvedScope: "nous:/",
+      resolutionOrigin: "unique-kind",
+      resolvedArgs: { root: "nous:/", profile: "documents" },
+    });
   });
   it("links a guard to the recorded earlier call, not a nearer call with the same name", () => {
     const operation = node({ id: "op", kind: "step", label: "Operate", order: 1, correlation: { stepId: "operate" } });
-    const first = node({ id: "first", parentId: "op", kind: "call", label: "files.read", toolName: "actions.invoke", actionId: "files.read", order: 2 });
+    const first = node({
+      id: "first",
+      parentId: "op",
+      kind: "call",
+      label: "files.read",
+      toolName: "actions.invoke",
+      actionId: "files.read",
+      order: 2,
+    });
     const other = { ...first, id: "different-args", order: 3 };
-    const blocked = { ...first, id: "blocked", order: 4, disposition: "blocked" as const,
-      correlation: { priorToolCallId: "first", stateRevision: 0 }, reasonCode: "guard_blocked" };
+    const blocked = {
+      ...first,
+      id: "blocked",
+      order: 4,
+      disposition: "blocked" as const,
+      correlation: { priorToolCallId: "first", stateRevision: 0 },
+      reasonCode: "guard_blocked",
+    };
     const story = projectExecutionStory(trace([decision, operation, first, other, blocked, reply]));
     expect(story.rows.find((row) => row.nodeId === "blocked")?.causalLinks.priorAttemptRowId).toBe("row:first");
     expect(story.rows.find((row) => row.nodeId === "different-args")?.causalLinks.priorAttemptRowId).toBeUndefined();
   });
   it.each(["files.search", "web.search"])("labels unified retrieval as %s rather than catalog discovery", (actionId) => {
     const operation = node({ id: "op", kind: "step", label: "Operate", order: 1, correlation: { stepId: "operate" } });
-    const call = node({ id: "unified", parentId: "op", kind: "call", label: actionId, order: 2,
-      toolName: "capabilities.search", actionId, activity: "search", summary: "Found a result." });
+    const call = node({
+      id: "unified",
+      parentId: "op",
+      kind: "call",
+      label: actionId,
+      order: 2,
+      toolName: "capabilities.search",
+      actionId,
+      activity: "search",
+      summary: "Found a result.",
+    });
     const story = projectExecutionStory(trace([decision, operation, call, reply]));
     const row = story.rows.find((entry) => entry.nodeId === "unified");
     expect(row?.label).toBe(actionId === "files.search" ? "File search" : "Web search");
@@ -232,7 +381,9 @@ describe("execution story honesty", () => {
     });
     const partial = projectExecutionStory(trace([decision, step, search, reply]));
     expect(partial.rows.find((r) => r.nodeId === "fs")?.message).toBe("Found f0.md and more available; 20 on this page");
-    const known = projectExecutionStory(trace([decision, step, { ...search, collection: { returned: 20, hasMore: true, total: 57 } }, reply]));
+    const known = projectExecutionStory(
+      trace([decision, step, { ...search, collection: { returned: 20, hasMore: true, total: 57 } }, reply]),
+    );
     expect(known.rows.find((r) => r.nodeId === "fs")?.message).toBe("Found f0.md and 56 more");
   });
 
@@ -258,7 +409,14 @@ describe("execution story honesty", () => {
   });
 
   it("the Response tab never shows controller text as model output", () => {
-    const stepNode = node({ id: "dr", kind: "step", label: "Direct reply", order: 1, summary: "Controller note", correlation: { stepId: "direct-reply" } });
+    const stepNode = node({
+      id: "dr",
+      kind: "step",
+      label: "Direct reply",
+      order: 1,
+      summary: "Controller note",
+      correlation: { stepId: "direct-reply" },
+    });
     const story = projectExecutionStory(trace([decision, stepNode, reply]));
     const inspector = story.rows.find((r) => r.id === "row:dr")?.inspector;
     expect(inspector?.kind === "model" && inspector.responseText).toBe("Not captured");
@@ -280,7 +438,12 @@ describe("execution story honesty", () => {
             createdAt: 1,
             kind: "controller_decision",
             capture: "full",
-            payload: { type: "substitution", check: "presentation", code: "omitted_listed_path", reason: "Presentation omitted a listed path" },
+            payload: {
+              type: "substitution",
+              check: "presentation",
+              code: "omitted_listed_path",
+              reason: "Presentation omitted a listed path",
+            },
           },
         ],
       },
@@ -302,7 +465,15 @@ describe("execution story honesty", () => {
       summary: "You stopped this reply.",
       correlation: { stepId: "operate" },
     });
-    const call = node({ id: "c", parentId: "op", kind: "call", label: "files.read", order: 2, toolName: "actions.invoke", actionId: "files.read" });
+    const call = node({
+      id: "c",
+      parentId: "op",
+      kind: "call",
+      label: "files.read",
+      order: 2,
+      toolName: "actions.invoke",
+      actionId: "files.read",
+    });
     const story = projectExecutionStory(trace([decision, stepNode, call]));
     expect(story.verdict.verdict).toBe("Stopped");
     expect(story.rows.find((r) => r.id === "row:op:terminal")?.status).toBe("stopped");

@@ -37,7 +37,7 @@ export type CaseEnv = {
   registerProject: () => string;
   registerApplications: () => void;
   registerAgs: () => void;
-  webHost: () => Promise<PythonWebHost>;
+  webHost: (options?: Parameters<typeof startPythonWebHost>[0]) => Promise<PythonWebHost>;
   dispose: () => Promise<void>;
 };
 
@@ -156,7 +156,7 @@ export function createCaseEnv(caseId: string): CaseEnv {
       }) as { ok?: boolean };
       expect(added.ok).toBe(true);
     },
-    webHost: async () => {
+    webHost: async (options) => {
       const host = await startPythonWebHost({
         results: [
           { title: "Coverage page one", url: "https://example.com/one", snippet: "First.", engine: "duckduckgo" },
@@ -167,6 +167,7 @@ export function createCaseEnv(caseId: string): CaseEnv {
             engine: "duckduckgo",
           })),
         ],
+        ...options,
       });
       hosts.push(host);
       return host;
@@ -553,6 +554,19 @@ export const EXECUTABLE_CASES: readonly ExecutableCase[] = [
     },
   },
   {
+    id: "obsidian-policy",
+    semantics: "read",
+    actions: ["obsidian.policy"],
+    run: async (env) => {
+      env.registerVault();
+      writeFileSync(join(env.vaultDir, ".obsidian/app.json"), JSON.stringify({ newFileLocation: "folder", newFileFolderPath: "Inbox" }));
+      const policy = await env.invoke("obsidian.policy", { vault: "garden" });
+      expect(policy.status).toBe("success");
+      expect(policy.data).toMatchObject({ ok: true, policy: { folder: "Inbox", origin: "vault-native" } });
+      expect(text(policy)).toContain("Existing notes stay where they are");
+    },
+  },
+  {
     id: "web-search-paging",
     semantics: "pagination",
     actions: ["web.search", "web.next", "web.read"],
@@ -595,11 +609,19 @@ export const EXECUTABLE_CASES: readonly ExecutableCase[] = [
       expect(version.status).toBe("success");
       expect(text(version)).toMatch(/v\d+\.\d+\.\d+/u);
       // Shell interpreters, code execution, package execution and metacharacters are rejected before any process starts.
-      for (const commandLine of ["powershell -Command Get-ChildItem", "node -e 1", "node help", "npx ls", "npm version major", "git status && del x"])
+      for (const commandLine of [
+        "powershell -Command Get-ChildItem",
+        "node -e 1",
+        "node help",
+        "npx ls",
+        "npm version major",
+        "git status && del x",
+      ])
         expect((await env.invoke("projects.cli", { project: "watcher", commandLine })).status).not.toBe("success");
-      // Process control has no long-lived owner yet, so it is refused rather than started untracked.
+      // A headless Alo-only caller has no Verbo process owner and must fail closed.
       const start = await env.invoke("projects.cli", { project: "watcher", tier: "process-control", script: "dev" });
-      expect(start).toMatchObject({ status: "not_supported", code: "process_control_unavailable" });
+      expect(start.code).toBe("process_control_unavailable");
+      expect(start.status).not.toBe("success");
     },
   },
 ];

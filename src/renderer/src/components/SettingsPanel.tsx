@@ -1,44 +1,23 @@
-import {
-  ActionIcon,
-  Button,
-  Group,
-  SimpleGrid,
-  Stack,
-  Switch,
-  Tabs,
-  Text,
-} from "@mantine/core";
+import { RolePromptSettings } from "./RolePromptSettings";
+import { SettingsLoading } from "./SettingsLoading";
+import { ActionIcon, Button, Group, SimpleGrid, Stack, Switch, Tabs, Text } from "@mantine/core";
 import {
   ArrowLeftIcon,
   BookmarkIcon,
   BrainCircuitIcon,
-  FolderOpenIcon,
   MicIcon,
   SlidersHorizontalIcon,
   TerminalIcon,
   GlobeIcon,
   Volume2Icon,
 } from "lucide-react";
-import { useEffect, useState, type ReactElement } from "react";
+import { useDeferredValue, useEffect, useRef, useState, type ReactElement } from "react";
 import { inferenceRoles, type ChatSettings, type InferenceRole } from "@shared/config";
-import {
-  contextChoices,
-  type SettingsRecovery,
-} from "@shared/settings-recovery";
-import {
-  DEFAULT_VOICE_SETTINGS,
-  VOICE_SETTINGS_EVENT,
-  type VoiceSettings,
-} from "@shared/voice-settings";
-import {
-  useSettingsAutosave,
-  useSettingsDraft,
-  useSettingsRef,
-} from "@/hooks/use-settings-draft";
-import {
-  useAdvancedExport,
-  writeAdvancedExport,
-} from "@/runtime/advanced-export";
+import { contextChoices, type SettingsRecovery } from "@shared/settings-recovery";
+import { VOICE_SETTINGS_EVENT, type VoiceSettings } from "@shared/voice-settings";
+import { useSettingsAutosave, useSettingsDraft, useSettingsRef } from "@/hooks/use-settings-draft";
+import { useSettingsSession } from "@/hooks/settings-session-context";
+import { useAdvancedExport, writeAdvancedExport } from "@/runtime/advanced-export";
 import { SettingsSessionProvider } from "./SettingsSessionProvider";
 import { DiagnosticSettings } from "./DiagnosticSettings";
 import { ChoiceInput } from "./ChoiceInput";
@@ -79,6 +58,7 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
   const [draft, setDraft] = useSettingsDraft("model/draft", report.settings);
   const [roleId, setRoleId] = useSettingsDraft("model/role", "conversational");
   const [models, setModels] = useState<string[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(true);
   const [error, setError] = useState("");
   const baselineRef = useSettingsRef("model/baseline", report.settings);
   useEffect(() => {
@@ -87,20 +67,12 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
       if (!incoming) return;
       const previous = baselineRef.current;
       setDraft((current) => ({
-        model:
-          current.model === previous.model ? incoming.model : current.model,
-        think:
-          current.think === previous.think ? incoming.think : current.think,
-        temperature:
-          current.temperature === previous.temperature
-            ? incoming.temperature
-            : current.temperature,
-        numCtx:
-          current.numCtx === previous.numCtx ? incoming.numCtx : current.numCtx,
-        keepAlive:
-          current.keepAlive === previous.keepAlive
-            ? incoming.keepAlive
-            : current.keepAlive,
+        model: current.model === previous.model ? incoming.model : current.model,
+        think: current.think === previous.think ? incoming.think : current.think,
+        temperature: current.temperature === previous.temperature ? incoming.temperature : current.temperature,
+        numCtx: current.numCtx === previous.numCtx ? incoming.numCtx : current.numCtx,
+        keepAlive: current.keepAlive === previous.keepAlive ? incoming.keepAlive : current.keepAlive,
+        rolePrompts: incoming.rolePrompts,
         roles: JSON.stringify(current.roles) === JSON.stringify(previous.roles) ? incoming.roles : current.roles,
       }));
       baselineRef.current = incoming;
@@ -108,11 +80,7 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
     window.addEventListener("verbo:settings-changed", changed);
     void window.verbo.settings
       .get()
-      .then((next) =>
-        changed(
-          new CustomEvent("verbo:settings-changed", { detail: next.settings }),
-        ),
-      )
+      .then((next) => changed(new CustomEvent("verbo:settings-changed", { detail: next.settings })))
       .catch(() => setError("Could not refresh model settings."));
     return () => window.removeEventListener("verbo:settings-changed", changed);
   }, [baselineRef, setDraft]);
@@ -120,9 +88,7 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
     "model/save",
     async (patch) => {
       const saved = await window.verbo.settings.patch(patch);
-      window.dispatchEvent(
-        new CustomEvent("verbo:settings-changed", { detail: saved }),
-      );
+      window.dispatchEvent(new CustomEvent("verbo:settings-changed", { detail: saved }));
     },
     (previous, next) => ({ ...previous, ...next }),
   );
@@ -133,7 +99,8 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
         if (status.ok) setModels(status.models);
         else setError(status.error);
       })
-      .catch(() => setError("Could not list installed models."));
+      .catch(() => setError("Could not list installed models."))
+      .finally(() => setModelsLoading(false));
   }, []);
   const change = (patch: Partial<ChatSettings>): void => {
     setDraft((current) => ({ ...current, ...patch }));
@@ -146,10 +113,7 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
   };
   const modelData = [...new Set([...models, draft.model])].map((model) => ({
     value: model,
-    label:
-      models.length && !models.includes(model)
-        ? `${model} (not installed)`
-        : model,
+    label: models.length && !models.includes(model) ? `${model} (not installed)` : model,
   }));
   return (
     <SettingsSection
@@ -166,41 +130,31 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
           {error}
         </StatusMessage>
       ) : null}
-      <SimpleGrid
-        type="container"
-        cols={{ base: 1, "640px": 2 }}
-        spacing="md"
-        className={styles.formFields}
-      >
+      {modelsLoading ? <SettingsLoading label="Loading installed models…" /> : null}
+      <ChoiceInput
+        label={<SettingsLabel label="Model" tip="Choose an installed Ollama model for your conversations." />}
+        data={modelData}
+        allowDeselect={false}
+        searchable
+        nothingFoundMessage="No matching models"
+        value={draft.model}
+        onChange={(model) => {
+          if (model) change({ model });
+        }}
+      />
+      <Tabs value={roleId} onChange={(value) => value && setRoleId(value)} variant="pills">
+        <Tabs.List aria-label="Model roles">
+          {Object.entries(roles).map(([id, role]) => (
+            <Tabs.Tab key={id} value={id}>
+              {role.label}
+            </Tabs.Tab>
+          ))}
+        </Tabs.List>
+      </Tabs>
+      <SimpleGrid type="container" cols={{ base: 1, "640px": 2 }} spacing="md" className={styles.formFields}>
         <ChoiceInput
           label={
-            <SettingsLabel
-              label="Model"
-              tip="Choose an installed Ollama model for your conversations."
-            />
-          }
-          data={modelData}
-          allowDeselect={false}
-          searchable
-          nothingFoundMessage="No matching models"
-          value={draft.model}
-          onChange={(model) => {
-            if (model) change({ model });
-          }}
-        />
-        <ChoiceInput
-          label="Role"
-          data={Object.entries(roles).map(([value, role]) => ({ value, label: role.label }))}
-          allowDeselect={false}
-          value={roleId}
-          onChange={(value) => { if (value) setRoleId(value); }}
-        />
-        <ChoiceInput
-          label={
-            <SettingsLabel
-              label="Context window"
-              tip="How much conversation the model can use at once. Larger windows use more memory."
-            />
+            <SettingsLabel label="Context window" tip="How much conversation the model can use at once. Larger windows use more memory." />
           }
           data={contextChoices(selectedRole.numCtx)}
           allowDeselect={false}
@@ -210,12 +164,7 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
           }}
         />
         <Switch
-          label={
-            <SettingsLabel
-              label="Thinking mode"
-              tip="Let supported models reason before answering."
-            />
-          }
+          label={<SettingsLabel label="Thinking mode" tip="Let supported models reason before answering." />}
           checked={selectedRole.think}
           onChange={(event) => changeRole({ think: event.currentTarget.checked })}
         />
@@ -230,16 +179,15 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
           onChange={(temperature) => changeRole({ temperature })}
         />
       </SimpleGrid>
-      <AutosaveStatus
-        state={autosave.state}
-        retry={() => autosave.controller.retry()}
-      />
+      <AutosaveStatus state={autosave.state} retry={() => autosave.controller.retry()} />
     </SettingsSection>
   );
 }
 
 function ExportSettings(): ReactElement {
   const enabled = useAdvancedExport();
+  const [draft, setDraft] = useSettingsDraft("export/enabled", enabled);
+  const autosave = useSettingsAutosave<boolean>("export/save", async (value) => writeAdvancedExport(value));
   return (
     <SettingsSection
       title="Copy and export"
@@ -252,8 +200,12 @@ function ExportSettings(): ReactElement {
             tip="Message copy and export include parts, tool calls, results, attachments, and the latest turn's model objects as JSON. This setting applies to message actions only."
           />
         }
-        checked={enabled}
-        onChange={(event) => writeAdvancedExport(event.currentTarget.checked)}
+        checked={draft}
+        onChange={(event) => {
+          const next = event.currentTarget.checked;
+          setDraft(next);
+          autosave.controller.schedule(next);
+        }}
       />
     </SettingsSection>
   );
@@ -269,47 +221,82 @@ export function SettingsPage(): ReactElement {
 
 function SettingsWorkspace(): ReactElement {
   const navigation = useSettingsNavigation();
+  const session = useSettingsSession();
+  const contentTab = useDeferredValue(navigation.tab, null);
   const [report, setReport] = useState<SettingsRecovery | null>(null);
-  const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
-  const [error, setError] = useState("");
-  const voiceAutosave = useSettingsAutosave<VoiceSettings>(
+  const [voice, setVoice] = useState<VoiceSettings | null>(null);
+  const [modelError, setModelError] = useState("");
+  const [voiceError, setVoiceError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const pendingVoice = useRef<Partial<VoiceSettings>>({});
+  const voiceAutosave = useSettingsAutosave<Partial<VoiceSettings>>(
     "voice/save",
     async (value) => {
       const saved = await window.verbo.voice.setSettings(value);
-      window.dispatchEvent(
-        new CustomEvent(VOICE_SETTINGS_EVENT, { detail: saved }),
-      );
+      for (const key of Object.keys(value) as (keyof VoiceSettings)[])
+        if (pendingVoice.current[key] === value[key]) delete pendingVoice.current[key];
+      window.dispatchEvent(new CustomEvent(VOICE_SETTINGS_EVENT, { detail: saved }));
     },
+    (previous, next) => ({ ...previous, ...next }),
   );
   useEffect(() => {
-    if (!navigation.opened || report) return;
-    void Promise.all([
-      window.verbo.settings.get(),
-      window.verbo.voice.settings(),
-    ])
-      .then(([settings, voiceSettings]) => {
-        setReport(settings);
-        setVoice(voiceSettings);
+    const receive = (event: Event): void => {
+      const saved = (event as CustomEvent<VoiceSettings>).detail;
+      if (saved) setVoice({ ...saved, ...pendingVoice.current });
+    };
+    window.addEventListener(VOICE_SETTINGS_EVENT, receive);
+    return () => window.removeEventListener(VOICE_SETTINGS_EVENT, receive);
+  }, []);
+  useEffect(() => {
+    if (!navigation.opened || navigation.tab !== "model" || report) return;
+    let cancelled = false;
+    void window.verbo.settings
+      .get()
+      .then((settings) => {
+        if (!cancelled) setReport(settings);
       })
-      .catch(() => setError("Could not load Settings."));
-  }, [navigation.opened, report]);
+      .catch(() => {
+        if (!cancelled) setModelError("Could not load model settings.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [navigation.opened, navigation.tab, report, attempt]);
+  useEffect(() => {
+    if (!navigation.opened || !["listening", "speech"].includes(navigation.tab) || voice) return;
+    let cancelled = false;
+    void window.verbo.voice
+      .settings()
+      .then((settings) => {
+        if (!cancelled) setVoice(settings);
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceError("Could not load voice settings.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [navigation.opened, navigation.tab, voice, attempt]);
   const changeVoice = (value: VoiceSettings): void => {
+    const patch = Object.fromEntries(
+      Object.entries(value).filter(([key, next]) => voice?.[key as keyof VoiceSettings] !== next),
+    ) as Partial<VoiceSettings>;
+    Object.assign(pendingVoice.current, patch);
     setVoice(value);
-    voiceAutosave.controller.schedule(value);
+    voiceAutosave.controller.schedule(patch);
   };
   return (
     <section
       aria-label="Settings workspace"
       className={styles.workspace}
       hidden={!navigation.opened}
+      onBlurCapture={() => {
+        window.setTimeout(() => void session.flush(), 0);
+      }}
     >
       <Group justify="space-between" className={styles.workspaceHeader}>
         <Group gap="sm">
-          <ActionIcon
-            variant="subtle"
-            aria-label="Back to chat"
-            onClick={navigation.showChat}
-          >
+          <ActionIcon variant="subtle" aria-label="Back to chat" onClick={navigation.showChat}>
             <ArrowLeftIcon size={18} />
           </ActionIcon>
           <Text component="h2" size="xl" fw={500} m={0}>
@@ -317,14 +304,9 @@ function SettingsWorkspace(): ReactElement {
           </Text>
         </Group>
         <Text size="xs" c="dimmed">
-          Changes save automatically
+          Changes save on blur or after 5 seconds
         </Text>
       </Group>
-      {error ? (
-        <StatusMessage display="outline" tone="error">
-          {error}
-        </StatusMessage>
-      ) : null}
       {navigation.opened ? (
         <Tabs
           value={navigation.tab}
@@ -335,131 +317,99 @@ function SettingsWorkspace(): ReactElement {
           classNames={{ list: styles.tabList, tab: styles.tab }}
         >
           <Tabs.List>
-            <Tabs.Tab
-              value="model"
-              leftSection={<BrainCircuitIcon aria-hidden size={16} />}
-            >
+            <Tabs.Tab value="model" leftSection={<BrainCircuitIcon aria-hidden size={16} />}>
               Model
             </Tabs.Tab>
-            <Tabs.Tab
-              value="memory"
-              leftSection={<BookmarkIcon aria-hidden size={16} />}
-            >
-              Memory
+            <Tabs.Tab value="prompts" leftSection={<BookmarkIcon aria-hidden size={16} />}>
+              Role prompts
             </Tabs.Tab>
-            <Tabs.Tab
-              value="files"
-              leftSection={<FolderOpenIcon aria-hidden size={16} />}
-            >
-              Files
-            </Tabs.Tab>
-            <Tabs.Tab
-              value="listening"
-              leftSection={<MicIcon aria-hidden size={16} />}
-            >
+            <Tabs.Tab value="listening" leftSection={<MicIcon aria-hidden size={16} />}>
               Listening
             </Tabs.Tab>
-            <Tabs.Tab
-              value="speech"
-              leftSection={<Volume2Icon aria-hidden size={16} />}
-            >
+            <Tabs.Tab value="speech" leftSection={<Volume2Icon aria-hidden size={16} />}>
               Speech
             </Tabs.Tab>
-            <Tabs.Tab
-              value="actions"
-              leftSection={<TerminalIcon aria-hidden size={16} />}
-            >
+            <Tabs.Tab value="actions" leftSection={<TerminalIcon aria-hidden size={16} />}>
               Commands
             </Tabs.Tab>
-            <Tabs.Tab
-              value="web"
-              leftSection={<GlobeIcon aria-hidden size={16} />}
-            >
+            <Tabs.Tab value="web" leftSection={<GlobeIcon aria-hidden size={16} />}>
               Web
             </Tabs.Tab>
           </Tabs.List>
-          {navigation.tab === "model" ? (
+          {contentTab !== navigation.tab ? <SettingsLoading label="Loading settings…" /> : null}
+          {contentTab === "model" ? (
             <Tabs.Panel value="model" className={styles.panel}>
-              <Stack gap="xl">
+              <Stack gap="xl" className={styles.boundedContent}>
                 {report ? (
                   <ModelSettings report={report} />
                 ) : (
-                  <Text size="sm" c="dimmed">
-                    Loading model settings…
-                  </Text>
+                  <SettingsLoading
+                    label="Loading model settings…"
+                    error={modelError}
+                    retry={() => {
+                      setModelError("");
+                      setAttempt((value) => value + 1);
+                    }}
+                  />
                 )}
                 <ExportSettings />
                 <DiagnosticSettings />
               </Stack>
             </Tabs.Panel>
           ) : null}
-          {navigation.tab === "memory" ? (
-            <Tabs.Panel value="memory" className={styles.panel}>
-              <Button
-                variant="default"
-                leftSection={<BookmarkIcon aria-hidden size={16} />}
-                onClick={() => navigation.selectModule("memory")}
-              >
-                Open Memory in Commands
-              </Button>
+          {contentTab === "prompts" ? (
+            <Tabs.Panel value="prompts" className={styles.panel}>
+              <RolePromptSettings />
             </Tabs.Panel>
           ) : null}
-          {navigation.tab === "files" ? (
-            <Tabs.Panel value="files" className={styles.panel}>
-              <Button
-                variant="default"
-                leftSection={<FolderOpenIcon aria-hidden size={16} />}
-                onClick={() => navigation.selectModule("files")}
-              >
-                Open Files in Commands
-              </Button>
-            </Tabs.Panel>
-          ) : null}
-          {navigation.tab === "listening" ? (
+          {contentTab === "listening" ? (
             <Tabs.Panel value="listening" className={styles.panel}>
-              {report ? (
-                <Stack>
+              {voice ? (
+                <Stack className={styles.boundedContent}>
                   <ListeningSettings value={voice} onChange={changeVoice} />
-                  <AutosaveStatus
-                    state={voiceAutosave.state}
-                    retry={() => voiceAutosave.controller.retry()}
-                  />
+                  <AutosaveStatus state={voiceAutosave.state} retry={() => voiceAutosave.controller.retry()} />
                 </Stack>
               ) : (
-                <Text size="sm" c="dimmed">
-                  Loading voice settings…
-                </Text>
+                <SettingsLoading
+                  label="Loading voice settings…"
+                  error={voiceError}
+                  retry={() => {
+                    setVoiceError("");
+                    setAttempt((value) => value + 1);
+                  }}
+                />
               )}
             </Tabs.Panel>
           ) : null}
-          {navigation.tab === "speech" ? (
+          {contentTab === "speech" ? (
             <Tabs.Panel value="speech" className={styles.panel}>
-              {report ? (
-                <Stack>
+              {voice ? (
+                <Stack className={styles.boundedContent}>
                   <SpeechSettings value={voice} onChange={changeVoice} />
-                  <AutosaveStatus
-                    state={voiceAutosave.state}
-                    retry={() => voiceAutosave.controller.retry()}
-                  />
+                  <AutosaveStatus state={voiceAutosave.state} retry={() => voiceAutosave.controller.retry()} />
                 </Stack>
               ) : (
-                <Text size="sm" c="dimmed">
-                  Loading voice settings…
-                </Text>
+                <SettingsLoading
+                  label="Loading voice settings…"
+                  error={voiceError}
+                  retry={() => {
+                    setVoiceError("");
+                    setAttempt((value) => value + 1);
+                  }}
+                />
               )}
             </Tabs.Panel>
           ) : null}
-          {navigation.tab === "actions" ? (
-            <Tabs.Panel
-              value="actions"
-              className={`${styles.panel} ${styles.commandsPanel}`}
-            >
+          {contentTab === "actions" ? (
+            <Tabs.Panel value="actions" className={`${styles.panel} ${styles.commandsPanel}`}>
               <ActionsSettings files={<FileSettings />} />
             </Tabs.Panel>
           ) : null}
-          {navigation.tab === "web" ? (
+          {contentTab === "web" ? (
             <Tabs.Panel value="web" className={styles.panel}>
-              <WebSettings />
+              <div className={styles.boundedContent}>
+                <WebSettings />
+              </div>
             </Tabs.Panel>
           ) : null}
         </Tabs>

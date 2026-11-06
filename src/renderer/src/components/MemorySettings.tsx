@@ -1,3 +1,5 @@
+import { useSettingsResource } from "@/hooks/use-settings-resource";
+import { SettingsLoading } from "./SettingsLoading";
 import { BookmarkPlusIcon, Trash2Icon } from "lucide-react";
 import {
   memoryInclusions,
@@ -12,29 +14,18 @@ import {
 import { isPersistedThreadId } from "@shared/thread-identity";
 import { chatPlaceholderTitle } from "@shared/thread-title";
 import { estimateTokens } from "@shared/token-estimate";
-import { Button, MultiSelect, Text, Textarea } from "@mantine/core";
+import { Button, MultiSelect, SimpleGrid, Text, Textarea } from "@mantine/core";
 import type { AgentId } from "@shared/workflows";
 import { ContextMeters } from "./ContextMeters";
 import { ChoiceInput } from "./ChoiceInput";
 import { schemaResolver } from "@mantine/form";
 import { useAuiState } from "@assistant-ui/react";
-import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useState,
-  type ReactElement,
-} from "react";
+import { useCallback, useEffect, useEffectEvent, useState, type ReactElement } from "react";
 import { z } from "zod";
 import { SettingsLabel } from "./SettingsLabel";
 import { StatusMessage } from "./StatusMessage";
 import { SettingsSection } from "./SettingsSection";
-import {
-  useSettingsAutosave,
-  useSettingsDraft,
-  useSettingsRef,
-  useSettingsForm,
-} from "@/hooks/use-settings-draft";
+import { useSettingsAutosave, useSettingsDraft, useSettingsRef, useSettingsForm } from "@/hooks/use-settings-draft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useConfirmation } from "./confirmation-context";
 import styles from "./MemorySettings.module.css";
@@ -50,7 +41,7 @@ const addSchema = z.object({
   text: memoryTextSchema,
   scope: z.enum(memoryScopes),
   inclusion: z.enum(memoryInclusions),
-  audiences: contextAudiencesSchema,
+  audiences: contextAudiencesSchema.refine((values) => values.length > 0, "Choose at least one recipient."),
 });
 const recipients = [
   { value: "conversational", label: "Conversational" },
@@ -59,24 +50,12 @@ const recipients = [
   { value: "commander", label: "Commander" },
 ];
 
-function MemoryRow({
-  entry,
-  onChanged,
-}: {
-  entry: MemoryRecord;
-  onChanged: () => void;
-}): ReactElement {
+function MemoryRow({ entry, onChanged }: { entry: MemoryRecord; onChanged: () => void }): ReactElement {
   const key = `memory-row/${entry.id}/`;
   const [text, setText] = useSettingsDraft(key + "text", entry.text);
   const [error, setError] = useSettingsDraft(key + "error", "");
-  const [inclusion, setInclusion] = useSettingsDraft(
-    key + "inclusion",
-    entry.inclusion,
-  );
-  const [audiences, setAudiences] = useSettingsDraft<AgentId[]>(
-    key + "audiences",
-    entry.audiences,
-  );
+  const [inclusion, setInclusion] = useSettingsDraft(key + "inclusion", entry.inclusion);
+  const [audiences, setAudiences] = useSettingsDraft<AgentId[]>(key + "audiences", entry.audiences);
   const currentRef = useSettingsRef(key + "current", text);
   const baselineRef = useSettingsRef(key + "baseline", entry.text);
   const confirm = useConfirmation();
@@ -97,8 +76,7 @@ function MemoryRow({
     (previous, next) => ({ ...previous, ...next }),
   );
   const synchronize = useEffectEvent(() => {
-    if (autosave.state.status === "saving" || autosave.state.status === "error")
-      return;
+    if (autosave.state.status === "saving" || autosave.state.status === "error") return;
     if (currentRef.current === baselineRef.current) {
       currentRef.current = entry.text;
       setText(entry.text);
@@ -115,10 +93,7 @@ function MemoryRow({
     <li className={styles.entry}>
       <Textarea
         label={
-          <SettingsLabel
-            label="Memory text"
-            tip="The saved note. Valid edits save automatically; leaving the field saves immediately."
-          />
+          <SettingsLabel label="Memory text" tip="The saved note. Valid edits save automatically; leaving the field saves immediately." />
         }
         autosize
         minRows={2}
@@ -128,36 +103,37 @@ function MemoryRow({
           currentRef.current = next;
           setText(next);
           const parsed = memoryTextSchema.safeParse(next);
-          setError(
-            parsed.success
-              ? ""
-              : (parsed.error.issues[0]?.message ?? "Check the memory text."),
-          );
-          if (parsed.success)
-            autosave.controller.schedule({ id: entry.id, text: parsed.data });
+          setError(parsed.success ? "" : (parsed.error.issues[0]?.message ?? "Check the memory text."));
+          if (parsed.success) autosave.controller.schedule({ id: entry.id, text: parsed.data });
         }}
         onBlur={() => void autosave.controller.flush()}
       />
       <Text size="xs" c="dimmed">
         Estimated tokens: {estimateTokens(text.trim())}
       </Text>
-      <MultiSelect
-        label="Recipients"
-        description={
-          audiences.length
-            ? "Only these agents can receive this note."
-            : "Unassigned: this note is preserved and is not injected into any agent."
-        }
-        data={recipients}
-        value={audiences}
-        onChange={(values) => {
-          const next = contextAudiencesSchema.parse(values);
-          setAudiences(next);
-          autosave.controller.schedule({ id: entry.id, audiences: next });
-        }}
-        onBlur={() => void autosave.controller.flush()}
-      />
-      <div className={styles.entryActions}>
+      <SimpleGrid cols={{ base: 1, sm: 2 }}>
+        <MultiSelect
+          label="Recipients"
+          description={
+            audiences.length
+              ? "Only these agents can receive this note."
+              : "Unassigned: this note is preserved and is not injected into any agent."
+          }
+          data={recipients}
+          value={audiences}
+          onChange={(values) => {
+            const next = contextAudiencesSchema.parse(values);
+            if (!next.length) {
+              setError("Choose at least one recipient so this memory can be used.");
+              return;
+            }
+            setError("");
+            setAudiences(next);
+            autosave.controller.schedule({ id: entry.id, audiences: next });
+          }}
+          onBlur={() => void autosave.controller.flush()}
+        />
+
         <ChoiceInput
           label={
             <SettingsLabel
@@ -179,6 +155,8 @@ function MemoryRow({
             }
           }}
         />
+      </SimpleGrid>
+      <div className={styles.entryActions}>
         <Button
           leftSection={<Trash2Icon aria-hidden size={16} />}
           type="button"
@@ -204,10 +182,7 @@ function MemoryRow({
           Remove
         </Button>
       </div>
-      <AutosaveStatus
-        state={autosave.state}
-        retry={() => autosave.controller.retry()}
-      />
+      <AutosaveStatus state={autosave.state} retry={() => autosave.controller.retry()} />
       {error ? (
         <StatusMessage display="plain" size="sm" tone="error">
           {error}
@@ -217,86 +192,76 @@ function MemoryRow({
   );
 }
 
-export function MemorySettings(): ReactElement {
+export function MemorySettings({ inclusion = "on_demand", audience }: { inclusion?: MemoryInclusion; audience?: AgentId }): ReactElement {
+  const draftKey = `memory/${inclusion}/${audience ?? "all"}/`;
   const threadId = useAuiState((state) => state.threads.mainThreadId);
   const chatName = useAuiState(
     (state) =>
-      state.threads.threadItems.find(
-        (item) => item.id === state.threads.mainThreadId,
-      )?.title || chatPlaceholderTitle(state.threads.mainThreadId),
+      state.threads.threadItems.find((item) => item.id === state.threads.mainThreadId)?.title ||
+      chatPlaceholderTitle(state.threads.mainThreadId),
   );
   const thisChat = `This chat (${chatName})`;
   const persisted = isPersistedThreadId(threadId) ? threadId : undefined;
-  const [browser, setBrowser] = useState<Browser | null>(null);
-  const [error, setError] = useSettingsDraft("memory/error", "");
-  const [groupAudiences, setGroupAudiences] = useState<AgentId[]>([
-    "conversational",
-  ]);
+  const [error, setError] = useSettingsDraft(draftKey + "error", "");
+  const [groupAudiences, setGroupAudiences] = useState<AgentId[]>(["conversational"]);
   const [assigning, setAssigning] = useState(false);
   const [page, setPage] = useState(0);
-  const [meterAudience, setMeterAudience] = useState<AgentId>("conversational");
-  const form = useSettingsForm("memory/form", {
+  const [meterAudience, setMeterAudience] = useState<AgentId>(audience ?? "conversational");
+  const form = useSettingsForm(draftKey + "form", {
     mode: "uncontrolled",
     initialValues: {
       text: "",
       scope: "global" as "global" | "thread",
-      inclusion: "on_demand" as MemoryInclusion,
-      audiences: ["conversational"] as AgentId[],
+      inclusion,
+      audiences: [audience ?? "conversational"] as AgentId[],
     },
     validate: schemaResolver(addSchema, { sync: true }),
   });
   const memoryText = form.useWatchValue("text");
 
+  const {
+    data: browser,
+    error: loadError,
+    loading,
+    reload,
+  } = useSettingsResource<Browser>(`memories/${inclusion}/${audience ?? "all"}/${page}`, () =>
+    window.verbo.memory.list({ offset: page * 100, inclusion, ...(audience ? { audience } : {}) }),
+  );
   const load = useCallback((): void => {
-    void window.verbo.memory
-      .list({ offset: page * 100 })
-      .then((next) => {
-        setBrowser(next);
-      })
-      .catch(() => setError("Notes could not be loaded. Try again."));
-  }, [page, setBrowser, setError]);
+    void reload();
+  }, [reload]);
 
   useEffect(() => {
-    load();
     window.addEventListener("verbo:memory-changed", load);
     return () => window.removeEventListener("verbo:memory-changed", load);
   }, [load]);
 
-  const globalEntries =
-    browser?.entries.filter(
-      (entry) => entry.scope === "global" && entry.audiences.length,
-    ) ?? [];
+  const globalEntries = browser?.entries.filter((entry) => entry.scope === "global" && entry.audiences.length) ?? [];
   const threadEntries =
-    browser?.entries.filter(
-      (entry) =>
-        entry.scope === "thread" &&
-        entry.threadId === persisted &&
-        entry.audiences.length,
-    ) ?? [];
-  const unassigned =
-    browser?.entries.filter((entry) => !entry.audiences.length) ?? [];
+    browser?.entries.filter((entry) => entry.scope === "thread" && entry.threadId === persisted && entry.audiences.length) ?? [];
+  const unassigned = browser?.entries.filter((entry) => !entry.audiences.length) ?? [];
 
   return (
     <SettingsSection
-      title="Memory"
-      description="Keep notes for future conversations. Valid edits save automatically."
+      title={inclusion === "always" ? "Persistent context notes" : "Memories"}
+      description={
+        inclusion === "always"
+          ? "Saved context included for this role on every invocation. On-demand notes are managed in Commands → Memories."
+          : "Notes retrieved on demand by their assigned roles. Persistent context lives in Role prompts."
+      }
     >
+      {loading || !browser || loadError ? <SettingsLoading label="Loading memories…" error={loadError} retry={load} /> : null}
       {unassigned.length > 0 ? (
         <section>
           <Text fw={500} size="sm">
             Unassigned notes ({unassigned.length})
           </Text>
-          <Text size="sm">
-            These preserved notes are not sent to any agent. Edit each note or
-            assign the group below.
-          </Text>
+          <Text size="sm">These preserved notes are not sent to any agent. Edit each note or assign the group below.</Text>
           <MultiSelect
             label="Group recipients"
             data={recipients}
             value={groupAudiences}
-            onChange={(values) =>
-              setGroupAudiences(contextAudiencesSchema.parse(values))
-            }
+            onChange={(values) => setGroupAudiences(contextAudiencesSchema.parse(values))}
           />
           <Button
             size="xs"
@@ -320,11 +285,7 @@ export function MemorySettings(): ReactElement {
                   window.dispatchEvent(new Event("verbo:memory-changed"));
                   load();
                 })
-                .catch(() =>
-                  setError(
-                    "Recipient assignment could not be saved. Completed assignments are retained.",
-                  ),
-                )
+                .catch(() => setError("Recipient assignment could not be saved. Completed assignments are retained."))
                 .finally(() => setAssigning(false));
             }}
           >
@@ -338,34 +299,19 @@ export function MemorySettings(): ReactElement {
         </section>
       ) : null}
       <div>
-        <Button
-          size="xs"
-          variant="subtle"
-          disabled={page === 0}
-          onClick={() => setPage((value) => value - 1)}
-        >
+        <Button size="xs" variant="subtle" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>
           Previous notes
         </Button>
         <Text size="xs" component="span">
           Page {page + 1}
         </Text>
-        <Button
-          size="xs"
-          variant="subtle"
-          disabled={!browser?.more}
-          onClick={() => setPage((value) => value + 1)}
-        >
+        <Button size="xs" variant="subtle" disabled={!browser?.more} onClick={() => setPage((value) => value + 1)}>
           Next notes
         </Button>
       </div>
       <div className={styles.addForm}>
         <Textarea
-          label={
-            <SettingsLabel
-              label="New memory"
-              tip="A note the model can use in later messages."
-            />
-          }
+          label={<SettingsLabel label="New memory" tip="A note the model can use in later messages." />}
           autosize
           minRows={2}
           key={form.key("text")}
@@ -374,20 +320,13 @@ export function MemorySettings(): ReactElement {
         <Text size="xs" c="dimmed">
           Estimated tokens: {estimateTokens(memoryText.trim())}
         </Text>
-        <MultiSelect
-          label="Recipients for new note"
-          data={recipients}
-          key={form.key("audiences")}
-          {...form.getInputProps("audiences")}
-        />
-        <div className={styles.addActions}>
+        <SimpleGrid cols={{ base: 1, sm: 2 }}>
+          <MultiSelect label="Recipients for new note" data={recipients} key={form.key("audiences")} {...form.getInputProps("audiences")} />
+
           <ChoiceInput
             className={styles.addField}
             label={
-              <SettingsLabel
-                label="Scope"
-                tip={`All chats keeps the note everywhere. ${thisChat} keeps it in the open conversation.`}
-              />
+              <SettingsLabel label="Scope" tip={`All chats keeps the note everywhere. ${thisChat} keeps it in the open conversation.`} />
             }
             allowDeselect={false}
             data={[
@@ -401,22 +340,8 @@ export function MemorySettings(): ReactElement {
             key={form.key("scope")}
             {...form.getInputProps("scope")}
           />
-          <ChoiceInput
-            className={styles.addField}
-            label={
-              <SettingsLabel
-                label="When to use"
-                tip="Always includes the note in every message. On demand keeps it out until it is retrieved."
-              />
-            }
-            allowDeselect={false}
-            data={[
-              { value: "on_demand", label: "On demand" },
-              { value: "always", label: "Always" },
-            ]}
-            key={form.key("inclusion")}
-            {...form.getInputProps("inclusion")}
-          />
+        </SimpleGrid>
+        <div className={styles.addActions}>
           <Button
             leftSection={<BookmarkPlusIcon aria-hidden size={16} />}
             type="button"
@@ -433,9 +358,7 @@ export function MemorySettings(): ReactElement {
                   scope: values.scope,
                   inclusion: values.inclusion,
                   audiences: values.audiences,
-                  ...(values.scope === "thread" && persisted
-                    ? { threadId: persisted }
-                    : {}),
+                  ...(values.scope === "thread" && persisted ? { threadId: persisted } : {}),
                 });
                 if (!result.ok) {
                   setError(result.summary);

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { app } from "electron";
 import { recoverWebSettings, webSettingsSchema, type WebSettings } from "../../shared/web-settings";
+import { readSettingsFile, updateSettingsFile } from "../services/settings-file";
 
 export function defaultWebSettingsPath(): string {
   try {
@@ -10,6 +11,14 @@ export function defaultWebSettingsPath(): string {
   } catch {
     return "web-settings.json";
   }
+}
+
+export function loadWebSettingsAsync(filePath = defaultWebSettingsPath()): Promise<WebSettings> {
+  return readSettingsFile(filePath, recoverWebSettings);
+}
+
+export function saveWebSettingsAsync(settings: WebSettings, filePath = defaultWebSettingsPath()): Promise<WebSettings> {
+  return updateSettingsFile(filePath, recoverWebSettings, () => webSettingsSchema.parse(settings));
 }
 
 export function loadWebSettings(filePath = defaultWebSettingsPath()): WebSettings {
