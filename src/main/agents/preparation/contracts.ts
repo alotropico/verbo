@@ -85,10 +85,12 @@ export type WriterPreparationRequest = {
 
 export type CommanderPreparationRequest = {
   purpose: "commander";
+  suggestedPair?: string;
   initialSearch?: SearchDraft;
   initialRead?: { name: string; args: Record<string, unknown> };
   localOnly?: boolean;
   checkHealth?: boolean;
+  receiptFields?: string[];
   plan?: import("../../runtime/command-plan").CommandPlan;
   /** Set only by the host when the workflow has already resolved all arguments. */
   preparedCommand?: { name: string; args: Record<string, unknown> };
@@ -199,6 +201,7 @@ export type PreparationRequest =
 export type PreparedPackage<T = unknown> = {
   concept?: boolean;
   routeRequest?: string;
+  catalogTools?: import("../../runtime/ollama-wire").OllamaTool[];
   sectionEdit?: import("../../runtime/note-creation").SectionEdit;
   purpose: PreparationPurpose;
   agentId: AgentId;
@@ -210,6 +213,7 @@ export type PreparedPackage<T = unknown> = {
   initialRead?: { name: string; args: Record<string, unknown> };
   localOnly?: boolean;
   checkHealth?: boolean;
+  receiptFields?: string[];
   plan?: import("../../runtime/command-plan").CommandPlan;
   preparedCommand?: CommanderPreparationRequest["preparedCommand"];
   reminder?: boolean;

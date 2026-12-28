@@ -110,7 +110,7 @@ export const COMMAND_COVERAGE_MAP: readonly CommandCoverageEntry[] = [
     steps: ["commander@1.operate", "commander@2.operate", "compat"],
     caseId: "files-read",
     semantics: "read",
-    modelCaseId: "files-read-search",
+    modelCaseId: "files-byte-size",
   },
   {
     id: "files.hash",
@@ -121,7 +121,7 @@ export const COMMAND_COVERAGE_MAP: readonly CommandCoverageEntry[] = [
     steps: ["commander@1.operate", "commander@2.operate", "compat"],
     caseId: "files-read",
     semantics: "read",
-    modelCaseId: "files-read-search",
+    modelCaseId: "files-checksum",
   },
   {
     id: "files.summary",
@@ -209,7 +209,7 @@ export const COMMAND_COVERAGE_MAP: readonly CommandCoverageEntry[] = [
     steps: ["commander@1.operate", "commander@2.operate"],
     caseId: "files-read",
     semantics: "read",
-    modelCaseId: "files-read-search",
+    modelCaseId: "files-compare-settings",
   },
   {
     id: "files.batch",
@@ -264,7 +264,7 @@ export const COMMAND_COVERAGE_MAP: readonly CommandCoverageEntry[] = [
     steps: ["commander@1.operate", "commander@2.operate", "compat"],
     caseId: "projects-read",
     semantics: "read",
-    modelCaseId: "projects-inventory",
+    modelCaseId: "project-registration",
   },
   {
     id: "projects.files",
@@ -352,7 +352,7 @@ export const COMMAND_COVERAGE_MAP: readonly CommandCoverageEntry[] = [
     steps: ["commander@1.operate", "commander@2.operate", "compat"],
     caseId: "ags-read",
     semantics: "read",
-    modelCaseId: "ags-hosts",
+    modelCaseId: "ags-registration",
   },
   {
     id: "ags.hosts",

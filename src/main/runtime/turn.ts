@@ -402,7 +402,8 @@ export async function runTurn(input: WireOptions & {
       return finish("completed", content, wrote ? undefined : silentReply(aggregated));
     }
 
-    const settled = await dispatchCalls(aggregated.toolCalls.map((call) => assignedCall(call, rounds)));
+    const calls = aggregated.toolCalls.map(call => assignedCall(call, rounds));
+    const settled = await dispatchCalls(calls);
     if (settled) return settled;
   }
 

@@ -55,7 +55,7 @@ const CATALOG_TOOLS = [
   },
   {
     name: "invoke",
-    description: "Execute a registered command.",
+    description: "Execute a registered command. Select its exact ID and arguments from the supplied command cards. Preserve the user’s qualified paths verbatim.",
     parameters: {
       type: "object",
       properties: { name: { type: "string" }, args: { type: "object" } },

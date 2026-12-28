@@ -1,3 +1,4 @@
+import { projectRead } from "../runtime/literal-read";
 import { trialTimeout } from "../hidden-test";
 import { type BoundCall, compactVaultEvidence, observationView, supportingReads, summarizeInventory } from "../runtime/routed-commands";
 import { accessFormat, accessMessages, groundedReminderTask, implementationIssue, requiredAccess, sectionIssue, type ResolutionIssue } from "../services/resolution";
@@ -160,7 +161,7 @@ export async function invokeAgent<T = unknown>(input: {
   let useReadEvidence = Boolean(prepared.initialRead);
   const invocation: OllamaInvocationOptions = {
     tools: prepared.agentId === "commander",
-    ...(selecting ? { toolDefinitions: commanderToolDefinitions(prepared.selectedScope, publicSearch) } : {}),
+    ...(selecting ? { toolDefinitions: [...(prepared.catalogTools ?? []), ...commanderToolDefinitions(prepared.selectedScope, publicSearch)] } : {}),
     format: prepared.agentId === "commander" ? undefined : outputJsonSchema,
     deadlineMs: effectiveTimeoutMs,
   };
@@ -270,6 +271,7 @@ export async function invokeAgent<T = unknown>(input: {
       } : undefined,
       plan: prepared.plan,
       summarizeReads: prepared.initialRead ? (results) =>
+        (prepared.receiptFields && results.length === 1 ? projectRead(prepared.initialRead!, results[0]!, prepared.receiptFields) : undefined) ??
         summarizeInventory(prepared.initialRead!, results, prepared.checkHealth) : undefined,
       allowProjectTools: () => Boolean(project && !useReadEvidence),
       supportingReads: prepared.initialRead ? (call, result) => {
@@ -295,6 +297,8 @@ export async function invokeAgent<T = unknown>(input: {
           return { ...call, name: "actions.invoke", arguments: prepared.initialRead };
         if (evidenceCalls.has(call))
           return { ...call, name: "actions.invoke" };
+        if (prepared.catalogTools?.some(tool => tool.function.name === call.name))
+          return { ...call, name: "actions.invoke", arguments: { name: call.name, args: call.arguments } };
         if (initialSymbol && call.name !== "search") return;
         const bound = initialSymbol ? { ...call, arguments: { query: initialSymbol } } : call;
         return resolveCommanderCall(bound, prepared.selectedScope, publicSearch, lookup?.matches);

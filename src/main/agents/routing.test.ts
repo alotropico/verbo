@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { RoutingInventory, FolderCard } from "../files/routing-inventory";
 import {
   groundedReminderTask,
+  qualifiedFileScope,
   bindFolderDecision,
   bindVaultRouting,
   bindWebRouting,
@@ -323,5 +324,18 @@ describe("reminder wording", () => {
     expect(groundedReminderTask("Remember rotating keys tomorrow", draft)).toBe("Remember rotating keys tomorrow");
     expect(groundedReminderTask("Remind me to rotate keys tomorrow.", draft)).toBe("rotate keys tomorrow");
     expect(groundedReminderTask("Renew membership next week", draft)).toBe("Renew membership next week");
+  });
+});
+
+describe("qualified file targets", () => {
+  const files: FolderCard = { ...garden, id: "batch-id", kind: "none", aliases: ["batch"] };
+  const folders = [files, garden];
+  it("binds quoted paths to the registered owner", () => {
+    expect(qualifiedFileScope("Compare `BATCH:/a` and `batch:/b`", folders)).toEqual(files);
+  });
+  it("keeps vault, ambiguous, and unregistered targets out of the file shortcut", () => {
+    for (const request of ["garden:/doc", "Copy garden:/doc to batch:/doc", "unregistered:/batch/file", "my-batch:/a"]) {
+      expect(qualifiedFileScope(request, folders)).toBeUndefined();
+    }
   });
 });

@@ -353,6 +353,7 @@ async function runWorkflowTurnInner(
     }
     const classify = (): ReturnType<typeof routeGlobalRequest> => (input.route ?? routeGlobalRequest)({
       loadTargets,
+      freshCatalogRequest: !branch.length && !envelope.attachmentIds.length && !input.guidance?.length && !input.actionCeiling,
       allowDraft: !envelope.attachmentIds.length,
       singleImage: Boolean(singleUpload),
       localSubject,
@@ -1381,7 +1382,7 @@ async function runWorkflowTurnInner(
           ? routed.search : undefined;
         showSearchResults = initialSearch?.format === "links";
         let initialRead = standalone && local && !resuming && !requestedQuestion && !guidance.sources.length
-          ? initialObservation(local, projectCode?.root ?? (chosen.scope ? chosen.scope.alias + ":/" : undefined))
+          ? routed.literalRead?.call ?? initialObservation(local, projectCode?.root ?? (chosen.scope ? chosen.scope.alias + ":/" : undefined))
           : undefined;
         if (standalone && projectCode && !projectCode.symbol && !resuming && !requestedQuestion && !guidance.sources.length &&
             local?.intent === "files") {
@@ -1419,11 +1420,27 @@ async function runWorkflowTurnInner(
           return { status: "blocked", code: "project_unavailable", summary: "Please specify one registered project and application." };
         const plan = local && standalone && !guidance.sources.length && !requestedQuestion && !resuming && !projectCode
           ? commandPlan(local.intent, request, chosen.scope ? chosen.scope.alias + ":/" : undefined) : undefined;
+        const scopedModules = standalone && !initialRead && !plan && !boundNote && !edit && !launch && !initialSearch && !projectCode
+          ? (input.registry.modelModules ?? []).filter(module =>
+              (module === "files" && chosen.scope) || mentions(request, module) ||
+              (module.endsWith("s") && mentions(request, module.slice(0, -1))))
+          : [];
+        const localCards: ReturnType<typeof input.registry.describe>["entries"] = [];
+        if (scopedModules.length) {
+          const nodes = input.registry.nodesAsync ? await input.registry.nodesAsync(budget.signal) : input.registry.nodes();
+          const candidates = nodes.filter(node => scopedModules.includes(node.id.split(".")[0]!) && node.id.includes("."));
+          // Surface owner-named operations first. The model still chooses the action and supplies its arguments.
+          const named = candidates.filter(node => [node.id.split(".").at(-1)!, ...node.aliases].some(term => mentions(request, term)));
+          const ids = (named.length ? named : candidates).map(node => node.id);
+          for (let i = 0; i < ids.length; i += 8) localCards.push(...input.registry.describe(ids.slice(i, i + 8)).entries);
+        }
         const commanderPrepared = prepareInvocation({
           plan,
           initialRead,
           localOnly: Boolean(local || plan || launch),
           checkHealth: local?.intent === "check_ags_health",
+          suggestedPair: standalone && !resuming && !requestedQuestion && !guidance.sources.length ? routed.suggestedPair : undefined,
+          ...(initialRead && initialRead === routed.literalRead?.call ? {receiptFields:routed.literalRead.fields} : {}),
           initialSearch,
           purpose: "commander",
           preparedCommand: savingNew
@@ -1437,7 +1454,7 @@ async function runWorkflowTurnInner(
           ...(execution.workflowId === "conversational" && step.id === "local-lookup" && chosen.scope
             ? { suggestedLookup: localLookupSuggestion(execution.parameters.hints, `${chosen.scope.alias}:/`) }
             : {}),
-          commandCards: savingNew || launch || boundNote || edit || initialRead || plan ? [] : input.registry.describe(
+          commandCards: localCards.length ? localCards : savingNew || launch || boundNote || edit || initialRead || plan ? [] : input.registry.describe(
             readingNote ? ["obsidian.read"] : execution.workflowId === "conversational" && step.id === "local-lookup"
               ? /\bwhere should (?:we|i) save notes\b/iu.test(request)
                 ? ["obsidian.policy", "obsidian.read"]

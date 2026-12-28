@@ -1,6 +1,7 @@
 appId: com.alotropico.verbo
 productName: verbo
 beforePack: ./scripts/verify-release-runtime.mjs
+afterPack: ./scripts/finalize-service-manifest.mjs
 directories:
   buildResources: build
 files:
@@ -15,13 +16,20 @@ files:
   - "!**/.env.*"
   - "!**/*.sqlite*"
   - "!**/*.log"
+  - &excludeSourceMaps "!**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,css,min}.map"
+  - &excludeDeclarations "!**/*.d.{ts,mts,cts}"
   - "!scripts/voice-*.mjs"
   - "!scripts/prepare-alo.mjs"
+  - "!scripts/finalize-service-manifest.mjs"
 asarUnpack:
   - "resources/**"
 extraResources:
   - from: resources/alo
     to: alo
+    filter: &runtimeFiles
+      - "**/*"
+      - *excludeSourceMaps
+      - *excludeDeclarations
   - from: build/icon.ico
     to: icons/icon.ico
   - from: build/icon.png
@@ -30,6 +38,7 @@ win:
   extraResources:
     - from: resources/services
       to: services
+      filter: *runtimeFiles
   icon: build/icon.ico
   executableName: verbo
   target:

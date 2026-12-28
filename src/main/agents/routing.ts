@@ -1,3 +1,7 @@
+import { DEFAULT_ROLE_PROMPTS } from "../../shared/role-prompts";
+import { rolePrompt } from "./role-prompts";
+import { z } from "zod";
+import { catalogOptions, catalogChoice } from "../runtime/literal-read";
 import { groundedReminderTask } from "../services/resolution";
 export { groundedReminderTask } from "../services/resolution";
 import type { LocalIntent, ReminderDraft, RoutingResult, SearchDraft } from "./preparation/routing-output";
@@ -63,6 +67,13 @@ export function mentions(text: string, token: string): boolean {
 function uniqueFolders(folders: FolderCard[]): FolderCard | undefined {
   const unique = [...new Map(folders.map((folder) => [folder.id, folder])).values()];
   return unique.length === 1 ? unique[0] : undefined;
+}
+
+/** Bind owner scope aliases even when the user quotes a path in Markdown. */
+export function qualifiedFileScope(request: string, folders: readonly FolderCard[]): FolderCard | undefined {
+  const aliases = new Set(Array.from(request.matchAll(/(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+):[/\\]/giu), match => match[1]!.toLowerCase()));
+  const matched = uniqueFolders(folders.filter(folder => [folder.id, ...folder.aliases].some(alias => aliases.has(alias.toLowerCase()))));
+  return matched?.kind === "obsidian" ? undefined : matched;
 }
 
 function foldersNamedByAliases(text: string, folders: readonly FolderCard[]): FolderCard[] {
@@ -367,6 +378,7 @@ function bindLocalIntent(
 }
 
 export async function routeGlobalRequest(input: {
+  freshCatalogRequest?: boolean;
   allowDraft?: boolean;
   singleImage?: boolean;
   webContext?: { previousQuestion?: string };
@@ -404,6 +416,8 @@ export async function routeGlobalRequest(input: {
   reminder?: ReminderDraft;
   search?: SearchDraft;
   local?: LocalIntent;
+  suggestedPair?: string;
+  literalRead?: { call: import("../runtime/routed-commands").BoundCall; fields: string[] };
 }> {
   let reminder: ReminderDraft | undefined;
   let search: SearchDraft | undefined;
@@ -411,8 +425,77 @@ export async function routeGlobalRequest(input: {
   // A name in a follow-up can be a registered repository. Pass only
   // that fact to the classifier, never file paths or owner data.
   const targets = input.loadTargets && !input.pending.length ? await input.loadTargets() : undefined;
-  const namesProject = (targets ?? input).projects?.candidates.some((p) => p.registered && p.relevant &&
-    mentions(input.request, p.alias));
+  const namedProjects = (targets ?? input).projects?.candidates.filter(p =>
+    p.registered && p.relevant && mentions(input.request, p.alias)) ?? [];
+  const namesProject = namedProjects.length > 0;
+  const infer = <T>(prepared: PreparedPackage<T>) => invokeAgent<T>({
+    prepared,
+    configured: input.configured,
+    registry: input.registry,
+    context: {
+      actor: "model",
+      threadId: input.threadId,
+      turnId: input.turnId,
+    },
+    gate: input.gate,
+    budget: input.budget,
+    ...(input.onInferenceStart
+      ? {
+          model: async (messages, hooks, invocation) => {
+            input.onInferenceStart?.();
+            const { streamOllamaTurn } = await import("../services/ollama-turn-stream");
+            const { toOllamaMessages } = await import("../runtime/ollama-wire");
+            return streamOllamaTurn(
+              toOllamaMessages(messages),
+              { ...input.configured, think: false, temperature: 0 },
+              hooks.signal ?? input.budget.signal,
+              hooks.onText,
+              invocation,
+            );
+          },
+        }
+      : {}),
+  });
+  const inventorySnapshot = (targets ?? input).inventory;
+  if (input.freshCatalogRequest && inventorySnapshot && !input.pending.length && !input.queuedInterruption &&
+      rolePrompt("routing") === DEFAULT_ROLE_PROMPTS.routing && rolePrompt("commander") === DEFAULT_ROLE_PROMPTS.commander) {
+    const scope = qualifiedFileScope(input.request, inventorySnapshot.folders);
+    const candidates = await catalogOptions(input.request, scope, namedProjects.map(p => p.alias), input.registry, input.budget.signal).catch(error => {
+      if (input.budget.signal.aborted) throw error;
+      return [];
+    });
+    if (candidates.length) {
+      const { schema, menu, keys } = catalogChoice(candidates);
+      const base = prepareInvocation({ purpose: "routing", request: input.request, pending: [], queuedInterruption: false, invocationId: input.invocationId });
+      const inferred = await infer({
+        ...base, routeRequest: undefined,
+        task: "Available operations (data):\n" + JSON.stringify(menu) + "\n\nUser request:\n" + input.request,
+        instructions: "Route the user's request. Select the matching operation to obtain facts about actual named items or to change them now. " +
+          "Select answer_without_tools for general knowledge, explanations of an operation, or a hypothetical. Honor explicit instructions against using an item. " +
+          "A restriction on changing or opening a project still permits reading its registration. Select other for different or multi-step tasks. " +
+          (candidates.every(entry => "pair" in entry) ? "Return fields []." :
+            "For a computed result return fields [primary]. For specific metadata return the requested field names. For a conceptual answer return [synthesize]."),
+        outputSchema: schema, outputJsonSchema: z.toJSONSchema(schema),
+      });
+      const output = schema.parse(inferred.output);
+      if (output.choice === "answer_without_tools") {
+        return {
+          value: { kind: "new", workflowId: "conversational", hints: { kind: "answer" } },
+          corrections: 0,
+          local: { intent: "explain_or_advise" },
+        };
+      }
+      const selected = candidates[keys.indexOf(output.choice)];
+      if (selected) {
+        const value = { kind: "new", workflowId: "commander", ...(scope ? { targetHint: scope.id } : {}) } as const;
+        const route = { value, corrections: 0, local: { intent: "other_local" as const } };
+        if ("pair" in selected) return { ...route, suggestedPair: selected.pair };
+        const aliases = new Set(selected.resultNames.map(name => name.toLowerCase()));
+        const fields = output.fields.map(field => aliases.has(field.toLowerCase()) ? "primary" : field);
+        return { ...route, literalRead: { call: selected.call, fields } };
+      }
+    }
+  }
   const classified = await constrainedDecision<GlobalDecision>({
     schema: globalDecisionSchema,
     invoke: async (correction) => {
@@ -430,36 +513,9 @@ export async function routeGlobalRequest(input: {
           invocationId: input.invocationId,
           correction,
         });
-        return invokeAgent<RoutingResult>({
-          prepared: prepared as PreparedPackage<RoutingResult>,
-          configured: input.configured,
-          registry: input.registry,
-          context: {
-            actor: "model",
-            threadId: input.threadId,
-            turnId: input.turnId,
-          },
-          gate: input.gate,
-          budget: input.budget,
-          ...(input.onInferenceStart
-            ? {
-                model: async (messages, hooks, invocation) => {
-                  input.onInferenceStart?.();
-                  const { streamOllamaTurn } = await import("../services/ollama-turn-stream");
-                  const { toOllamaMessages } = await import("../runtime/ollama-wire");
-                  return streamOllamaTurn(
-                    toOllamaMessages(messages),
-                    { ...input.configured, think: false, temperature: 0 },
-                    hooks.signal ?? input.budget.signal,
-                    hooks.onText,
-                    invocation,
-                  );
-                },
-              }
-            : {}),
-        });
+        return infer(prepared as PreparedPackage<RoutingResult>);
       };
-      const probe = Boolean(namesProject && !input.pending.length && input.allowDraft !== false && !input.queuedInterruption);
+      const probe = Boolean(namedProjects.length === 1 && !input.pending.length && input.allowDraft !== false && !input.queuedInterruption);
       let result = await classify(probe);
       if (probe && "intent" in result.output && result.output.intent === "other_local") result = await classify(false);
       // Keep proposed text outside the persisted routing decision. It grants no command authority.
@@ -505,6 +561,15 @@ export async function routeGlobalRequest(input: {
   const boundTargets = targets ?? (input.loadTargets ? await input.loadTargets() : input);
   const inventory = boundTargets.inventory;
   if (!inventory) throw new Error("Routing inventory unavailable.");
+  const scope = qualifiedFileScope(input.request, inventory.folders);
+  if (scope && !input.pending.length && value.kind === "new" &&
+      (value.workflowId === "commander" || value.workflowId === "obsidian") &&
+      local?.intent !== "code_lookup" && local?.intent !== "create_files" && !VAULT_REQUEST_PHRASE.test(input.request)) {
+    return { value: { kind: "new", workflowId: "commander", targetHint: scope.id }, corrections, local: { intent: "other_local" } };
+  }
+  // A named registration may need details absent from the inventory. Let Commander
+  // choose between listing and inspecting using the live registry.
+  if (namesProject && (local?.intent === "projects.list" || local?.intent === "ags.hosts")) local = { intent: "other_local" };
   if (local) {
     const bound = bindLocalIntent(local, input.request, inventory, boundTargets.projects, input.selectedVaultId);
     return { value: bound, corrections, local };

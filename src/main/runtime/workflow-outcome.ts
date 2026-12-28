@@ -408,13 +408,13 @@ export function commandResultFindings(result: ActionResult): string[] {
         pushGroups(findings, "Preferences visible to Commander\n", page.data.entries.map((entry) => "- " + entry.text));
       }
     }
-    if (result.action === "files.copy" || result.action === "obsidian.move") {
+    if (["files.copy", "files.move", "files.rename", "obsidian.move"].includes(result.action)) {
       const changes = z.object({ items: z.array(z.object({
-        kind: z.enum(["move", "copy"]), status: z.literal("succeeded"), from: z.string(), to: z.string(),
+        kind: z.enum(["move", "copy", "rename"]), status: z.literal("succeeded"), from: z.string(), to: z.string(),
       })) }).safeParse(detail);
       if (changes.success && changes.data.items.length && result.status === "success") {
         findings[0] = changes.data.items.map((item) =>
-          (item.kind === "copy" ? "Copied " : "Moved ") + item.from + " to " + item.to + ".").join("\n").slice(0, 2000);
+          ({ copy: "Copied ", move: "Moved ", rename: "Renamed " }[item.kind]) + item.from + " to " + item.to + ".").join("\n").slice(0, 2000);
       }
     }
     if (
