@@ -249,18 +249,26 @@ export function createTurnController(input: {
         turnId: run.envelope.turnId,
         workStartedAt,
       });
-      appendStoredMessage(
-        database,
-        run.envelope.threadId,
-        run.envelope.branchAnchor,
-        {
-          id: run.envelope.userMessageId,
-          role: "user",
-          createdAt: run.envelope.userSentAt ?? workStartedAt,
-          content: userContent(run.envelope),
-        },
-      );
-      run.persist("admission", run.envelope);
+      // The user message, branch head and admission record form one recovery point.
+      database.exec("SAVEPOINT turn_admission");
+      try {
+        appendStoredMessage(
+          database,
+          run.envelope.threadId,
+          run.envelope.branchAnchor,
+          {
+            id: run.envelope.userMessageId,
+            role: "user",
+            createdAt: run.envelope.userSentAt ?? workStartedAt,
+            content: userContent(run.envelope),
+          },
+        );
+        run.persist("admission", run.envelope);
+        database.exec("RELEASE turn_admission");
+      } catch (error) {
+        database.exec("ROLLBACK TO turn_admission; RELEASE turn_admission");
+        throw error;
+      }
       const result: { stop: ChatTurnStop; summary?: string } = run.replay
         ? (() => {
             replayFinal(run.replay!, (event) => {

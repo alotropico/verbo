@@ -2,22 +2,26 @@
 import { useConfirmation } from "../../confirmation-context";
 import { useSettingsNavigation } from "../../settings-navigation-context";
 
-import { ActionIcon, Button, Box, Input, Skeleton, type ButtonProps } from "@mantine/core";
+import { ActionIcon, Button, Box, Input, Tooltip, type ButtonProps } from "@mantine/core";
 import { CHAT_TRANSFER_ACTIONS, transferChat, type ChatTransferAction } from "@/lib/chat-transfer";
 import { publishCommandStatus } from "@/runtime/command-status";
 import { readThreadInteraction } from "@/runtime/latest-exchange";
 import { subscribeThreadActivity, threadActivity, timestampMs } from "@/runtime/thread-activity";
-import { SettingsPanel } from "@/components/SettingsPanel";
+import { useSettingsSession } from "@/hooks/settings-session-context";
+import { notify } from "@/lib/notify";
+import { ChatMetadataModal } from "../../ChatMetadataModal";
+import { useDeleteChat } from "../../use-delete-chat";
 import { useChatSelection } from "@/components/chat-selection-context";
 import { cx } from "@/lib/cx";
 import a11y from "@/lib/a11y.module.css";
 import { readExportMessages, type ChatExport } from "@shared/chat-export";
 import { chatPlaceholderTitle } from "@shared/thread-title";
 import { savedRemoteThreadId } from "@shared/thread-identity";
+import { ChatMiniature } from "./thread-miniature";
 import { PendingIndicator } from "./pending-indicator";
 import { formatTimeAgo, readClock, subscribeClock } from "@/runtime/relative-time";
 import { AuiIf, ThreadListItemMorePrimitive, ThreadListItemPrimitive, ThreadListPrimitive, useAui, useAuiState } from "@assistant-ui/react";
-import { ArchiveIcon, CopyIcon, DownloadIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, CircleAlertIcon, TriangleAlertIcon, ArchiveIcon, ChartColumnIcon, RefreshCwIcon, SettingsIcon, InfoIcon, CopyIcon, DownloadIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "lucide-react";
 import {
   forwardRef,
   useEffect,
@@ -50,13 +54,120 @@ export const ThreadList: FC = () => {
         selectVisible();
       }}
     >
-      {hasThreads && <ThreadListSearch value={search} onValueChange={setSearch} />}
+      <div className={styles.searchRow}>
+        <HistoryButtons />
+        {hasThreads && <ThreadListSearch value={search} onValueChange={setSearch} />}
+      </div>
       <ThreadListItems searchQuery={hasThreads ? search : ""} />
       <div className={styles.sidebarActions}>
         <ThreadListNew />
-        <SettingsPanel />
+        <SidebarTools />
       </div>
     </ThreadListRoot>
+  );
+};
+
+const HistoryButtons: FC = () => {
+  const { canGoBack, canGoForward, goBack, goForward } = useSettingsNavigation();
+  return (
+    <div className={styles.history} role="group" aria-label="Navigation history">
+      {[
+        { label: "Back", icon: ArrowLeftIcon, enabled: canGoBack, onClick: goBack },
+        { label: "Forward", icon: ArrowRightIcon, enabled: canGoForward, onClick: goForward },
+      ].map(({ label, icon: Icon, enabled, onClick }) => (
+        <Tooltip key={label} label={label} events={{ hover: true, focus: true, touch: false }}>
+          <ActionIcon
+            aria-label={label}
+            type="button"
+            variant="subtle"
+            size={28}
+            className={styles.historyButton}
+            disabled={!enabled}
+            onClick={onClick}
+          >
+            <Icon size={16} aria-hidden />
+          </ActionIcon>
+        </Tooltip>
+      ))}
+    </div>
+  );
+};
+
+const SidebarTools: FC = () => {
+  const aui = useAui();
+  const confirm = useConfirmation();
+  const session = useSettingsSession();
+  const { openSettings, opened, openArchive, archiveOpened, archivedChat, statsTab, openStats } = useSettingsNavigation();
+  const { cancel } = useChatSelection();
+
+  const reload = async (): Promise<void> => {
+    try {
+      await session.flushAndAssertSaved();
+    } catch {
+      notify({ message: "Could not save settings. Check your changes before refreshing.", tone: "error" });
+      return;
+    }
+    window.verbo.window.reload();
+  };
+
+  const refresh = (): void => {
+    const { text, attachments } = aui.composer().getState();
+    if (text.trim() || attachments.length) {
+      void confirm({
+        title: "Refresh Verbo?",
+        message: "Refreshing will discard your unsent message and any attachments.",
+        confirmLabel: "Discard and refresh",
+        destructive: true,
+        onConfirm: reload,
+      });
+      return;
+    }
+    void reload();
+  };
+
+  const actions = [
+    { label: "Refresh", icon: RefreshCwIcon, onClick: refresh },
+    {
+      label: "Archive",
+      icon: ArchiveIcon,
+      onClick: () => {
+        cancel();
+        openArchive();
+      },
+      pressed: archiveOpened || (!opened && !statsTab && archivedChat),
+    },
+    {
+      label: "Stats",
+      icon: ChartColumnIcon,
+      onClick: () => {
+        cancel();
+        openStats(statsTab ?? "overview");
+      },
+      pressed: statsTab !== null,
+    },
+    { label: "Settings", icon: SettingsIcon, onClick: () => openSettings(), pressed: opened },
+  ];
+
+  return (
+    <>
+      <hr className={styles.divider} />
+      <div className={styles.tools} role="group" aria-label="Sidebar actions">
+        {actions.map(({ label, icon: Icon, onClick, pressed }) => (
+          <Tooltip key={label} label={label} events={{ hover: true, focus: true, touch: false }}>
+            <ActionIcon
+              type="button"
+              variant="transparent"
+              className={styles.tool}
+              aria-label={label}
+              aria-pressed={pressed}
+              onClick={onClick}
+            >
+              <Icon size={18} aria-hidden />
+            </ActionIcon>
+          </Tooltip>
+        ))}
+      </div>
+    </>
   );
 };
 
@@ -115,7 +226,9 @@ export const ThreadListItems: FC<ComponentPropsWithoutRef<"div"> & { searchQuery
   return (
     <div data-slot="aui_thread-list-items" className={cx(styles.items, className)} {...props}>
       <AuiIf condition={(s) => s.threads.isLoading}>
-        <ThreadListSkeleton />
+        <div className={styles.listLoading}>
+          <PendingIndicator label="Loading threads" />
+        </div>
       </AuiIf>
       <AuiIf condition={(s) => !s.threads.isLoading}>
         <ThreadListItemGroups searchQuery={searchQuery} />
@@ -247,12 +360,12 @@ const ThreadListItemGroups: FC<{ searchQuery?: string }> = ({ searchQuery = "" }
 
 export const ThreadListNew = forwardRef<HTMLButtonElement, ButtonProps & { labelClassName?: string }>(
   ({ className, labelClassName, children, ...props }, ref) => {
-    const { opened, showChat } = useSettingsNavigation();
+    const { chatHidden, recordChat } = useSettingsNavigation();
     return (
       <div className={styles.newWrap}>
         <ThreadListPrimitive.New
-          onClick={showChat}
-          {...(opened ? { "data-active": undefined, "aria-current": undefined } : {})}
+          onClick={() => recordChat(null)}
+          {...(chatHidden ? { "data-active": undefined, "aria-current": undefined } : {})}
           render={
             <Button
               ref={ref}
@@ -282,18 +395,6 @@ export const ThreadListNew = forwardRef<HTMLButtonElement, ButtonProps & { label
 
 ThreadListNew.displayName = "ThreadListNew";
 
-const ThreadListSkeleton: FC = () => {
-  return (
-    <div role="status" aria-label="Loading threads" className={styles.skeletonRoot}>
-      {Array.from({ length: 5 }, (_, i) => (
-        <div key={i} aria-hidden="true" data-slot="aui_thread-list-skeleton-wrapper" className={styles.skeletonRow}>
-          <Skeleton data-slot="aui_thread-list-skeleton" className={styles.skeletonBar} />
-        </div>
-      ))}
-    </div>
-  );
-};
-
 function readMessageCount(custom: Record<string, unknown> | undefined): number {
   const value = custom?.messageCount;
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
@@ -306,17 +407,17 @@ const threadTriggers = (node: HTMLElement): HTMLButtonElement[] => {
 };
 
 export const ThreadListItem: FC = () => {
-  const { opened, showChat } = useSettingsNavigation();
+  const { chatHidden, recordChat } = useSettingsNavigation();
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const itemId = useAuiState((s) => s.threadListItem.id);
+  const remoteId = useAuiState((s) => savedRemoteThreadId(s.threadListItem));
+  const title = useAuiState((s) => s.threadListItem.title);
   const storedAt = useAuiState((s) => {
     const item = s.threads.threadItems.find((entry) => entry.id === s.threadListItem.id);
     return timestampMs(item?.lastMessageAt);
   });
-  const storedCount = useAuiState((s) => {
-    const item = s.threads.threadItems.find((entry) => entry.id === s.threadListItem.id);
-    return readMessageCount(item?.custom);
-  });
+  const meta = useAuiState((s) => s.threads.threadItems.find((entry) => entry.id === s.threadListItem.id)?.custom);
+  const storedCount = readMessageCount(meta);
   const live = useSyncExternalStore(
     subscribeThreadActivity,
     () => threadActivity(itemId),
@@ -325,6 +426,12 @@ export const ThreadListItem: FC = () => {
   const now = useSyncExternalStore(subscribeClock, readClock, readClock);
   const at = Math.max(storedAt, live?.at ?? 0);
   const count = Math.max(storedCount, live?.count ?? 0);
+  const status = isRunning ? "loading" : live?.replyStatus ?? meta?.replyStatus ?? "success";
+  const StatusIcon = status === "error" ? CircleAlertIcon
+    : status === "warning" ? TriangleAlertIcon : CheckIcon;
+  const statusLabel = status === "loading" ? "Loading" : status === "error" ? "Error"
+    : status === "warning" ? "Warning" : "Completed";
+  const family = live?.fallbackFamily ?? (typeof meta?.fallbackFamily === "string" ? meta.fallbackFamily : "");
   const messageLabel = `${count} ${count === 1 ? "message" : "messages"}`;
   const { cancel, extraIds, isSelected, selectRange, toggle } = useChatSelection();
   const [isRenaming, setIsRenaming] = useState(false);
@@ -369,28 +476,57 @@ export const ThreadListItem: FC = () => {
     if (nextId) selectRange(nextId);
   };
 
+  const metadataLine = count > 0 || isRunning ? (
+    <span
+      className={styles.itemMeta}
+      data-reply-status={status}
+      aria-label={[statusLabel, at > 0 && "Last message " + formatTimeAgo(at, now, true), messageLabel, family].filter(Boolean).join(", ")}
+    >
+      <span className={styles.replyIcon} title={statusLabel}>
+        {status === "loading" ? <PendingIndicator size="compact" /> : <StatusIcon aria-hidden size={12} />}
+      </span>
+      <span className={styles.metaText}>
+        {at > 0 && `${formatTimeAgo(at, now)} • `}
+        {messageLabel}
+        {family && <span title={"Model family: " + family}>{` • ${family}`}</span>}
+      </span>
+    </span>
+  ) : null;
+
   return (
     <ThreadListItemPrimitive.Root
       data-slot="aui_thread-list-item"
       data-thread-id={itemId}
-      {...(opened ? { "data-active": undefined, "aria-current": undefined } : {})}
+      {...(chatHidden ? { "data-active": undefined, "aria-current": undefined } : {})}
       data-selected={selected ? "true" : undefined}
       data-running={isRunning || undefined}
       className={styles.itemRoot}
       onKeyDown={onItemKeyDown}
     >
+      {remoteId && <ChatMiniature key={remoteId} id={remoteId} title={title || chatPlaceholderTitle(itemId)} />}
       {isRenaming ? (
-        <ThreadListItemRename
-          onDone={(restoreFocus) => {
-            restoreFocusRef.current = restoreFocus;
-            setIsRenaming(false);
-          }}
-        />
+        <div className={cx(styles.trigger, styles.editing)}>
+          <div className={styles.itemBody}>
+            <ThreadListItemRename
+              onDone={(restoreFocus) => {
+                restoreFocusRef.current = restoreFocus;
+                setIsRenaming(false);
+              }}
+            />
+            {metadataLine}
+          </div>
+        </div>
       ) : (
         <ThreadListItemPrimitive.Trigger
           ref={triggerRef}
           data-slot="aui_thread-list-item-trigger"
           className={styles.trigger}
+          onDoubleClick={(event) => {
+            if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            if (!(event.target instanceof Element) || !event.target.closest("[data-slot='aui_thread-list-item-title']")) return;
+            event.preventDefault();
+            setIsRenaming(true);
+          }}
           onClick={(event) => {
             if (event.shiftKey) {
               event.preventDefault();
@@ -403,27 +539,20 @@ export const ThreadListItem: FC = () => {
               return;
             }
             cancel();
-            showChat();
+            recordChat(itemId);
           }}
         >
           <span className={styles.itemBody}>
             <span data-slot="aui_thread-list-item-title" className={styles.itemTitle}>
               <ThreadListItemPrimitive.Title fallback={chatPlaceholderTitle(itemId)} />
             </span>
-            {count > 0 ? (
-              <span
-                className={styles.itemMeta}
-                aria-label={at > 0 ? `Last message ${formatTimeAgo(at, now, true)}, ${messageLabel}` : messageLabel}
-              >
-                {at > 0 ? `${formatTimeAgo(at, now)} • ${messageLabel}` : messageLabel}
-              </span>
-            ) : null}
+            {metadataLine}
           </span>
           {selected ? <span className={a11y.srOnly}>Selected</span> : null}
           {isRunning && <span className={a11y.srOnly}>Running</span>}
         </ThreadListItemPrimitive.Trigger>
       )}
-      <ThreadListItemMore isRunning={isRunning} onRename={() => setIsRenaming(true)} />
+      <ThreadListItemMore onRename={() => setIsRenaming(true)} />
     </ThreadListItemPrimitive.Root>
   );
 };
@@ -476,6 +605,7 @@ const ThreadListItemRename: FC<{
       variant="unstyled"
       data-slot="aui_thread-list-item-rename"
       aria-label="Rename thread"
+      maxLength={200}
       value={value}
       classNames={{ wrapper: styles.renameWrap, input: styles.renameInput }}
       onChange={(event) => setValue(event.currentTarget.value)}
@@ -518,9 +648,11 @@ const transferSavedChat = async (
   transferChat(chat, action, readThreadInteraction(chat.id) ?? readThreadInteraction(item.id));
 };
 
-const ThreadListItemMore: FC<{ onRename: () => void; isRunning: boolean }> = ({ onRename, isRunning }) => {
+const ThreadListItemMore: FC<{ onRename: () => void }> = ({ onRename }) => {
   const aui = useAui();
-  const confirm = useConfirmation();
+  const deleteChat = useDeleteChat();
+  const remoteId = useAuiState((s) => savedRemoteThreadId(s.threadListItem));
+  const [metadataOpen, setMetadataOpen] = useState(false);
   const transfer = (action: ChatTransferAction): void => {
     const item = aui.threadListItem.getState();
     void transferSavedChat(action, item).catch((error: unknown) => {
@@ -532,67 +664,68 @@ const ThreadListItemMore: FC<{ onRename: () => void; isRunning: boolean }> = ({ 
   };
 
   return (
-    <ThreadListItemMorePrimitive.Root sharedFocusGroup>
-      <ThreadListItemMorePrimitive.Trigger
-        render={
-          <ActionIcon variant="subtle" data-slot="aui_thread-list-item-more" className={styles.moreTrigger} aria-label="More options" />
-        }
-      >
-        {isRunning && (
-          <span data-slot="aui_thread-list-item-running" className={styles.runningSlot}>
-            <PendingIndicator label="Working" size="compact" />
-          </span>
-        )}
-        <MoreHorizontalIcon className={styles.moreIcon} />
-        <span className={a11y.srOnly}>More options</span>
-      </ThreadListItemMorePrimitive.Trigger>
-      <ThreadListItemMorePrimitive.Content
-        side="right"
-        align="start"
-        sideOffset={6}
-        data-slot="aui_thread-list-item-more-content"
-        className={styles.moreContent}
-      >
-        <ThreadListItemMorePrimitive.Item data-slot="aui_thread-list-item-more-item" className={styles.moreItem} onSelect={onRename}>
-          <PencilIcon className={styles.moreItemIcon} />
-          Rename
-        </ThreadListItemMorePrimitive.Item>
-        {CHAT_TRANSFER_ACTIONS.map((action) => (
-          <ThreadListItemMorePrimitive.Item
-            key={action.id}
-            data-slot="aui_thread-list-item-more-item"
-            className={styles.moreItem}
-            onSelect={() => transfer(action)}
-          >
-            {action.mode === "copy" ? <CopyIcon className={styles.moreItemIcon} /> : <DownloadIcon className={styles.moreItemIcon} />}
-            {action.label}
+    <>
+      <ThreadListItemMorePrimitive.Root sharedFocusGroup>
+        <ThreadListItemMorePrimitive.Trigger
+          render={
+            <ActionIcon variant="subtle" data-slot="aui_thread-list-item-more" className={styles.moreTrigger} aria-label="More options" />
+          }
+        >
+          <MoreHorizontalIcon className={styles.moreIcon} />
+          <span className={a11y.srOnly}>More options</span>
+        </ThreadListItemMorePrimitive.Trigger>
+        <ThreadListItemMorePrimitive.Content
+          side="right"
+          align="start"
+          sideOffset={6}
+          data-slot="aui_thread-list-item-more-content"
+          className={styles.moreContent}
+        >
+          <ThreadListItemMorePrimitive.Item data-slot="aui_thread-list-item-more-item" className={styles.moreItem} onSelect={onRename}>
+            <PencilIcon className={styles.moreItemIcon} />
+            Rename
           </ThreadListItemMorePrimitive.Item>
-        ))}
-        <ThreadListItemPrimitive.Archive
-          render={<ThreadListItemMorePrimitive.Item data-slot="aui_thread-list-item-more-item" className={styles.moreItem} />}
-        >
-          <ArchiveIcon className={styles.moreItemIcon} />
-          Archive
-        </ThreadListItemPrimitive.Archive>
-        <ThreadListItemMorePrimitive.Item
-          data-slot="aui_thread-list-item-more-item"
-          className={cx(styles.moreItem, styles.moreItemDestructive)}
-          onSelect={() => {
-            const item = aui.threadListItem.getState();
-            const id = item.id;
-            void confirm({
-              title: "Delete chat?",
-              message: "Permanently delete " + (item.title || "this chat") + "? This cannot be undone.",
-              confirmLabel: "Delete chat",
-              destructive: true,
-              onConfirm: () => aui.threads.item({ id }).delete(),
-            });
-          }}
-        >
-          <TrashIcon className={styles.moreItemIcon} />
-          Delete
-        </ThreadListItemMorePrimitive.Item>
-      </ThreadListItemMorePrimitive.Content>
-    </ThreadListItemMorePrimitive.Root>
+          {remoteId && (
+            <ThreadListItemMorePrimitive.Item
+              data-slot="aui_thread-list-item-more-item"
+              className={styles.moreItem}
+              onSelect={() => setMetadataOpen(true)}
+            >
+              <InfoIcon className={styles.moreItemIcon} />
+              Chat metadata
+            </ThreadListItemMorePrimitive.Item>
+          )}
+          {CHAT_TRANSFER_ACTIONS.map((action) => (
+            <ThreadListItemMorePrimitive.Item
+              key={action.id}
+              data-slot="aui_thread-list-item-more-item"
+              className={styles.moreItem}
+              onSelect={() => transfer(action)}
+            >
+              {action.mode === "copy" ? <CopyIcon className={styles.moreItemIcon} /> : <DownloadIcon className={styles.moreItemIcon} />}
+              {action.label}
+            </ThreadListItemMorePrimitive.Item>
+          ))}
+          <ThreadListItemPrimitive.Archive
+            render={<ThreadListItemMorePrimitive.Item data-slot="aui_thread-list-item-more-item" className={styles.moreItem} />}
+          >
+            <ArchiveIcon className={styles.moreItemIcon} />
+            Archive
+          </ThreadListItemPrimitive.Archive>
+          <ThreadListItemMorePrimitive.Item
+            data-slot="aui_thread-list-item-more-item"
+            className={cx(styles.moreItem, styles.moreItemDestructive)}
+            onSelect={() => {
+              const item = aui.threadListItem.getState();
+              deleteChat(item.id, item.title);
+            }}
+          >
+            <TrashIcon className={styles.moreItemIcon} />
+            Delete
+          </ThreadListItemMorePrimitive.Item>
+        </ThreadListItemMorePrimitive.Content>
+      </ThreadListItemMorePrimitive.Root>
+      {metadataOpen && remoteId && <ChatMetadataModal key={remoteId} id={remoteId} onClose={() => setMetadataOpen(false)} />}
+    </>
   );
 };

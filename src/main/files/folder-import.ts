@@ -9,7 +9,7 @@ import {
   type ScopeSuccess,
 } from "../db/scopes";
 import {
-  readEntitySettings,
+  readRegisteredEntities,
   saveProjectPreferences,
 } from "../db/application-registration";
 import { createRootStore } from "../db/registered-roots";
@@ -131,7 +131,7 @@ export function applyImportedProjectPreferences(
   database: DatabaseSync,
   id: string,
 ): void {
-  const settings = readEntitySettings(database);
+  const settings = readRegisteredEntities();
   const project = settings.projects.find((entry) => entry.id === id);
   if (!project || !settings.projectImport?.enabled) return;
   const ids = settings.projectImport.applicationIds.filter((applicationId) =>
@@ -164,7 +164,11 @@ export function importFolderProjects(
 } {
   const analysis = analyzeFolder(candidate);
   const store = createRootStore(database, "registered_projects", "project");
-  const current = readEntitySettings(database).projects;
+  if (analysis.projects.length === 0) {
+    return { imported: 0, existing: 0, complete: analysis.complete, warnings: analysis.warnings };
+  }
+  const settings = readRegisteredEntities();
+  const current = settings.projects;
   const paths = new Set(
     current.map((root) => root.path.replace(/[\\/]+$/u, "").toLowerCase()),
   );
@@ -199,7 +203,7 @@ export function importFolderProjects(
       analysis.warnings.push(`${alias}: ${access.summary}`);
       continue;
     }
-    applyImportedProjectPreferences(database, result.root.id);
+    if (settings.projectImport?.enabled) applyImportedProjectPreferences(database, result.root.id);
     paths.add(result.root.path.toLowerCase());
     aliases.add(alias);
     imported++;

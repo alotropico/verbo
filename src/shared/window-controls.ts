@@ -5,6 +5,7 @@ export type WindowState = {
 
 export type WindowControlsApi = {
   getState: () => Promise<WindowState>;
+  reload: () => void;
   minimize: () => void;
   toggleMaximize: () => void;
   close: () => void;

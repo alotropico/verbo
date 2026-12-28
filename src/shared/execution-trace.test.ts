@@ -374,6 +374,39 @@ describe("trace evaluation", () => {
     expect(trace.nodes.some((node) => node.kind === "reply")).toBe(true);
   });
 
+  it("settles only earlier lookup failures for the verified note edit", () => {
+    const note = "verbo-second-test.md";
+    const workflow = { executionId: "edit-run", workflowId: "obsidian", status: "completed" };
+    const search = call("search", { ...result("denied", "invocation_forbidden"), action: "files.search" }, { order: 0 });
+    const read = call("read", { ...result("success"), action: "obsidian.read", receiptId: "read", data: { scopeId: "vault", path: note } }, { order: 1 });
+    const edit: ActionResult = {
+      action: "obsidian.edit", status: "success", receiptId: "edit", summary: "Edit verified.",
+      data: { backend: "obsidian-cli", scopeId: "vault", path: note, revision: "a".repeat(64) },
+    };
+    const trace = (save: ActionResult, extra: TraceCallInput[] = []) => evaluateTrace({
+      turnId: "turn", workflow, calls: [search, read, call("save", save, { order: 2 }), ...extra], clock: { assumeReady: true },
+    });
+    const recovered = trace(edit);
+    expect(recovered.nodes.find((node) => node.id === "search")).toMatchObject({ outcome: "blocked", superseded: true });
+    expect(recovered.nodes.find((node) => node.kind === "workflow")?.outcome).toBe("succeeded");
+    expect(recovered.incidents).toEqual([]);
+
+    const incompleteSaves: ActionResult[] = [
+      { ...edit, status: "denied" },
+      { ...edit, code: "effect_uncertain" },
+      { ...edit, data: {} },
+      { ...edit, data: { backend: "obsidian-cli", scopeId: "another-vault", path: note, revision: "a".repeat(64) } },
+    ];
+    for (const save of incompleteSaves) {
+      const incomplete = trace(save);
+      expect(incomplete.incidents.map((incident) => incident.id)).toContain("search");
+      expect(incomplete.nodes.find((node) => node.kind === "workflow")?.outcome).not.toBe("succeeded");
+    }
+    const independent = trace(edit, [call("move", result("denied"), { order: 3 })]);
+    expect(independent.incidents.map((incident) => incident.id)).toEqual(["move"]);
+    expect(independent.nodes.find((node) => node.kind === "workflow")?.outcome).toBe("partial");
+  });
+
   it("keeps independent incidents distinct and ignores a superseded error", () => {
     const trace = evaluateTrace({
       turnId: "turn-3",

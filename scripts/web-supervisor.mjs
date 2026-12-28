@@ -184,7 +184,8 @@ export function createWebSupervisor(options = {}) {
   const frozen = !options.pythonPath && existsSync(frozenPath);
   const executable = frozen ? frozenPath : pythonPath;
   const pythonReady = options.pythonReady ?? existsSync(executable);
-  const readyTimeoutMs = options.readyTimeoutMs ?? 20_000;
+  // Cold Windows starts import the Python web stack and initialize SearXNG before health is available.
+  const readyTimeoutMs = options.readyTimeoutMs ?? 45_000;
   const pollMs = options.pollMs ?? 250;
   const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const log = options.log ?? ((line) => console.log(line));
@@ -305,15 +306,17 @@ export function createWebSupervisor(options = {}) {
     adoptedPid = null;
     unverifiedReuse = false;
     owned = child;
-    let exited = false;
-    child.on?.("exit", () => {
-      exited = true;
+    let startupFailure;
+    child.on?.("exit", (code, signal) => {
+      const reason = signal ? ` (${signal})` : Number.isInteger(code) ? ` (exit code ${code})` : "";
+      startupFailure = `Web search process exited before it was ready${reason}.`;
       if (owned === child) {
         owned = null;
       }
     });
-    child.on?.("error", () => {
-      exited = true;
+    child.on?.("error", (error) => {
+      const reason = typeof error?.code === "string" ? ` (${error.code})` : "";
+      startupFailure = `Web search process could not launch${reason}.`;
       if (owned === child) {
         owned = null;
       }
@@ -329,9 +332,10 @@ export function createWebSupervisor(options = {}) {
     const startedAt = Date.now();
     while (Date.now() - startedAt < readyTimeoutMs) {
       if (signal.aborted) return cancelled();
-      if (exited) break;
+      if (startupFailure) break;
       const next = await probe(fetchImpl, baseUrl, token, signal);
       if (signal.aborted) return cancelled();
+      if (startupFailure) break;
       if (next.kind === "compatible") {
         return {
           mode: "started",
@@ -352,10 +356,12 @@ export function createWebSupervisor(options = {}) {
       await untilAborted(sleep(pollMs), signal);
     }
 
+    const detail = startupFailure ??
+      `Web search service did not become ready within ${readyTimeoutMs / 1000} seconds.`;
     stopOwned();
     return {
       mode: "unavailable",
-      detail: "Web search service did not become ready. Typed chat still works.",
+      detail: `${detail} Typed chat still works.`,
       child: null,
       pid: null,
     };

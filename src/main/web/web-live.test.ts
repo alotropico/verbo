@@ -95,7 +95,7 @@ describe.skipIf(!pythonAvailable || process.env.VERBO_WEB_LIVE !== "1")("live na
         }),
     });
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       {
         expect: "commander",
         reply: {

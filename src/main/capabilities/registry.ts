@@ -28,11 +28,17 @@ export type ActionContext = {
   resolveWebBinding?: ResolveWebBinding;
 };
 export type CapabilityRegistry = {
+  /** Owner-enforced module ceiling. Restricted registries default to their own filtered nodes. */
+  modelModules?: readonly string[];
   /** Trusted Alo transport. Production dispatch fails closed when unavailable. */
   forwardModelTool?: (name: string, args: unknown, context: ActionContext) => Promise<ActionResult | undefined>;
+  /** Same canonical replay identity, using the live owner connection when available. */
+  normalizeAsync?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ name: string; args: Record<string, unknown> }>;
   normalize?: (name: string, args: Record<string, unknown>) => { name: string; args: Record<string, unknown> };
   metadata?: () => CommandMetadata[];
   nodes: () => CommandNode[];
+  /** Same owner-provided ceiling as nodes(), without blocking the app to launch a process. */
+  nodesAsync?: (signal?: AbortSignal) => Promise<CommandNode[]>;
   resolve: (name: string) => CommandResolution;
   list: (category?: string) => ListResult;
   search: (query: string) => SearchResult;

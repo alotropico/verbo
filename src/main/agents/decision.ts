@@ -22,6 +22,8 @@ export const globalDecisionSchema = z.discriminatedUnion("kind", [
       workflowId: workflowIdSchema,
       workflowVersion: z.number().int().positive().optional(),
       targetHint: z.string().max(200).optional(),
+      /** Host-bound registration for local source lookup, separate from its enclosing scope. */
+      projectId: z.string().max(200).optional(),
       hints: intentHintsSchema.optional(),
     })
     .strict(),
@@ -62,7 +64,7 @@ export async function constrainedDecision<T>(input: {
       const raw = await input.invoke(attempt ? `Correct the decision contract only. ${last.slice(0, 500)}` : undefined);
       return { value: input.schema.parse(raw), corrections: attempt };
     } catch (error) {
-      if (error instanceof PrelimitStop) throw error;
+      if (error instanceof PrelimitStop || (error instanceof Error && "code" in error && error.code === "grok_recovery_failed")) throw error;
       last = error instanceof Error ? error.message : "Invalid decision output.";
     }
   }

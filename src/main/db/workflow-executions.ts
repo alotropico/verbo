@@ -37,6 +37,7 @@ function compact(value: unknown, limit = 64_000): string {
 }
 
 export function createWorkflowExecutionStore(database: DatabaseSync): {
+  transaction<T>(task: () => T): T;
   read: (id: string) => WorkflowExecution | undefined;
   update: (
     id: string,
@@ -182,6 +183,8 @@ export function createWorkflowExecutionStore(database: DatabaseSync): {
     return read(id)!;
   }
   return {
+    // Keep related state and trace writes in one synchronous savepoint.
+    transaction,
     read,
     update,
     create(input: {

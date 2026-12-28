@@ -1,26 +1,25 @@
 import { RolePromptSettings } from "./RolePromptSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import { SettingsLoading } from "./SettingsLoading";
-import { ActionIcon, Button, Group, SimpleGrid, Stack, Switch, Tabs, Text } from "@mantine/core";
+import { ActionIcon, Group, SimpleGrid, Stack, Switch, Tabs, Text } from "@mantine/core";
 import {
   ArrowLeftIcon,
   BookmarkIcon,
   BrainCircuitIcon,
   MicIcon,
-  SlidersHorizontalIcon,
   TerminalIcon,
   GlobeIcon,
   Volume2Icon,
   DownloadIcon,
 } from "lucide-react";
 import { useDeferredValue, useEffect, useRef, useState, type ReactElement } from "react";
+import { CODING_MODEL, FALLBACK_MODEL } from "@shared/models";
 import { inferenceRoles, type ChatSettings, type InferenceRole } from "@shared/config";
 import { contextChoices, type SettingsRecovery } from "@shared/settings-recovery";
 import { VOICE_SETTINGS_EVENT, type VoiceSettings } from "@shared/voice-settings";
 import { useSettingsAutosave, useSettingsDraft, useSettingsRef } from "@/hooks/use-settings-draft";
 import { useSettingsSession } from "@/hooks/settings-session-context";
 import { useAdvancedExport, writeAdvancedExport } from "@/runtime/advanced-export";
-import { SettingsSessionProvider } from "./SettingsSessionProvider";
 import { DiagnosticSettings } from "./DiagnosticSettings";
 import { ChoiceInput } from "./ChoiceInput";
 import { SettingsLabel } from "./SettingsLabel";
@@ -35,30 +34,9 @@ import { StatusMessage } from "./StatusMessage";
 import { useSettingsNavigation } from "./settings-navigation-context";
 import styles from "./SettingsPanel.module.css";
 
-export function SettingsPanel(): ReactElement {
-  const { openSettings, opened } = useSettingsNavigation();
-  return (
-    <>
-      <hr className={styles.divider} />
-      <Button
-        variant="default"
-        radius="xl"
-        fullWidth
-        aria-label="Settings"
-        aria-pressed={opened}
-        className={styles.trigger}
-        onClick={() => openSettings()}
-        leftSection={<SlidersHorizontalIcon size={16} />}
-      >
-        Settings
-      </Button>
-    </>
-  );
-}
-
 function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
   const [draft, setDraft] = useSettingsDraft("model/draft", report.settings);
-  const [roleId, setRoleId] = useSettingsDraft("model/role", "conversational");
+  const { modelRole: roleId, selectModelRole: setRoleId } = useSettingsNavigation();
   const [models, setModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [error, setError] = useState("");
@@ -73,6 +51,9 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
         think: current.think === previous.think ? incoming.think : current.think,
         temperature: current.temperature === previous.temperature ? incoming.temperature : current.temperature,
         numCtx: current.numCtx === previous.numCtx ? incoming.numCtx : current.numCtx,
+        solCoding: current.solCoding === previous.solCoding ? incoming.solCoding : current.solCoding,
+        grokFallback: current.grokFallback === previous.grokFallback ? incoming.grokFallback : current.grokFallback,
+        generateChatImages: current.generateChatImages === previous.generateChatImages ? incoming.generateChatImages : current.generateChatImages,
         keepAlive: current.keepAlive === previous.keepAlive ? incoming.keepAlive : current.keepAlive,
         rolePrompts: incoming.rolePrompts,
         roles: JSON.stringify(current.roles) === JSON.stringify(previous.roles) ? incoming.roles : current.roles,
@@ -144,6 +125,24 @@ function ModelSettings({ report }: { report: SettingsRecovery }): ReactElement {
           if (model) change({ model });
         }}
       />
+      <Switch
+        label={`Use ${CODING_MODEL.family} for coding`}
+        description={`After local routing, send only the current standalone coding message to ${CODING_MODEL.id} with ${CODING_MODEL.effort} reasoning effort. Uses your ${CODING_MODEL.subscription} login through Codex. Excludes chat history, attachments and local files.`}
+        checked={draft.solCoding === true}
+        onChange={(event) => change({ solCoding: event.currentTarget.checked })}
+      />
+      <Switch
+        label={`Use ${FALLBACK_MODEL.family} as a fallback`}
+        description={`If the local model fails, asks for help or cannot correct a mistake, send the current role’s text to ${FALLBACK_MODEL.id}. This can include conversation history, private notes, code and tool results. Uses your ${FALLBACK_MODEL.subscription} subscription with paid overages disabled. Up to ${FALLBACK_MODEL.maxCalls} attempts per turn.`}
+        checked={draft.grokFallback === true}
+        onChange={(event) => change({ grokFallback: event.currentTarget.checked })}
+      />
+      <Switch
+        label="Automatically generate chat images"
+        description="Use Alo to create a sidebar image after the first reply. You can always click a placeholder to generate an image or right-click an image to regenerate it."
+        checked={draft.generateChatImages !== false}
+        onChange={(event) => change({ generateChatImages: event.currentTarget.checked })}
+      />
       <Tabs value={roleId} onChange={(value) => value && setRoleId(value)} variant="pills">
         <Tabs.List aria-label="Model roles">
           {Object.entries(roles).map(([id, role]) => (
@@ -214,14 +213,6 @@ function ExportSettings(): ReactElement {
 }
 
 export function SettingsPage(): ReactElement {
-  return (
-    <SettingsSessionProvider>
-      <SettingsWorkspace />
-    </SettingsSessionProvider>
-  );
-}
-
-function SettingsWorkspace(): ReactElement {
   const navigation = useSettingsNavigation();
   const session = useSettingsSession();
   const contentTab = useDeferredValue(navigation.tab, null);

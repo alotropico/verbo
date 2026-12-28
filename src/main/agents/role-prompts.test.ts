@@ -51,11 +51,8 @@ it("consumes the saved routing, responder and writing variants in their actual i
     prepareInvocation({
       purpose: "routing",
       request: "hello",
-      workflows: [],
-      inventory: { folders: [], truncated: false, generation: 0, refreshedAt: 0 },
       pending: [],
       queuedInterruption: false,
-      contentRefs: [],
     }).instructions,
   ).toContain("Custom routing.");
   expect(prepareInvocation({ purpose: "responder", value: { findings: [] } }).instructions).toContain("Custom presentation.");

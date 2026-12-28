@@ -14,6 +14,8 @@ export function timestampMs(value: unknown): number {
 type Activity = {
   at: number;
   count: number;
+  replyStatus?: "success" | "warning" | "error";
+  fallbackFamily?: string;
 };
 
 const activity = new Map<string, Activity>();
@@ -26,7 +28,19 @@ export function noteThreadActivity(
 ): void {
   const current = activity.get(threadId);
   if (current?.at === at && current.count === count) return;
-  activity.set(threadId, { at, count });
+  activity.set(threadId, { ...current, at, count });
+  listeners.forEach((listener) => listener());
+}
+
+export async function refreshReplyStatus(threadId: string): Promise<void> {
+  // Also refresh replies that finish while a different thread is selected.
+  const saved = await window.verbo.storage.fetch(threadId);
+  const current = activity.get(threadId);
+  activity.set(threadId, {
+    at: Math.max(saved.lastMessageAt ?? 0, current?.at ?? 0),
+    count: Math.max(saved.messageCount ?? 0, current?.count ?? 0),
+    replyStatus: saved.replyStatus, fallbackFamily: saved.fallbackFamily,
+  });
   listeners.forEach((listener) => listener());
 }
 

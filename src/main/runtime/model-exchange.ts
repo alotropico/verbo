@@ -12,6 +12,8 @@ import type {
   ModelInvocationMetrics,
 } from "../../shared/model-exchange";
 import { estimateTokens } from "../services/history-trim";
+import { saveTokenUsage } from "../db/token-usage";
+import { generationLength, promptEstimate, tokenUsage } from "./token-usage";
 import { activeInvocation } from "../agents/policy";
 import { redactDiagnostics } from "../../shared/diagnostic-redaction";
 import { writeDiagnostic, type DiagnosticWritePolicy } from "./diagnostic-storage";
@@ -190,7 +192,7 @@ function extractMetrics(input: {
   const generatedTokens = numField("eval_count");
   const assignedContextWindow = input.effectiveSettings?.numCtx ?? input.contextManifest?.numCtx ?? null;
   const estimatedPromptTokens =
-    input.contextManifest?.totalEstimatedTokens ?? (input.request ? estimateTokens(JSON.stringify(input.request.messages ?? [])) : 0);
+    input.contextManifest?.totalEstimatedTokens ?? (input.request ? promptEstimate(input.request) : 0);
   const promptBudgetTokens =
     input.contextManifest?.budgetTokens ?? (assignedContextWindow !== null ? Math.floor(assignedContextWindow * 0.75) : 0);
   const usedPromptTokens = promptTokens ?? estimatedPromptTokens;
@@ -218,6 +220,7 @@ function extractMetrics(input: {
 export function beginModelExchange(
   body: string,
   meta?: {
+    remoteFamily?: string;
     configuredSettings?: ModelGenerationSettings;
     effectiveSettings?: ModelGenerationSettings;
     contextManifest?: ContextManifest;
@@ -225,6 +228,7 @@ export function beginModelExchange(
   },
 ):
   | {
+      remoteUsage: (prompt: string, response: { text: string; prompt?: number; generated?: number; total?: number }) => void;
       chunk: (value: unknown) => void;
       http: (status: number) => void;
       finish: (error?: unknown, cancelled?: boolean, timedOut?: boolean) => void;
@@ -248,6 +252,7 @@ export function beginModelExchange(
   const queueWaitMs = meta?.queueWaitMs ?? roleCtx?.queueWaitMs;
   const record: ModelExchange = {
     id: randomUUID(),
+    ...(meta?.remoteFamily ? { remoteFamily: meta.remoteFamily } : {}),
     startedAt: Date.now(),
     startedOrder: ++current.order,
     agent: exchangeAgent(),
@@ -290,8 +295,14 @@ export function beginModelExchange(
   let finished = false;
   let completed = false;
   let doneChunk: unknown;
+  let outputCharacters = 0;
   return {
+    remoteUsage(prompt, response): void {
+      // Record usage before contract validation. A rejected result still consumed tokens.
+      record.tokenUsage = tokenUsage(response, estimateTokens(prompt), response.text.length);
+    },
     chunk(value): void {
+      outputCharacters += generationLength(value);
       if (value && typeof value === "object" && "done" in value && value.done === true) {
         completed = true;
         doneChunk = value;
@@ -331,6 +342,12 @@ export function beginModelExchange(
         finishedAt: record.finishedAt,
         queueWaitMs,
       });
+      if (!record.tokenUsage && (completed || outputCharacters > 0)) {
+        record.tokenUsage = tokenUsage(
+          { prompt: record.metrics.promptTokens, generated: record.metrics.generatedTokens },
+          record.metrics.estimatedPromptTokens, outputCharacters,
+        );
+      }
       if (error !== undefined) {
         if (isRecord(error) && typeof error.code === "string") {
           record.errorCode = error.code;
@@ -361,6 +378,14 @@ export function saveModelExchange(
   record: ModelExchange,
   policy?: DiagnosticWritePolicy,
 ): void {
+  // Usage must outlive diagnostics and must not depend on their byte budget.
+  if (record.tokenUsage && record.status !== "running") {
+    saveTokenUsage(database, {
+      id: "model-exchange:" + record.id, threadId: identity.threadId, messageId: identity.assistantMessageId,
+      model: record.effectiveSettings?.model ?? record.configuredSettings?.model ?? "Unknown model",
+      remoteFamily: record.remoteFamily, usage: record.tokenUsage,
+    });
+  }
   writeDiagnostic(database, identity, "model_exchange", record, policy);
 }
 

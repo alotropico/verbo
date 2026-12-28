@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actionResultSchema, type ActionResult, type ActionSubject, type ActivityCategory } from "./action-contract";
+import { actionResultSchema, confirmedWritesSchema, type ActionResult, type ActionSubject, type ActivityCategory } from "./action-contract";
 import { routingStageSchema, stageEventSchema, type ExecutionStatus } from "./workflows";
 import type { GuardEvidence } from "./model-exchange";
 import { redactDiagnostics } from "./diagnostic-redaction";
@@ -195,7 +195,7 @@ export type TraceClock = {
   reporting?: boolean;
   resultReadyAt?: number;
   assumeReady?: boolean;
-  replyProducer?: "conversational" | "responder" | "controller";
+  replyProducer?: "conversational" | "commander" | "responder" | "controller";
   replyInvocationId?: string;
   /** Main-owned restart recovery; a saved interruption notice is not a completed answer. */
   interrupted?: boolean;
@@ -616,6 +616,49 @@ export function activitySummaryText(summary: ActivitySummary): string {
   return [verb, ...figures].join(" · ");
 }
 
+/** Keep failed lookups inspectable, but settle them when the single-note edit branch
+ * later reads that note and the owner confirms its write. Other failures remain active. */
+export function supersededTraceCalls(
+  calls: readonly TraceCallInput[],
+  workflow?: { executionId: string; workflowId: string; status: string },
+): Set<string> {
+  const superseded = new Set(calls.flatMap((call) => call.supersedes ? [call.supersedes] : []));
+  if (workflow?.workflowId !== "obsidian" || workflow.status !== "completed") return superseded;
+
+  const inStep = (call: TraceCallInput, step: string) =>
+    !call.child && !call.uncertainAttempt &&
+    (!call.attribution?.executionId || call.attribution.executionId === workflow.executionId) &&
+    (!call.attribution?.stepId || call.attribution.stepId === step);
+  const verified = (call: TraceCallInput, step: string, action: string) =>
+    inStep(call, step) && call.result?.action === action && call.result.status === "success" &&
+    call.result.receiptId && classifyActionResult(call.result).effect === "completed";
+  const save = calls.findLast((call) => verified(call, "save-edit", "obsidian.edit"));
+  if (!save) return superseded;
+
+  const data = save.result?.data;
+  const writes = confirmedWritesSchema.safeParse(data);
+  const savedPath = writes.success && writes.data.confirmedWrites.length === 1 ? writes.data.confirmedWrites[0]!.path : undefined;
+  // The native CLI records its post-write revision and scope; the scoped-files owner records a qualified path and digest.
+  const native = isRecord(data) && data.backend === "obsidian-cli" && typeof data.scopeId === "string" &&
+    typeof data.revision === "string" && /^[a-f0-9]{64}$/u.test(data.revision) ? data : undefined;
+  const read = calls.findLast((call) => {
+    if (call.order >= save.order || !verified(call, "read-existing", "obsidian.read")) return false;
+    const source = call.result?.data;
+    if (!isRecord(source) || typeof source.path !== "string") return false;
+    return savedPath?.endsWith(":/" + source.path) || (native && native.scopeId === source.scopeId && native.path === source.path);
+  });
+  if (!read) return superseded;
+  for (const call of calls) {
+    if (call.order >= read.order || !inStep(call, "read-existing") ||
+        call.attribution?.stepRunId !== read.attribution?.stepRunId) continue;
+    const result = call.result;
+    if ((result?.action === "files.search" || result?.action === "obsidian.read") &&
+        (result.status === "denied" || result.status === "error") &&
+        classifyActionResult(result).effect === "none") superseded.add(call.id);
+  }
+  return superseded;
+}
+
 export function evaluateTrace(input: {
   turnId: string;
   revision?: number;
@@ -630,11 +673,10 @@ export function evaluateTrace(input: {
     definitionHash?: string;
     status: string;
   };
-}): ExecutionTrace {
+}, superseded = supersededTraceCalls(input.calls ?? [], input.workflow)): ExecutionTrace {
   const stages = input.stages ?? [];
   const calls = input.calls ?? [];
   const clock = input.clock ?? {};
-  const superseded = new Set(calls.flatMap((call) => (call.supersedes ? [call.supersedes] : [])));
   const nodes: TraceNode[] = [];
   for (const stage of stages) {
     const visual = stageLifecycle(stage.state);

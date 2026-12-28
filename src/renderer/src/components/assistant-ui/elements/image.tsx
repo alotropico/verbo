@@ -12,9 +12,7 @@ import { createPortal } from "react-dom";
 import {
   CopyIcon,
   DownloadIcon,
-  ImageIcon,
   ImageOffIcon,
-  Loader2Icon,
   RefreshCwIcon,
   ShieldAlertIcon,
   XIcon,
@@ -24,6 +22,7 @@ import type {
   ImageMessagePartComponent,
 } from "@assistant-ui/react";
 import { ActionIcon } from "@mantine/core";
+import { PendingIndicator } from "./pending-indicator";
 import { cx } from "@/lib/cx";
 import a11y from "@/lib/a11y.module.css";
 import { hostOf, safeHref } from "./href";
@@ -254,7 +253,7 @@ function ImagePreview({
           data-slot="image-preview-loading"
           className={styles.loadingOverlay}
         >
-          <ImageIcon className={styles.loadingIcon} />
+          <PendingIndicator label="Loading image" />
         </div>
       )}
       {error ? (
@@ -506,8 +505,7 @@ function ImageGenerating({ className }: { className?: string }) {
       data-slot="image-generating"
       className={cx(styles.generating, className)}
     >
-      <Loader2Icon className={styles.spinner} />
-      <span className={a11y.srOnly}>Generating image…</span>
+      <PendingIndicator label="Generating image" />
     </div>
   );
 }
@@ -561,17 +559,12 @@ function RegenerateButton({
           setIsRegenerating(false);
         }
       }}
-      disabled={isRegenerating}
+      loading={isRegenerating}
       data-slot="image-regenerate"
       aria-label="Regenerate image"
       className={styles.actionButton}
     >
-      <RefreshCwIcon
-        className={cx(
-          styles.actionIcon,
-          isRegenerating && styles.actionIconSpin,
-        )}
-      />
+      <RefreshCwIcon className={styles.actionIcon} />
     </ActionIcon>
   );
 }

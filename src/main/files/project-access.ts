@@ -17,6 +17,9 @@ export function setProjectWriteAccess(project: RegisteredRoot, store: ScopeStore
   const scopes = store.list();
   const exact = scopes.find((scope) => samePath(scope.path, project.path));
   if (exact) {
+    if (exact.read && exact.write === write && (write || !exact.defaultSave)) {
+      return { ok: true, scopes, summary: "Project access is already configured." };
+    }
     return store.apply({
       removeIds: [],
       additions: [],

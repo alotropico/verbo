@@ -41,6 +41,49 @@ export function useLocalCommandGuard(): {
     (state) => state.composer.attachments.length,
   );
   const sending = useRef(false);
+  const recall = useRef<{ items: string[]; index: number; text: string } | null>(null);
+  useEffect(() => () => { recall.current = null; }, [threadId]);
+  useEffect(() => {
+    if (recall.current?.text !== input.value) recall.current = null;
+  }, [input.value]);
+
+  const moveHistory = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    const older = event.key === "ArrowUp";
+    if ((!older && event.key !== "ArrowDown") || event.shiftKey || event.metaKey || event.ctrlKey ||
+        event.altKey || event.nativeEvent.isComposing || attachmentCount || sending.current ||
+        input.isDisabled || getQueueEdit(threadId)) return false;
+    const field = event.currentTarget;
+    const current = recall.current;
+    if (current && current.text !== field.value) recall.current = null;
+    if (!recall.current && (!older || field.value !== "")) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const show = (state: NonNullable<typeof recall.current>): void => {
+      state.index = Math.min(state.index, state.items.length - 1);
+      state.text = state.items[state.index] ?? "";
+      if (state.index < 0) recall.current = null;
+      input.setText(state.text);
+    };
+    if (recall.current) {
+      const state = recall.current;
+      state.index += older ? 1 : -1;
+      if (state.index < 0 || state.items.length) show(state);
+      return true;
+    }
+    const state = { items: [] as string[], index: 0, text: "" };
+    recall.current = state;
+    void window.verbo.storage.sentHistory().then((items) => {
+      if (recall.current !== state) return;
+      if (!field.isConnected || field.value || aui.threads().getState().mainThreadId !== threadId ||
+          aui.composer().getState().attachments.length || getQueueEdit(threadId)) {
+        recall.current = null;
+        return;
+      }
+      state.items = items;
+      show(state);
+    }).catch(() => { if (recall.current === state) recall.current = null; });
+    return true;
+  };
   useEffect(() => {
     const onEdit = (event: Event): void => {
       const detail = (
@@ -140,6 +183,7 @@ export function useLocalCommandGuard(): {
   };
 
   const submitText = (): void => {
+    recall.current = null;
     const text = input.value.trim();
     const pending = aui.composer().getState().attachments;
     const editing = getQueueEdit(threadId);
@@ -264,6 +308,7 @@ export function useLocalCommandGuard(): {
       submitText();
     },
     onKeyDown: (event) => {
+      if (moveHistory(event)) return;
       if (event.key === "Escape" && getQueueEdit(threadId)) {
         event.preventDefault();
         cancelQueueEdit();

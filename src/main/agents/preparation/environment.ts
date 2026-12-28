@@ -46,14 +46,25 @@ export function withTurnEnvironment<T>(snapshot: Environment, run: () => T, refr
   return current.run({ snapshot, capturedAt: performance.now(), refresh }, run);
 }
 
-/** Facts and antecedents are task data. They never confer action authority. */
-export function groundInvocation(prepared: PreparedPackage, req: PreparationRequest): PreparedPackage {
+export function turnEnvironment(): Environment {
   const turn = current.getStore();
   if (turn && performance.now() - turn.capturedAt >= 60_000) {
     turn.snapshot = turn.refresh();
     turn.capturedAt = performance.now();
   }
-  const environment = turn?.snapshot ?? captureEnvironment();
+  return turn?.snapshot ?? captureEnvironment();
+}
+
+/** Facts and antecedents are task data. They never confer action authority. */
+export function groundInvocation(prepared: PreparedPackage, req: PreparationRequest): PreparedPackage {
+  const environment = turnEnvironment();
+  if (req.purpose === "writer" && req.attribution?.workflowId === "obsidian")
+    return { ...prepared, instructions: prepared.instructions + "\nLocal date " + environment.localDate + ". Preserve explicit dates." };
+  if (req.purpose === "conversational" && req.attribution?.stepId === "direct-reply" && !req.contentRefs?.length)
+    return {
+      ...prepared,
+      instructions: prepared.instructions + `\nNow ${environment.instant} UTC, local ${environment.localDate} ${environment.timeZone} (${environment.utcOffset}). ${environment.locale}, ${environment.platform}. Respect explicit dates. Location unknown.`,
+    };
   const references = "contentRefs" in req ? (req.contentRefs ?? []) : [];
   const task = prepared.task;
   const request = "request" in req ? req.request : task && typeof task === "object" && "request" in task ? String(task.request) : undefined;

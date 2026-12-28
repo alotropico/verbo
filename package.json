@@ -1,6 +1,6 @@
 {
   "name": "verbo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A local desktop assistant for conversations, files and projects",
   "main": "./out/main/index.js",
   "author": "alotropico",

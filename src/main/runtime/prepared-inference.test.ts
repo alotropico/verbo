@@ -39,7 +39,7 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
   });
 
   // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-  function setup(settings = DEFAULT_CHAT_SETTINGS) {
+  function setup(settings = DEFAULT_CHAT_SETTINGS, codeGenerator?: Parameters<typeof runWorkflowTurn>[0]["codeGenerator"]) {
     const directory = mkdtempSync(join(tmpdir(), "verbo-prepared-"));
     directories.push(directory);
     mkdirSync(join(directory, "assets"));
@@ -56,7 +56,7 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
       database,
       dispatcher: createTurnDispatcher(database),
       retryDelays: [],
-      work: (input) => runWorkflowTurn({ ...input, database, settings, assets, registry, gate, inventory, awaitDecision: undefined }),
+      work: (input) => runWorkflowTurn({ ...input, database, settings, assets, registry, gate, inventory, codeGenerator, awaitDecision: undefined }),
     });
     const envelope = {
       threadId: "thread",
@@ -79,6 +79,27 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
   const bodyText = (request: CapturedRequest): string => request.body.messages.map((message) => message.content).join("\n");
   const occurrences = (text: string, needle: string): number => text.split(needle).length - 1;
 
+  it("routes standalone coding directly to Sol with only the current text", async () => {
+    const sol = vi.fn(async () => "def twice(x): return x * 2");
+    const fixture = setup({ ...DEFAULT_CHAT_SETTINGS, solCoding: true, grokFallback: true }, sol);
+    createMemoryStore(fixture.database).add({ text: MARKER, scope: "global", inclusion: "always", audiences: ["conversational"], actor: "ui" });
+    const request = "Implement a Python function that doubles its input.";
+    const calls = await fixture.run(request, [
+      { expect: "decision.routing", reply: { content: JSON.stringify({ intent: "write_code" }) } },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(sol).toHaveBeenCalledExactlyOnceWith(request, expect.any(AbortSignal), expect.any(Number));
+    expect(fixture.events).toContainEqual(expect.objectContaining({ type: "delta", text: "def twice(x): return x * 2" }));
+  });
+  it("keeps standalone generation on the usual route if Sol is disabled", async () => {
+    const sol = vi.fn(async () => "Unexpected remote response");
+    const fixture = setup({ ...DEFAULT_CHAT_SETTINGS, solCoding: false }, sol);
+    await fixture.run("Show a Rust function that returns true.", [
+      { expect: "decision.routing", reply: { content: JSON.stringify({ intent: "write_code" }) } },
+      { expect: "conversational", reply: { content: JSON.stringify({ body: "fn yes() -> bool { true }" }) } },
+    ]);
+    expect(sol).not.toHaveBeenCalled();
+  });
   it("delivers admitted role memory exactly once to conversation and not to other audiences", async () => {
     const fixture = setup();
     const memory = createMemoryStore(fixture.database);
@@ -93,7 +114,7 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
         fixture.run("Explain what Obsidian is", [
           {
             expect: "decision.routing",
-            reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 1 }) },
+            reply: { content: JSON.stringify({ workflowId: "conversational" }) },
           },
           { expect: "conversational", reply: { content: JSON.stringify({ body: "A note app." }) } },
         ]),
@@ -114,14 +135,14 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
     expect(conversation!.body.messages[0]!.content).not.toContain(MARKER);
   });
 
-  it("gives the routing decision its own admitted notes as data", async () => {
+  it("keeps even decision-audience notes out of workflow classification", async () => {
     const fixture = setup();
     createMemoryStore(fixture.database).add({ text: MARKER, scope: "global", inclusion: "always", audiences: ["decision"], actor: "ui" });
     const requests = await fixture.run("Explain what Obsidian is", [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 1 }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "A note app." }) } },
     ]);
-    expect(occurrences(bodyText(requests[0]!), MARKER)).toBe(1);
+    expect(occurrences(bodyText(requests[0]!), MARKER)).toBe(0);
     expect(bodyText(requests[1]!)).not.toContain(MARKER);
   });
 
@@ -145,7 +166,7 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
   it("stores writer { body } inference output as a thread-owned { contentRef } and validates v2 contracts", async () => {
     const fixture = setup();
     const requests = await fixture.run("Explain what Obsidian is", [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "Obsidian is a note app." }) } },
     ]);
     // A plain question skips the assess model call. Conversation still uses { body }, not contentRef.
@@ -164,17 +185,34 @@ describe("prepared package is the authoritative inference input (R-04/R-11 Gate 
   it("sends actual tools only to the commander and fits the request at 8192 context", async () => {
     const fixture = setup({ ...DEFAULT_CHAT_SETTINGS, numCtx: 8192 });
     const requests = await fixture.run("List my registered projects", [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       { expect: "commander", reply: { toolCalls: [{ name: "actions.invoke", arguments: { name: "projects.list", args: {} } }] } },
       { expect: "commander", reply: { content: JSON.stringify({ findings: ["none"], receiptIds: [] }) } },
-      { expect: "responder", reply: { content: JSON.stringify({ text: "No projects." }) } },
     ]);
+    expect(requests).toHaveLength(3);
     expect(requests[0]!.body.tools).toBeUndefined();
     expect(requests[1]!.body.tools?.length).toBeGreaterThan(0);
     expect(requests[1]!.body.format).toBeUndefined();
     expect(requests[2]!.body.tools?.length).toBeGreaterThan(0);
-    expect(requests[3]!.label).toBe("responder");
-    expect(requests[3]!.body.tools).toBeUndefined();
+
+    // Completed commander turns present their own result. Exercise the
+    // responder separately to check its wire permissions at the same limit.
+    const responder = captureOllama([
+      { expect: "responder", reply: { content: JSON.stringify({ text: "No projects." }) } },
+    ]);
+    await invokeAgent({
+      prepared: prepareInvocation({ purpose: "responder", value: {
+        status: "completed", findings: ["No projects."], errors: [], uncertainty: false,
+      } }),
+      configured: { ...DEFAULT_CHAT_SETTINGS, numCtx: 8192 },
+      registry: createRegistry([]),
+      context: { actor: "model", threadId: "thread" },
+      gate: createRequestGate(),
+      budget: createTurnBudget({ signal: new AbortController().signal }),
+    });
+    expect(responder.requests).toHaveLength(1);
+    expect(responder.requests[0]!.label).toBe("responder");
+    expect(responder.requests[0]!.body.tools).toBeUndefined();
   });
 
   it("rejects a prepared package whose profile or policy identity disagrees", async () => {

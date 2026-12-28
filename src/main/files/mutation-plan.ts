@@ -10,8 +10,8 @@ type OperationInput = {
   threadId: string;
   sessionId?: string;
 };
-export function reviewOperation(input: OperationInput): OperationReview | OperationReviewFailure {
-  return aloData("operations.review", { operationId: input.operationId }, input.threadId);
+export function reviewOperation(input: OperationInput): Promise<OperationReview | OperationReviewFailure> {
+  return aloDataAsync("operations.review", { operationId: input.operationId }, input.threadId);
 }
 export function abandonPendingPlan(_database: DatabaseSync, operationId: string, threadId?: string): void {
   if (!threadId) throw new Error("Cancellation needs its trusted thread ID.");

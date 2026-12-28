@@ -82,14 +82,8 @@ describe("Stage D contracts — routing, discovery, canonical defaults, and sche
     )).toMatchObject({ kind: "clarify" });
   });
 
-  it("parses IntentHints on globalDecisionSchema and routingOutputSchema", () => {
-    const singleVaultInventory: RoutingInventory = {
-      folders: [gardenVault, desktopFolder],
-      generation: 1,
-      refreshedAt: 1,
-      truncated: false,
-    };
-    const schema = routingOutputSchema({ inventory: singleVaultInventory });
+  it("keeps IntentHints on stored decisions and excludes them from the classifier", () => {
+    const schema = routingOutputSchema(false).outputSchema;
     const parsed = schema.safeParse({
       kind: "new",
       workflowId: "obsidian",
@@ -103,7 +97,7 @@ describe("Stage D contracts — routing, discovery, canonical defaults, and sche
         contentKind: "literal",
       },
     });
-    expect(parsed.success).toBe(true);
+    expect(parsed.success).toBe(false);
     const globalParsed = globalDecisionSchema.safeParse({
       kind: "new",
       workflowId: "conversational",

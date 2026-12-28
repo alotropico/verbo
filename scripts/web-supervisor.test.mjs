@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWebSupervisor, parseWebBaseUrl, parseWindowsNetstat, readOrCreateToken, webTokenPath } from "./web-supervisor.mjs";
 
 function refused() {
@@ -46,6 +46,10 @@ function fakeChild(pid = 1234) {
     },
     on(event, fn) {
       handlers[event] = fn;
+    },
+    exit(code) {
+      this.exitCode = code;
+      handlers.exit?.(code);
     },
   };
 }
@@ -172,6 +176,41 @@ describe("web supervisor", () => {
     const stopResult = await web.stopVerified();
     expect(stopResult.ok).toBe(true);
     expect(child.killed).toBe(true);
+  });
+
+  it("allows the Python service to become ready after the former 20-second cutoff", async () => {
+    let elapsedMs = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => elapsedMs);
+    const child = fakeChild();
+    const web = createWebSupervisor({
+      tokenPath: tokenFile(),
+      pythonReady: true,
+      fetchImpl: async () => elapsedMs < 25_000 ? refused() : compatible(),
+      sleep: async (ms) => { elapsedMs += ms; },
+      spawnImpl: () => child,
+    });
+    try {
+      expect(await web.ensure()).toMatchObject({ mode: "started", child });
+      expect(elapsedMs).toBe(25_000);
+      expect(child.killed).toBe(false);
+    } finally {
+      web.stopOwned();
+      clock.mockRestore();
+    }
+  });
+
+  it("reports an early process exit instead of a readiness timeout", async () => {
+    const child = fakeChild();
+    const web = createWebSupervisor({
+      tokenPath: tokenFile(),
+      pythonReady: true,
+      fetchImpl: async () => refused(),
+      sleep: async () => child.exit(1),
+      spawnImpl: () => child,
+    });
+    const result = await web.ensure();
+    expect(result).toMatchObject({ mode: "unavailable", child: null, pid: null });
+    expect(result.detail).toContain("exited before it was ready (exit code 1)");
   });
 
   it("coalesces concurrent ensure calls into one spawn", async () => {

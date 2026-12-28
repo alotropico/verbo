@@ -1,5 +1,6 @@
 import { Button, Group, Text } from "@mantine/core";
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { notifyChatsDeleted } from "@/lib/notify";
 import { Trash2Icon } from "lucide-react";
 import {
   useCallback,
@@ -174,12 +175,18 @@ export function ChatSelectionBar(): ReactElement | null {
               onConfirm: async () => {
                 if (!ordered.length)
                   throw new Error("Those chats are not saved yet.");
-                for (const id of ordered) {
-                  const item = aui.threads
-                    .getState()
-                    .threadItems.find((thread) => thread.id === id);
-                  if (canDeleteStatus(item?.status))
+                let deleted = 0;
+                try {
+                  for (const id of ordered) {
+                    const item = aui.threads
+                      .getState()
+                      .threadItems.find((thread) => thread.id === id);
+                    if (!canDeleteStatus(item?.status)) continue;
                     await aui.threads.item({ id }).delete();
+                    deleted += 1;
+                  }
+                } finally {
+                  notifyChatsDeleted(deleted);
                 }
                 cancel();
               },

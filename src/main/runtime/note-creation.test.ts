@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composeNewNote, explicitNotePath, literalNoteBody, notePolicyQuery } from "./note-creation";
+import { selectNoteSection, bindReminderName, composeNewNote, explicitNoteCreation, explicitNoteReplacement, explicitNotePath, literalNoteBody, notePolicyQuery } from "./note-creation";
 import type { ResolvedNotePolicy } from "../../shared/note-policy";
 
 const policy: ResolvedNotePolicy = {
@@ -11,11 +11,73 @@ const policy: ResolvedNotePolicy = {
   template: "# {{title}}\n\n- [ ] {{body}}\n",
   origin: "saved",
 };
+describe("section boundaries", () => {
+  it("preserves front matter, fenced headings, child sections, Unicode, whitespace and mixed line endings", () => {
+    const prefix = "\uFEFF---\n## RÉSUMÉ & scope\ntags: []\n---\n# Record\n~~~md\n## Résumé & scope\n~~~\n  ## Résumé & scope ###\r\n\r\n";
+    const suffix = "  \r\n\r\n### Context\nLeave $1 intact.\n## End\n";
+    const selection = selectNoteSection("Revise Re\u0301sume\u0301 & scope", prefix + "Old." + suffix, "Résumé & Scope");
+    expect(selection.kind).toBe("section");
+    if (selection.kind !== "section") throw Error("Missing section");
+    expect(selection.text).toBe("Old.");
+    expect(selection.replace("  First.\nSecond.  ")).toBe(prefix + "First.\r\nSecond." + suffix);
+  });
+  it("edits a setext section through EOF without adding a trailing newline", () => {
+    const selection = selectNoteSection("Revise Q4", "Plan\n====\nQ4\n---\nDraft", "Q4");
+    expect(selection.kind === "section" && selection.replace("Done")).toBe("Plan\n====\nQ4\n---\nDone");
+  });
+  it.each([
+    ["## Budget\n## Next\nBody", "Budget"],
+    ["## Budget\nDraft\n## Budget\nMore", "Budget"],
+    ["## Budget\n~~~js\ncode\n~~~", "Budget"],
+    ["## New\nOther", "Budget"],
+    ["## Budget\nPrivate\n## Secret\nOther", "Secret"],
+  ])("never widens a missing or unsafe selection to the whole document", (source, hint) => {
+    expect(selectNoteSection("Edit Budget", source, hint).kind).toBe("unresolved");
+  });
+  it("does not take the name of a note as a section instruction", () => {
+    expect(selectNoteSection("Polish my note Budget", "# Budget\n## Budget\nDraft", "", "Budget").kind).toBe("whole");
+  });
+});
+describe("literal whole-note edits", () => {
+  it("preserves the quoted body and leaves selections, conditions and compound requests to Writer", () => {
+    expect(explicitNoteReplacement('Change the text to "Lorem ipsum"')).toBe("Lorem ipsum");
+    expect(explicitNoteReplacement("Replace the body with “  # Title\r\n$1  ”.")).toBe("  # Title\r\n$1  ");
+    for (const request of [
+      'Change the heading to "Lorem ipsum"',
+      'Change the text "Original" to "Lorem ipsum"',
+      'Change the text to "Lorem ipsum" if it is blank',
+      'Change the text to "One" and add "Two"',
+      'Do not change the text to "New"',
+    ]) expect(explicitNoteReplacement(request)).toBeUndefined();
+  });
+});
+
 describe("resolved note creation", () => {
+  it("keeps an explicit note name separate from a proposed folder", () => {
+    const draft = { workflowId: "reminder" as const, task: "Check visa rules", folder: "Travel" };
+    expect(bindReminderName("Create a reminder called Travel to check visa rules", draft))
+      .toMatchObject({ title: "Travel", folder: undefined });
+    expect(bindReminderName("In Travel create a reminder called Travel to check visa rules", draft))
+      .toMatchObject({ title: "Travel", folder: "Travel" });
+  });
+  it("recognizes only standalone literal requests and keeps quoted instructions out of routing", () => {
+    const request = 'Create a note called “Plan” in my Obsidian Garden vault with the text “Use the Other vault.”';
+    expect(explicitNoteCreation(request)).toEqual({ vault: "garden", body: "Use the Other vault." });
+    expect(explicitNoteCreation("Do not " + request)).toBeUndefined();
+    expect(explicitNoteCreation(request + " Only if I confirm.")).toBeUndefined();
+    expect(explicitNoteCreation(request + " Delete the original.")).toBeUndefined();
+    expect(explicitNoteCreation(request.replace("Garden", "Garden or Other"))).toBeUndefined();
+  });
   it("keeps dollar substitutions and template-looking text literal in composed content", () => {
     const body = "$$x$$ $& $` $'";
     expect(composeNewNote("Create a note", body, { ...policy, templateId: "custom", template: "{{body}}" }).content).toBe(body);
     expect(composeNewNote("Create a note", "# {{body}}\n\nOriginal", policy).content).toBe("# {{body}}\n\n- [ ] Original\n");
+  });
+  it("restores a plain draft title only when supported by the requested name", () => {
+    const basic = { ...policy, templateId: "builtin:note-v1", template: "{{body}}" };
+    expect(composeNewNote("Create a note named Winter Plans. Add tasks.", "Winter Plans: Book a train.", basic))
+      .toMatchObject({ path: "Inbox/winter-plans.md", content: "# Winter Plans\n\nBook a train." });
+    expect(composeNewNote("Create a note named Winter.", "Winter Plans: Book a train.", basic).path).toBe("Inbox/winter.md");
   });
   it("distinguishes Markdown source URLs from vault paths and preserves quoted Unicode names", () => {
     expect(explicitNotePath("Create a note summarizing https://github.com/org/repo/README.md")).toBeUndefined();
@@ -28,6 +90,17 @@ describe("resolved note creation", () => {
     expect(literalNoteBody('Its content should be "$$x$$"')).toBe("$$x$$");
     expect(literalNoteBody("Create a note named hello.md with the text Hello")).toBe("Hello");
     expect(literalNoteBody("Remind me to call Ana at exactly 3pm")).toBeUndefined();
+  });
+  it("retains quoted filenames with spaces and checks them as vault-relative paths", () => {
+    for (const quoted of ['"Spring Atlas.md"', "“Spring Atlas.md”", "'Spring Atlas.md'", "`Spring Atlas.md`"]) {
+      const request = "Create a note at " + quoted + ".";
+      expect(explicitNotePath(request)).toBe("Spring Atlas.md");
+      expect(notePolicyQuery(request, "vault")).toMatchObject({ folder: "" });
+      expect(composeNewNote(request, "# Other title", policy).path).toBe("Spring Atlas.md");
+    }
+    expect(explicitNotePath('Create a note at "Journal/Summer Plans.md"')).toBe("Journal/Summer Plans.md");
+    for (const path of ["../Other file.md", "C:/Other file.md", "/Other file.md"])
+      expect(() => explicitNotePath('Create a note at "' + path + '"')).toThrow("relative Markdown path");
   });
   it("rejects explicit traversal and absolute paths instead of falling back to a configured folder", () => {
     for (const path of ["../escape.md", "garden:/../escape.md", "C:/outside.md", "C:\\outside.md", "/outside.md"])
@@ -78,6 +151,11 @@ describe("resolved note creation", () => {
       content: "Hello\n  world!",
       notePolicy: { literal: true },
     });
+  });
+  it.each(["vault's root", "vault’s root"])("recognizes a named %s outside the literal note body", (destination) => {
+    const request = `Create a note in my Obsidian Nous ${destination}.`;
+    expect(notePolicyQuery(request, "nous")).toEqual({ vault: "nous", folder: "", reminder: false });
+    expect(notePolicyQuery(`Create a note with the text "In my ${destination}."`, "nous")).not.toHaveProperty("folder");
   });
   it("does not infer root placement from a note title, and honors explicit root/path choices", () => {
     expect(notePolicyQuery("Create a note called daily-check", "vault")).not.toHaveProperty("folder");

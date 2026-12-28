@@ -293,7 +293,7 @@ None. Normalization ensures byte-identical determinism across runs.
     const script: ScriptStep[] = [
       {
         expect: "decision.routing",
-        reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 1 }) },
+        reply: { content: JSON.stringify({ workflowId: "conversational" }) },
       },
       {
         expect: "conversational",
@@ -330,7 +330,7 @@ None. Normalization ensures byte-identical determinism across runs.
     const script: ScriptStep[] = [
       {
         expect: "decision.routing",
-        reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) },
+        reply: { content: JSON.stringify({ workflowId: "commander" }) },
       },
       {
         expect: "commander",
@@ -387,7 +387,7 @@ None. Normalization ensures byte-identical determinism across runs.
     const script: ScriptStep[] = [
       {
         expect: "decision.routing",
-        reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) },
+        reply: { content: JSON.stringify({ workflowId: "commander" }) },
       },
       {
         expect: "commander",
@@ -536,7 +536,7 @@ None. Normalization ensures byte-identical determinism across runs.
   scenario("S5 selected-root", async () => {
     ensureOutputDirs();
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander", targetHint: "garden" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       {
         expect: "commander",
         reply: {
@@ -570,7 +570,8 @@ None. Normalization ensures byte-identical determinism across runs.
     await controller.admitTurn({ ...envelope, text: "List directories in garden" }, (event) => events.push(event)).completion;
     expect(requests.map((request) => request.label)).toEqual(script.map((step) => step.expect));
     expect(remaining()).toBe(0);
-    expect(requests[1].body.messages[0].content).toContain('files.next using {"cursor":page.nextCursor}');
+    expect(JSON.parse(requests[1].body.messages.at(-1)!.content).target).toEqual({ type: "folder", root: "garden:/" });
+    expect(requests[1].body.messages[0].content).not.toContain("files.next");
     const normalize = getNormalizer();
     writeFileSync(
       join(outDir, "packages", "selected-root.md"),
@@ -699,7 +700,7 @@ None. Normalization ensures byte-identical determinism across runs.
   scenario("S7 v2-direct with global and thread role notes", async () => {
     ensureOutputDirs();
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "direct" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "Obsidian is a Markdown note app." }) } },
     ];
@@ -728,8 +729,8 @@ None. Normalization ensures byte-identical determinism across runs.
     await controller.admitTurn({ ...envelope, text: "Explain what Obsidian is" }, (event) => events.push(event)).completion;
     expect(labels(requests)).toEqual(script.map((step) => step.expect));
     expect(remaining()).toBe(0);
-    // Role notes reach each admitted audience exactly once, as data, and never the system instructions.
-    expect(once(bodyOf(requests[0]!), "GLOBAL_NOTE_PREFERS_BRIEF")).toBe(1);
+    // Only workflow steps receive role notes. Classification sees just the request.
+    expect(once(bodyOf(requests[0]!), "GLOBAL_NOTE_PREFERS_BRIEF")).toBe(0);
     expect(once(bodyOf(requests[1]!), "GLOBAL_NOTE_PREFERS_BRIEF")).toBe(1);
     expect(once(bodyOf(requests[2]!), "GLOBAL_NOTE_PREFERS_BRIEF")).toBe(1);
     expect(once(bodyOf(requests[2]!), "THREAD_NOTE_PROJECT_ATLAS")).toBe(1);
@@ -752,7 +753,7 @@ None. Normalization ensures byte-identical determinism across runs.
     expect(saved.ok).toBe(true);
     writeFileSync(join(directory, "note.md"), "Local fact: the vault is blue.");
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "local" }) } },
       {
         expect: "commander",
@@ -800,7 +801,7 @@ None. Normalization ensures byte-identical determinism across runs.
       });
       const { controller, envelope, events } = setup({ resolveWebBinding });
       const script: ScriptStep[] = [
-        { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+        { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
         { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "web" }) } },
         {
           expect: "commander",
@@ -828,7 +829,7 @@ None. Normalization ensures byte-identical determinism across runs.
   scenario("S10 v2-clarify", async () => {
     ensureOutputDirs();
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "clarify" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "Which topic do you want to talk about?" }) } },
     ];
@@ -846,9 +847,9 @@ None. Normalization ensures byte-identical determinism across runs.
     const script: ScriptStep[] = [
       {
         expect: "decision.routing",
-        reply: { content: JSON.stringify({ kind: "new", workflowId: "obsidian", targetHint: "no-such-vault" }) },
+        reply: { content: JSON.stringify({ workflowId: "obsidian", targetHint: "no-such-vault" }) },
       },
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "clarify", question: "Which vault should I use?" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "obsidian" }) } },
     ];
     const { requests, remaining } = captureOllama(script);
     const { controller, envelope, events, inventory } = setup();
@@ -864,11 +865,12 @@ None. Normalization ensures byte-identical determinism across runs.
       directories: [],
       truncated: false,
     });
+    inventory.folders.push({ ...inventory.folders[0]!, id: "vault-office", aliases: ["office"], kind: "obsidian" });
     await controller.admitTurn({ ...envelope, text: "Save a note in my vault" }, (event) => events.push(event)).completion;
     expect(labels(requests)).toEqual(script.map((step) => step.expect));
     expect(remaining()).toBe(0);
-    expect(String(lastUser(requests[1]!).correction)).toContain("Correct the decision contract only");
-    expect(lastUser(requests[0]!)).not.toHaveProperty("correction");
+    expect(requests[1]!.body.messages[0]!.content).toContain("Correct the decision contract only");
+    expect(requests[0]!.body.messages[0]!.content).not.toContain("Correct the decision contract only");
     finish("routing-correction", "routing correction after an unmatched target hint", requests);
   });
 
@@ -898,24 +900,9 @@ None. Normalization ensures byte-identical determinism across runs.
       truncated: false,
     });
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "obsidian", targetHint: "garden" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "obsidian" }) } },
       { expect: "decision.step", reply: { content: JSON.stringify({ kind: "selected", value: "write" }) } },
       { expect: "writer", reply: { content: JSON.stringify({ body: "# Audit\nA note composed by the writer." }) } },
-      {
-        expect: "commander",
-        reply: (body) => {
-          const task = JSON.parse(body.messages.at(-1)!.content) as { contentRef: string };
-          return {
-            toolCalls: [
-              {
-                name: "actions.invoke",
-                arguments: { name: "obsidian.create", args: { vault: "garden", path: "Inbox/Audit.md", contentRef: task.contentRef } },
-              },
-            ],
-          };
-        },
-      },
-      { expect: "responder", reply: { content: JSON.stringify({ text: "Created Inbox/Audit.md in the garden vault." }) } },
     ];
     const { requests, remaining } = captureOllama(script);
     await controller.admitTurn({ ...envelope, text: "Create an Obsidian note garden:/Inbox/Audit.md about audits" }, (event) =>
@@ -926,8 +913,7 @@ None. Normalization ensures byte-identical determinism across runs.
     expect(readFileSync(join(vault, "Inbox", "Audit.md"), "utf8")).toBe("# Audit\nA note composed by the writer.");
     expect(requests[2]!.body.tools).toBeUndefined();
     expect(JSON.stringify(requests[2]!.body.format)).toContain("body");
-    expect(requests[3]!.body.tools?.length).toBeGreaterThan(0);
-    finish("obsidian-native", "native Obsidian write: decision, writer and commander", requests);
+    finish("obsidian-native", "native Obsidian write with a host-bound save", requests);
   });
 
   scenario("S13 responder with original purpose after a continuation", async () => {
@@ -935,7 +921,7 @@ None. Normalization ensures byte-identical determinism across runs.
     const pending = (body: CapturedRequest["body"]): { id: string; revision: number } =>
       (JSON.parse(body.messages.at(-1)!.content) as { pending: { id: string; revision: number }[] }).pending[0]!;
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       { expect: "commander", reply: { toolCalls: [{ name: "actions.invoke", arguments: { name: "environment.platform", args: {} } }] } },
       {
         expect: "commander",
@@ -1063,7 +1049,7 @@ None. Normalization ensures byte-identical determinism across runs.
       truncated: false,
     });
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander", targetHint: "garden" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       {
         expect: "commander",
         reply: {
@@ -1203,7 +1189,7 @@ None. Normalization ensures byte-identical determinism across runs.
     ensureOutputDirs();
     const held: { admission?: ReturnType<ReturnType<typeof setup>["controller"]["admitTurn"]> } = {};
     const script: ScriptStep[] = [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       {
         expect: "commander",
         reply: () => {

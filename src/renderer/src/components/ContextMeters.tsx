@@ -77,7 +77,7 @@ export function ContextMeters({
     "Each message is guessed at about four letters per token, plus a little extra for the message itself.",
     meters.lastInference === null
       ? `No ${audience} request has been measured for this chat in this session.`
-      : `Latest ${audience} request: ${meters.lastInference.status}. Model: ${meters.lastInference.model}. Turn: ${meters.lastInference.turnId ?? "unavailable"}. Invocation: ${meters.lastInference.invocationId}. Request: ${meters.lastInference.requestId}. ${meters.lastInference.promptTokens === undefined ? "Prompt count unavailable." : `Ollama processed ${meters.lastInference.promptTokens} prompt tokens in this single request; this is not a sum across calls.`} That count can differ from the next-reply estimate.`,
+      : `Latest ${audience} request: ${meters.lastInference.status}. Model: ${meters.lastInference.model}. Turn: ${meters.lastInference.turnId ?? "unavailable"}. Invocation: ${meters.lastInference.invocationId}. Request: ${meters.lastInference.requestId}. ${meters.lastInference.promptTokens === undefined ? "Prompt count unavailable." : `This request used ${meters.lastInference.promptTokens} prompt tokens.`} That count can differ from the next-reply estimate.`,
   ].join(" ");
 
   return (

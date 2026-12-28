@@ -1,0 +1,75 @@
+.disc {
+  aspect-ratio: 1;
+  background: var(--background);
+  border-radius: 50%;
+  display: grid;
+  flex: none;
+  inline-size: rem(38px);
+  margin-inline-start: var(--mantine-spacing-xs);
+  overflow: hidden;
+  position: relative;
+
+  &:not(:has(.image))::before {
+    background-blend-mode: soft-light, normal;
+    background-image: var(--shell-grain), radial-gradient(circle at 24% 20%, var(--miniature-paper) 5%, var(--miniature-ink) 75%);
+    background-size: rem(1746px), cover;
+    content: "";
+    inset: 0;
+    position: absolute;
+    transform: rotate(var(--angle));
+  }
+
+  &[aria-haspopup="dialog"] {
+    cursor: zoom-in;
+  }
+
+  &:disabled[aria-busy="true"] {
+    cursor: progress;
+  }
+
+  &:focus-visible {
+    outline: rem(2px) solid var(--ring);
+    outline-offset: rem(2px);
+  }
+
+  &:is(:enabled:hover, :focus-visible, [aria-busy="true"]) .overlay {
+    opacity: 1;
+  }
+}
+
+.image,
+.overlay {
+  block-size: 100%;
+  inline-size: 100%;
+  inset: 0;
+  position: absolute;
+}
+
+.image {
+  object-fit: cover;
+}
+
+.overlay {
+  background: color-mix(in oklab, var(--background) 60%, transparent);
+  color: var(--foreground);
+  display: grid;
+  opacity: 0;
+  place-items: center;
+  transition: opacity var(--duration-fast);
+}
+
+.menu {
+  backdrop-filter: blur(rem(24px));
+  background: var(--surface-raised);
+  border: rem(1px) solid var(--surface-edge);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-floating);
+  color: var(--foreground);
+}
+
+.preview {
+  display: block;
+  inline-size: 100%;
+  max-block-size: 70dvh;
+  object-fit: contain;
+}

@@ -1,6 +1,6 @@
 import { resolve, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { hiddenTestPaths } from "./hidden-test";
+import { hiddenTestPaths, trialTimeout } from "./hidden-test";
 
 const root = resolve(".tmp/scratch/isolated-hidden-fixture");
 const env = {
@@ -11,6 +11,13 @@ const env = {
 };
 
 describe("isolated hidden development launch", () => {
+  it("extends only explicitly opted-in hidden trials", () => {
+    expect(trialTimeout(100, 500, {})).toBe(100);
+    expect(trialTimeout(100, 500, { VERBO_CORRECTNESS_TRIAL: "1" })).toBe(100);
+    expect(trialTimeout(100, 500, env)).toBe(100);
+    expect(trialTimeout(100, 500, { ...env, VERBO_CORRECTNESS_TRIAL: "1" })).toBe(500);
+  });
+
   it("does not enable itself in ordinary application launches", () => {
     expect(hiddenTestPaths({}, false)).toBeUndefined();
     expect(hiddenTestPaths({}, true)).toBeUndefined();

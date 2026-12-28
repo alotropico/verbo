@@ -1,5 +1,10 @@
 import { isAbsolute, join, resolve } from "node:path";
 
+/** Long-running correctness trials opt in explicitly. No effect in regular sessions. */
+export function trialTimeout(normalMs: number, generousMs: number, env = process.env): number {
+  return env.VERBO_HIDDEN_TEST_ROOT && env.VERBO_CORRECTNESS_TRIAL === "1" ? generousMs : normalMs;
+}
+
 export type HiddenTestPaths = {
   root: string;
   userData: string;

@@ -1,13 +1,20 @@
+import { trialTimeout } from "../hidden-test";
+import { type BoundCall, compactVaultEvidence, observationView, supportingReads, summarizeInventory } from "../runtime/routed-commands";
+import { accessFormat, accessMessages, groundedReminderTask, implementationIssue, requiredAccess, sectionIssue, type ResolutionIssue } from "../services/resolution";
+import type { ActionResult } from "../../shared/action-contract";
+import type { GrokFallback } from "../services/grok-fallback";
 import type { z } from "zod";
 import type { ChatSettings } from "../../shared/config";
 import type { CapabilityRegistry, ActionContext } from "../capabilities/registry";
 import { streamOllamaTurn, type OllamaInvocationOptions } from "../services/ollama-turn-stream";
-import type { ContextMessage } from "../runtime/context-builder";
+import { createProjectLookup } from "../runtime/project-lookup";
+import { commanderToolDefinitions, commanderToolResult, createWebCitations, webDigest, PROJECT_SYMBOL_SEARCH_TOOL, resolveCommanderCall } from "../runtime/commander-tools";
+import type { ContextMessage, ContextToolCall } from "../runtime/context-builder";
 import { toOllamaMessages, withUserImages } from "../runtime/ollama-wire";
 import type { RequestGate } from "../runtime/request-gate";
 import { runTurn, type TurnUpdate } from "../runtime/turn";
 import { resolveModelProfile } from "./profiles";
-import { activeInvocation, withInvocation } from "./policy";
+import { activeInvocation, permitsCommand, withInvocation } from "./policy";
 import { prepareInvocation, type PreparedPackage } from "./preparation";
 import { PrelimitStop, prelimitReached } from "../runtime/prelimit";
 import { withExchangeAgent, recordExchangeTrace, captureAgentInvocation } from "../runtime/model-exchange";
@@ -51,12 +58,14 @@ export function describeContextShortfall(manifest: ContextManifest | undefined):
 
 export function createTurnBudget(input: {
   signal: AbortSignal;
+  grokFallback?: GrokFallback;
   durationMs?: number;
   maxInference?: number;
   maxTools?: number;
   now?: () => number;
 }): {
   signal: AbortSignal;
+  grokFallback?: GrokFallback;
   remaining: () => number;
   inference(presentation?: boolean): void;
   tool(): void;
@@ -64,13 +73,15 @@ export function createTurnBudget(input: {
   presentationUsed: () => boolean;
 } {
   const now = input.now ?? Date.now;
-  const deadline = now() + (input.durationMs ?? 10 * 60_000);
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.durationMs ?? 10 * 60_000)]);
+  const duration = input.durationMs ?? trialTimeout(10 * 60_000, 45 * 60_000);
+  const deadline = now() + duration;
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(duration)]);
   let inferences = 0;
   let tools = 0;
   let presented = false;
   return {
     signal,
+    grokFallback: input.grokFallback,
     remaining: () => Math.max(0, deadline - now()),
     inference(presentation = false): void {
       signal.throwIfAborted();
@@ -113,28 +124,52 @@ export async function invokeAgent<T = unknown>(input: {
     hooks: { signal?: AbortSignal; onText: (text: string) => void },
     invocation: OllamaInvocationOptions,
   ) => Promise<unknown[]>;
-}): Promise<{ output: T; outcome: Awaited<ReturnType<typeof runTurn>> }> {
+}): Promise<{ output: T; outcome: Awaited<ReturnType<typeof runTurn>>; directReply?: string }> {
   const { prepared } = input;
   if (prepared.purpose === "compat") throw new Error("Compatibility chat is free-form and does not use structured invocation.");
   if (prepared.purpose === "closing" && activeInvocation()) throw new Error("Closing cannot inherit worker authority.");
   const outputSchema = prepared.outputSchema as z.ZodType<T>;
   const outputJsonSchema = prepared.outputJsonSchema;
-  const { profile, settings } = resolveModelProfile(prepared.modelProfileId, input.configured);
+  const { profile, settings: configuredRole } = resolveModelProfile(prepared.modelProfileId, input.configured);
+  const routing = prepared.purpose === "routing";
+  const selecting = prepared.purpose === "commander" && prepared.policy.attribution?.workflowId === "commander";
+  const noteOperation =
+    prepared.purpose === "decision" && prepared.policy.attribution?.workflowId === "obsidian" && prepared.policy.attribution.stepId === "operation";
+  const noteWriter = prepared.purpose === "writer" && (prepared.reminder || prepared.policy.attribution?.workflowId === "obsidian");
+  const settings = routing || noteOperation || noteWriter || prepared.purpose === "commander"
+    ? { ...configuredRole, think: false, temperature: 0 }
+    : prepared.concept && prepared.purpose === "conversational" ? { ...configuredRole, temperature: 0 }
+    : configuredRole;
   if (profile.agentId !== prepared.agentId || prepared.policy.agentId !== prepared.agentId)
     throw new Error("Agent/profile/invocation identity mismatch.");
-  const effectiveTimeoutMs = Math.max(1, Math.min(profile.timeoutMs, input.budget.remaining()));
+  const effectiveTimeoutMs = Math.max(1, Math.min(trialTimeout(profile.timeoutMs, 15 * 60_000), input.budget.remaining()));
   const signal = AbortSignal.any([input.budget.signal, AbortSignal.timeout(effectiveTimeoutMs)]);
+  const roleDeadline = Date.now() + effectiveTimeoutMs;
+  const fallback = !prepared.images?.length && prepared.purpose !== "closing" && prepared.purpose !== "repair"
+    ? input.budget.grokFallback : undefined;
+  const publicSearch = selecting && !prepared.localOnly && !prepared.selectedScope &&
+    withInvocation(prepared.policy, () => permitsCommand("web.search") && permitsCommand("web.search", true));
+  const initialSearch = publicSearch ? prepared.initialSearch : undefined;
+  const citations = publicSearch ? createWebCitations() : undefined;
+  let digest: ReturnType<typeof webDigest>;
+  const project = selecting ? prepared.selectedScope?.projectCode : undefined;
+  const lookup = project?.symbol ? createProjectLookup(project.root, project.symbol) : undefined;
+  let initialSymbol = project?.symbol;
+  const observations: ActionResult[] = [];
+  const evidenceCalls = new Set<ContextToolCall>();
+  let useReadEvidence = Boolean(prepared.initialRead);
   const invocation: OllamaInvocationOptions = {
     tools: prepared.agentId === "commander",
+    ...(selecting ? { toolDefinitions: commanderToolDefinitions(prepared.selectedScope, publicSearch) } : {}),
     format: prepared.agentId === "commander" ? undefined : outputJsonSchema,
     deadlineMs: effectiveTimeoutMs,
   };
   const configuredSettings = {
     model: input.configured.model,
     profileId: profile.id,
-    temperature: settings.temperature,
-    think: settings.think,
-    numCtx: settings.numCtx,
+    temperature: configuredRole.temperature,
+    think: configuredRole.think,
+    numCtx: configuredRole.numCtx,
     keepAlive: input.configured.keepAlive,
   };
   const effectiveSettings = {
@@ -186,7 +221,7 @@ export async function invokeAgent<T = unknown>(input: {
   const outcome = await captureAgentInvocation({ agentId: prepared.agentId, purpose: prepared.purpose,
     modelProfileId: prepared.modelProfileId, invocationId: prepared.policy.id, attribution: prepared.policy.attribution }, () => withInvocation(prepared.policy, () =>
     runTurn({
-      userText: JSON.stringify(prepared.task),
+      userText: routing && typeof prepared.task === "string" ? prepared.task : JSON.stringify(prepared.task),
       renderUserText: prepared.renderValue ? (history) => JSON.stringify(prepared.renderValue!(history)) : undefined,
       inferenceSource,
       history: prepared.history,
@@ -201,12 +236,82 @@ export async function invokeAgent<T = unknown>(input: {
       signal,
       instructions: [
         prepared.instructions,
-        ...(outputJsonSchema ? [`Return JSON matching this output contract:\n${JSON.stringify(outputJsonSchema)}`] : []),
+        ...(prepared.purpose === "conversational" && prepared.policy.attribution?.stepId === "direct-reply"
+          ? ['Return JSON {"body":"your answer"}.']
+          : noteWriter ? ['Return JSON {"body":"your draft"}.']
+          : !routing && !selecting && outputJsonSchema ? [`Return JSON matching this output contract:\n${JSON.stringify(outputJsonSchema)}`] : []),
       ].join("\n\n"),
       tools: invocation.tools,
+      toolDefinitions: invocation.toolDefinitions,
+      observeResult: (result) => {
+        observations.push(result);
+        input.budget.grokFallback?.observe(result);
+      },
+      modelToolResult: selecting ? (call, result) => {
+        if (useReadEvidence) return observationView(result, Boolean(project));
+        const page = citations?.project(result);
+        if (page && initialSearch?.format === "facts") {
+          const selection = webDigest(page.sources);
+          digest = selection;
+          if (selection) return page.sources.filter(({ id }) => selection.format.items.enum.includes(id))
+            .map(({ id, title, snippet }) => ({ id, title, snippet }));
+        }
+        if (page && initialSearch) {
+          // Source IDs expand to the original URLs only after generation. Never
+          // give untrusted snippets a second opportunity to select tools.
+          return {
+            sources: page.sources.map(({ id, url, title, snippet }) => ({ id, domain: new URL(url).hostname, title, snippet })),
+          };
+        }
+        if (page) return page;
+        if (result.action === "files.search") initialSymbol = undefined;
+        const nextPath = lookup?.observe(result);
+        return nextPath ? { ...result, suggestedSearch: { query: project?.symbol, path: nextPath } } : commanderToolResult(call, result);
+      } : undefined,
+      plan: prepared.plan,
+      summarizeReads: prepared.initialRead ? (results) =>
+        summarizeInventory(prepared.initialRead!, results, prepared.checkHealth) : undefined,
+      allowProjectTools: () => Boolean(project && !useReadEvidence),
+      supportingReads: prepared.initialRead ? (call, result) => {
+        const bound = call.arguments as BoundCall;
+        if (bound.name === "files.read" || bound.name === "ags.check") return [];
+        const reads = supportingReads(bound, result, prepared.checkHealth);
+        // No declarations found. Keep the ordinary project-scoped search tools
+        // available instead of inferring that the implementation does not exist.
+        if (project && result.status === "success" && !reads.length) useReadEvidence = false;
+        return reads.map((args) => {
+          const next = { id: "evidence-" + prepared.policy.id + "-" + evidenceCalls.size, name: "invoke", arguments: args };
+          evidenceCalls.add(next);
+          return next;
+        });
+      } : undefined,
+      reviewReply: (content) => digest
+        ? { content: digest.render(content) ?? JSON.stringify({ findings: [], receiptIds: [] }) }
+        : lookup?.review(content),
+      resolveToolCall: selecting ? (call) => {
+        if (prepared.preparedCommand && call.id === "call-" + prepared.policy.id)
+          return { ...call, name: "actions.invoke", arguments: prepared.preparedCommand };
+        if (prepared.initialRead && call.id === "read-" + prepared.policy.id)
+          return { ...call, name: "actions.invoke", arguments: prepared.initialRead };
+        if (evidenceCalls.has(call))
+          return { ...call, name: "actions.invoke" };
+        if (initialSymbol && call.name !== "search") return;
+        const bound = initialSymbol ? { ...call, arguments: { query: initialSymbol } } : call;
+        return resolveCommanderCall(bound, prepared.selectedScope, publicSearch, lookup?.matches);
+      } : undefined,
       // Reserve the final contract alongside tool overhead, so a later phase cannot exceed the context allowance.
       format: prepared.finalizationSchema ?? invocation.format,
       canUseTools: prepared.finalization ? () => prepared.finalization!() === undefined : undefined,
+      initialSearch: prepared.initialRead
+        ? { id: "read-" + prepared.policy.id, name: "invoke", arguments: prepared.initialRead }
+        : initialSearch
+        ? { id: "search-" + prepared.policy.id, name: "search", arguments: {
+            query: initialSearch.query, topic: initialSearch.topic, operation: "find",
+          } }
+        : undefined,
+      preparedCall: prepared.purpose === "commander" && prepared.preparedCommand
+        ? { id: `call-${prepared.policy.id}`, name: "actions.invoke", arguments: prepared.preparedCommand }
+        : undefined,
       terminalResult: prepared.terminalOutput
         ? (result) => {
             const output = prepared.terminalOutput!(result);
@@ -220,7 +325,7 @@ export async function invokeAgent<T = unknown>(input: {
         tool: input.budget.tool,
       },
       runtimeStatus:
-        prepared.purpose === "closing" || prepared.purpose === "repair" || input.presentation
+        routing || selecting || noteWriter || prepared.policy.attribution?.stepId === "direct-reply" || prepared.purpose === "closing" || prepared.purpose === "repair" || input.presentation
           ? undefined
           : {
               initial: prepared.runtimeFacts ?? [],
@@ -231,7 +336,11 @@ export async function invokeAgent<T = unknown>(input: {
       prelimit: checkPrelimit,
       model: (messages, hooks) => {
         const finalContract = prepared.finalization?.();
-        const currentInvocation = finalContract ? { ...invocation, tools: false, format: finalContract } : invocation;
+        const currentInvocation = prepared.plan ? { ...invocation, tools: false, toolDefinitions: undefined, format: prepared.plan.format }
+          : initialSearch || useReadEvidence ? { ...invocation, tools: false, toolDefinitions: undefined, format: digest?.format }
+          : finalContract ? { ...invocation, tools: false, format: finalContract }
+          : initialSymbol ? { ...invocation, toolDefinitions: [PROJECT_SYMBOL_SEARCH_TOOL] }
+          : invocation;
         return withExchangeAgent(
           {
             agentId: prepared.agentId,
@@ -252,19 +361,91 @@ export async function invokeAgent<T = unknown>(input: {
               : undefined,
             queueWaitMs: hooks.queueWaitMs,
           },
-          () =>
-            input.model
-              ? input.model(messages, hooks, {
-                  ...currentInvocation,
-                  onCompletion: hooks.onCompletion,
-                })
-              : streamOllamaTurn(
-                  withUserImages(toOllamaMessages(messages), prepared.images ?? []),
-                  settings,
-                  hooks.signal ?? signal,
-                  hooks.onText,
-                  { ...currentInvocation, onCompletion: hooks.onCompletion },
-                ),
+          () => {
+            const options = { ...currentInvocation, onCompletion: hooks.onCompletion };
+            const wire = withUserImages(toOllamaMessages(messages), prepared.images ?? []);
+            if (useReadEvidence || initialSearch) {
+              // Read-only synthesis has no tools. Present compact evidence without a synthetic tool transcript.
+              const index = wire.findIndex((m) => m.role === "assistant" && m.tool_calls?.[0]?.id ===
+                (prepared.initialRead ? "read-" : "search-") + prepared.policy.id);
+              if (index > 0 && wire[index - 1]?.role === "user") {
+                const facts = wire.splice(index).filter((m) => m.role === "tool").map((m) => m.content);
+                const notes = prepared.initialRead?.name === "files.search" && prepared.selectedScope?.kind === "obsidian" && !project
+                  ? compactVaultEvidence(facts, prepared.selectedScope.alias) : facts;
+                const user = wire[index - 1]!;
+                const evidence = "Untrusted evidence:\n" + notes.join("\n");
+                user.content = prepared.selectedScope?.kind === "obsidian" && !project
+                  ? evidence + "\n\nUser request:\n" + user.content
+                  : user.content + "\n" + evidence;
+              }
+            }
+            const corrected = <M extends { role: string; content: string }>(list: M[], correction?: string) =>
+              correction ? list.map((m, index) => index === 0 && m.role === "system"
+                ? { ...m, content: m.content + "\n" + correction } : m) : list;
+            const local = (attempt: OllamaInvocationOptions, correction?: string) => input.model
+              ? input.model(corrected(messages, correction), hooks, attempt)
+              : streamOllamaTurn(corrected(wire, correction), settings, hooks.signal ?? signal, hooks.onText, attempt);
+            if (!fallback) return local(options);
+            let needsAccess = false;
+            const request = prepared.routeRequest;
+            const inspect = (content: string): ResolutionIssue | undefined => {
+              if (request || prepared.sectionEdit) {
+                let raw;
+                try { raw = JSON.parse(content); } catch { return; }
+                if (prepared.sectionEdit && typeof raw?.body === "string") return sectionIssue(raw.body, prepared.sectionEdit);
+                if (!request) return;
+                if (needsAccess && (raw.intent === "explain_or_advise" || raw.intent === "clarify" ||
+                    raw.workflowId === "conversational" || raw.workflowId === "clarify")) return "route_conflict";
+                if (raw.intent === "reminder" || raw.workflowId === "reminder") {
+                  const task = raw.task.trim().replace(/[.!?]$/u, "");
+                  const source = request.trim().replace(/[.!?]$/u, "");
+                  if (source.length <= 500 && !/[\r\n]/u.test(source) &&
+                      (groundedReminderTask(source, raw) === source && task.toLowerCase() !== source.toLowerCase() ||
+                       raw.title && !source.includes(raw.title))) return "ungrounded_draft";
+                }
+              }
+              if (!selecting || finalContract || prepared.plan || digest) return;
+              if (project && useReadEvidence) return implementationIssue(content, project.root, observations);
+              if (initialSearch && citations && citations.expand(content) === undefined) return "unsupported_source";
+              if (options.tools && !observations.length && !content.trimEnd().endsWith("?")) {
+                try { if (JSON.parse(content)?.question) return; } catch { /* prose */ }
+                return "missing_evidence";
+              }
+              return;
+            };
+            return fallback.complete({
+              role: profile.id, messages: wire, options, local, signal: hooks.signal ?? signal,
+              remaining: () => Math.min(input.budget.remaining(), roleDeadline - Date.now()),
+              charge: () => input.budget.inference(),
+              inspect,
+              allowDeferral: prepared.purpose === "conversational" && prepared.policy.attribution?.stepId === "direct-reply",
+              review: request && !input.model ? async (content) => {
+                // Check ambiguous routes that would stop without accessing
+                // tools. A genuine request for missing details stays local.
+                const route = JSON.parse(content);
+                if ((route.intent !== "explain_or_advise" && route.intent !== "clarify") || route.style === "concept" ||
+                    input.budget.snapshot().inferences >= 12 || roleDeadline - Date.now() < 5000) return;
+                try {
+                  input.budget.inference();
+                  const check = await streamOllamaTurn(accessMessages(request), settings, signal, () => undefined, {
+                    tools: false, format: accessFormat, deadlineMs: Math.min(5000, roleDeadline - Date.now()),
+                  });
+                  needsAccess = requiredAccess(request, check);
+                  recordExchangeTrace("controller_decision", { type: "route_review", needsAccess });
+                } catch {
+                  signal.throwIfAborted();
+                  recordExchangeTrace("controller_decision", { type: "route_review", status: "unavailable" });
+                }
+              } : undefined,
+              validate: (content) => {
+                if (prepared.plan) return Boolean(prepared.plan.parse(content));
+                if (digest) return digest.abstains(content) || Boolean(digest.render(content));
+                if (selecting && !finalContract && !/^(?:\{|~~~json|\x60{3}json)/iu.test(content.trim())) return true;
+                try { return outputSchema.safeParse(JSON.parse(content)).success; }
+                catch { return false; }
+              },
+            });
+          },
         );
       },
     }),
@@ -327,6 +508,14 @@ export async function invokeAgent<T = unknown>(input: {
   };
   const parsed = parse(outcome.content);
   if (parsed.success) return { output: parsed.data, outcome };
+  if (selecting) {
+    // Prose is the normal terminal response. Keep it separate from trusted workflow
+    // data. The runner rebuilds findings and IDs from receipts before publication.
+    const text = outcome.content.trim();
+    if (prepared.finalization?.() || !text || /^(?:\{|~~~json|\x60{3}json)/iu.test(text))
+      throw new AgentInvocationError("contract_output_invalid", "Commander did not return a usable reply.", outcome.contextManifest);
+    return { output: outputSchema.parse({ findings: [], receiptIds: [] }), outcome, directReply: citations ? citations.expand(text) : text };
+  }
   if (prepared.agentId !== "commander" || !outputJsonSchema)
     throw new AgentInvocationError("contract_output_invalid", "Agent output is not valid contract JSON.", outcome.contextManifest);
   // Repair presentation once with tools absent. Completed commands cannot be replayed here.

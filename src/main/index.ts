@@ -1,5 +1,6 @@
 import { configureRolePrompts } from "./agents/role-prompts";
-import { readRolePrompts } from "./services/settings-store";
+import { loadSettings, readRolePrompts } from "./services/settings-store";
+import { modelGpuPercent, preloadDecisionModel } from "./services/ollama";
 import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import { app, BrowserWindow, dialog, nativeTheme, session, shell } from "electron";
 import { join } from "path";
@@ -21,6 +22,7 @@ import { visualRunnerPaths, type VisualRunnerPaths } from "./runner/paths";
 import { bootstrapVisualRunner } from "./runner/bootstrap";
 import { getVisualRunner } from "./runner/session";
 import { createProjectProcessOwner } from "./platform/project-process-owner";
+import { startAloBridge, stopAloBridge } from "./alo/client";
 import { configureProcessOwner } from "./alo/process-owner-binding";
 import { registerVisualRunnerIpc } from "./runner/ipc";
 import { startApplicationUpdates } from "./updates/bootstrap";
@@ -115,12 +117,21 @@ function createWindow(): void {
     mainWindow?.show();
   });
 
-  mainWindow.webContents.setWindowOpenHandler((details) => {
-    if (visibleRunner) return { action: "deny" };
-    void resolvePublicUrl(details.url)
+  const openLink = (url: string): void => {
+    if (visibleRunner) return;
+    void resolvePublicUrl(url)
       .then((destination) => shell.openExternal(destination.url.href))
       .catch(() => {});
+  };
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openLink(url);
     return { action: "deny" };
+  });
+  // Plain anchors, including markdown without target="_blank", navigate
+  // the current window. Programmatic loadURL/loadFile do not fire this event.
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    event.preventDefault();
+    openLink(url);
   });
 
   registerIpc(mainWindow);
@@ -196,6 +207,7 @@ app.whenReady().then(async () => {
           quitting = true;
         },
         stopProcesses: async () => {
+          await stopAloBridge();
           if (projectProcesses) {
             processShutdown ??= projectProcesses.shutdown().finally(() => {
               processShutdownComplete = true;
@@ -218,6 +230,11 @@ app.whenReady().then(async () => {
     console.warn("Update service could not initialize:", error instanceof Error ? error.message : "Unknown update error");
   }
   createWindow();
+  try {
+    startAloBridge();
+  } catch {
+    console.warn("Alo could not preload. The next request will try to start it.");
+  }
   if (visibleRunner) {
     shutdownServices = bootstrapVisualRunner(visibleRunner);
   } else {
@@ -235,7 +252,25 @@ app.whenReady().then(async () => {
           await services.shutdown();
           return;
         }
-        await services.boot();
+        const ollama = await services.boot();
+        if (!hiddenTest && !quitting) {
+          const warm = async (onFocus: boolean): Promise<void> => {
+            const current = services.snapshot().ollama;
+            if (quitting || current.state !== "ready" || !current.owned || liveTurnIds().length) return;
+            const settings = loadSettings();
+            // Check only on a real return to the app. Do not poll or extend a resident model's idle timer.
+            if (onFocus && (await modelGpuPercent(settings.model)) !== "idle") return;
+            const latest = services.snapshot().ollama;
+            if (quitting || !latest.owned || latest.pid !== current.pid || liveTurnIds().length) return;
+            await preloadDecisionModel(settings).catch(() => {
+              console.warn("Ollama preload failed. The first request will load the model on demand.");
+            });
+          };
+          if (ollama.owned) void warm(false);
+          app.on("browser-window-focus", (_event, window) => {
+            if (window === mainWindow) void warm(true);
+          });
+        }
         if (!hiddenTest && !quitting)
           void voiceBridge()
             .status()
@@ -268,9 +303,9 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
-  if (projectProcesses && !processShutdownComplete) {
+  if (!processShutdownComplete) {
     event.preventDefault();
-    processShutdown ??= projectProcesses.shutdown().finally(() => {
+    processShutdown ??= Promise.all([stopAloBridge(), projectProcesses?.shutdown()]).then(() => {}).finally(() => {
       processShutdownComplete = true;
       app.quit();
     });

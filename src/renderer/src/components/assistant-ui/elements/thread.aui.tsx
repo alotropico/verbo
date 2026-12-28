@@ -70,7 +70,6 @@ import {
   ActionIcon,
   Button,
   Menu,
-  Skeleton,
   Text,
   Tooltip,
 } from "@mantine/core";
@@ -79,27 +78,24 @@ import {
   messageExportJson,
   type ChatExport,
 } from "@shared/chat-export";
+import { attachmentRefSchema } from "@shared/attachments";
 import { USER_ABORT_NOTICE } from "@shared/chat-ipc";
 import { chatPlaceholderTitle } from "@shared/thread-title";
 import { isPendingApprovalResult } from "@shared/tool-result-label";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  ArrowUpRightIcon,
   AudioLinesIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
-  LightbulbIcon,
   MicIcon,
   MoreHorizontalIcon,
-  OrbitIcon,
   PencilIcon,
   PhoneIcon,
   RefreshCwIcon,
-  SparklesIcon,
   SquareIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
@@ -125,6 +121,7 @@ import { useMessageTrace } from "./message-trace";
 import { StoryInspectorDock } from "./story-inspector";
 import { StoryInspectorProvider } from "./story-inspector-context";
 import { ThreadFollowupSuggestions } from "./follow-up-suggestions.aui";
+import { CommandInput } from "./command-input";
 import { MessageTime } from "./message-time";
 import { PendingIndicator } from "./pending-indicator";
 import { SpeechSyncedText } from "./speech-synced-text";
@@ -205,33 +202,14 @@ const isNewChatView = (s: AssistantState): boolean =>
   s.thread.messages.length === 0 &&
   (!s.thread.isLoading || s.threads.isLoading);
 
-// A switched thread that is still fetching its history: skeleton, not welcome.
+const canModifyChat = (s: AssistantState): boolean => !s.threads.archivedThreadIds.includes(s.threads.mainThreadId);
+
+// Keep the welcome page hidden while a conversation loads.
 const isHistoryLoadingView = (s: AssistantState): boolean =>
   s.thread.messages.length === 0 &&
   s.thread.isLoading &&
   !s.thread.isDisabled &&
   !s.threads.isLoading;
-
-const ThreadHistorySkeleton: FC = () => (
-  <div
-    data-slot="aui_thread-history-skeleton"
-    role="status"
-    className={styles.historySkeleton}
-  >
-    <span className={a11y.srOnly}>Loading conversation</span>
-    <Skeleton className={cx(styles.skeletonUser, styles.skeletonUserWide)} />
-    <div className={styles.historySkeletonGroup}>
-      <Skeleton className={cx(styles.skeletonLine, styles.skeletonWide)} />
-      <Skeleton className={cx(styles.skeletonLine, styles.skeletonLong)} />
-      <Skeleton className={cx(styles.skeletonLine, styles.skeletonShort)} />
-    </div>
-    <Skeleton className={cx(styles.skeletonUser, styles.skeletonUserNarrow)} />
-    <div className={styles.historySkeletonGroup}>
-      <Skeleton className={cx(styles.skeletonLine, styles.skeletonLong)} />
-      <Skeleton className={cx(styles.skeletonLine, styles.skeletonMedium)} />
-    </div>
-  </div>
-);
 
 export const Thread: FC<ThreadProps> = ({
   components = EMPTY_COMPONENTS,
@@ -280,8 +258,8 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   autoFocus,
 }) => {
   const { Welcome = ThreadWelcome, Footer } = useContext(ThreadComponentsContext);
-  // The thread pane stays mounted but hidden while Settings is open.
-  const settingsOpened = useContext(SettingsNavigationContext)?.opened ?? false;
+  // The thread pane stays mounted but hidden while browsing another page.
+  const chatHidden = useContext(SettingsNavigationContext)?.chatHidden ?? false;
 
   return (
     <ThreadPrimitive.Root className={cx("aui-root", "aui-thread-root", styles.threadRoot)}>
@@ -292,7 +270,9 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <Welcome />
           </AuiIf>
           <AuiIf condition={isHistoryLoadingView}>
-            <ThreadHistorySkeleton />
+            <div className={styles.historyLoading}>
+              <PendingIndicator label="Loading conversation" />
+            </div>
           </AuiIf>
 
           <ThreadLoadEarlier />
@@ -317,14 +297,11 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
                   <VoiceOrb />
                   <Composer autoFocus={autoFocus} />
                   <div className={styles.composerMeta}>
-                    <ContextMeters paused={settingsOpened} />
+                    <ContextMeters paused={chatHidden} />
                     <ComposerChatMenu />
                   </div>
                 </div>
-                <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
-                  <ThreadSuggestions />
-                </AuiIf>
-              </>
+               </>
             )}
           </ThreadPrimitive.ViewportFooter>
         </div>
@@ -338,7 +315,7 @@ const ThreadMessage: FC = () => {
   const { AssistantMessage: AssistantMessageComponent = AssistantMessage } =
     useContext(ThreadComponentsContext);
   const role = useAuiState((s) => s.message.role);
-  const isEditing = useAuiState((s) => s.message.composer.isEditing);
+  const isEditing = useAuiState((s) => canModifyChat(s) && s.message.composer.isEditing);
   const isSpoken = useAuiState((s) => s.message.metadata.modality === "voice");
 
   if (isEditing) return <EditComposer />;
@@ -535,6 +512,7 @@ const ThreadLoadEarlier: FC = () => {
               variant="subtle"
               size="compact-sm"
               radius="xl"
+              loading={loading}
               data-slot="aui_thread-load-earlier"
               className={cx(
                 "aui-thread-load-earlier",
@@ -543,9 +521,7 @@ const ThreadLoadEarlier: FC = () => {
             />
           }
         >
-          <span className={loading ? "shimmer" : undefined}>
-            {loading ? "Loading earlier messages" : "Load earlier messages"}
-          </span>
+          Load earlier messages
         </ThreadPrimitive.LoadEarlier>
       )}
     </div>
@@ -719,6 +695,7 @@ const pickWelcomePart = (parts: readonly WelcomePart[]): WelcomePart =>
   parts[Math.floor(Math.random() * parts.length)] ?? parts[0]!;
 
 const ThreadWelcome: FC = () => {
+  const aui = useAui();
   const [verb] = useState(() => pickWelcomePart(WELCOME_VERBS));
   const [modifier] = useState(() => pickWelcomePart(WELCOME_MODIFIERS));
   const [line, setLine] = useState<string | null>(null);
@@ -726,21 +703,31 @@ const ThreadWelcome: FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    void window.verbo.ollama
-      .welcomeLine({ verb: verb.word, modifier: modifier.word })
-      .then((next) => {
-        if (!cancelled && next) setLine(next);
-      })
-      .catch(() => {
-        // Dots stop when the main process cannot reach Ollama.
-      })
-      .finally(() => {
-        if (!cancelled) setLinePending(false);
-      });
+    // Leave a short idle window for composing. Even a cancelled greeting
+    // can occupy the model while the first foreground prompt is queued.
+    const timer = window.setTimeout(() => {
+      const composer = aui.composer().getState();
+      if (composer.text.trim() || composer.attachments.length) {
+        setLinePending(false);
+        return;
+      }
+      void window.verbo.ollama
+        .welcomeLine({ verb: verb.word, modifier: modifier.word })
+        .then((next) => {
+          if (!cancelled && next) setLine(next);
+        })
+        .catch(() => {
+          // Leave the greeting empty when Ollama is unavailable.
+        })
+        .finally(() => {
+          if (!cancelled) setLinePending(false);
+        });
+    }, 1200);
     return () => {
+      window.clearTimeout(timer);
       cancelled = true;
     };
-  }, [verb, modifier]);
+  }, [aui, verb, modifier]);
 
   return (
     <div className={cx("aui-thread-welcome-root", styles.welcomeRoot)}>
@@ -766,64 +753,6 @@ const ThreadWelcome: FC = () => {
     </div>
   );
 };
-
-const ThreadSuggestions: FC = () => {
-  return (
-    <div
-      className={cx(
-        "aui-thread-welcome-suggestions",
-        styles.welcomeSuggestions,
-      )}
-    >
-      {STARTER_PROMPTS.map(({ title, prompt, intent, Icon }) => (
-        <ThreadPrimitive.Suggestion
-          key={intent}
-          prompt={prompt}
-          send={false}
-          render={
-            <Button
-              variant="subtle"
-              radius="xl"
-              className={styles.starterButton}
-              data-intent={intent}
-            />
-          }
-        >
-          <Icon size={14} className={styles.starterIcon} aria-hidden="true" />
-          {title}
-          <ArrowUpRightIcon
-            size={12}
-            className={styles.starterArrow}
-            aria-hidden="true"
-          />
-        </ThreadPrimitive.Suggestion>
-      ))}
-    </div>
-  );
-};
-
-const STARTER_PROMPTS = [
-  {
-    title: "Explore an idea",
-    prompt: "Help me explore an idea. Start by asking me what I have in mind.",
-    intent: "explore",
-    Icon: LightbulbIcon,
-  },
-  {
-    title: "Create something",
-    prompt:
-      "I want to create something original. Ask me what I want to make, then help me find an unexpected direction.",
-    intent: "create",
-    Icon: SparklesIcon,
-  },
-  {
-    title: "Challenge a belief",
-    prompt:
-      "Help me challenge a belief. Ask me what I believe, then offer the strongest thoughtful counterargument.",
-    intent: "challenge",
-    Icon: OrbitIcon,
-  },
-] as const;
 
 type VisibleChatMessage = {
   id: string;
@@ -945,15 +874,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
             {editing.attachmentRefs.map((ref) => ref.name).join(", ")}
           </Text>
         ) : null}
-        <ComposerPrimitive.Input
-          placeholder="What's on your mind?"
-          className={cx("aui-composer-input", styles.composerInput)}
-          rows={1}
-          autoFocus={autoFocus}
-          enterKeyHint="send"
-          aria-label="Message input"
-          onKeyDown={command.onKeyDown}
-        />
+        <CommandInput autoFocus={autoFocus} onKeyDown={command.onKeyDown} />
         <ComposerAction
           canSend={command.canSend}
           onSend={command.sendOrCommand}
@@ -1150,6 +1071,36 @@ const DefaultToolGroup: FC<
   );
 };
 
+function ReturnedImage() {
+  const imageId = useAuiState((state) => {
+    for (const part of state.message.content) {
+      if (part.type !== "tool-call" || part.toolName !== "media.rotate") continue;
+      const result = part.result as { status?: string; data?: { attachment?: unknown } } | undefined;
+      if (result?.status !== "success") continue;
+      const parsed = attachmentRefSchema.safeParse(result.data?.attachment);
+      if (parsed.success && parsed.data.mediaType.startsWith("image/")) return parsed.data.id;
+    }
+    return undefined;
+  });
+  if (!imageId) return null;
+  return <ImagePreview key={imageId} id={imageId} />;
+}
+
+function ImagePreview({ id }: { id: string }) {
+  const [src, setSrc] = useState<string | null>();
+  useEffect(() => {
+    let active = true;
+    void window.verbo.attachments.preview(id).then(
+      (result) => { if (active) setSrc(result.ok ? result.dataUrl : null); },
+      () => { if (active) setSrc(null); },
+    );
+    return () => { active = false; };
+  }, [id]);
+  if (src === undefined) return <PendingIndicator label="Loading image preview" />;
+  if (!src) return <Text size="sm" c="dimmed">Image preview unavailable.</Text>;
+  return <img className={styles.returnedImage} src={src} alt="Rotated image" onError={() => setSrc(null)} />;
+}
+
 const AssistantMessage: FC = () => {
   const {
     ToolFallback: ToolFallbackComponent = ToolFallback,
@@ -1293,6 +1244,7 @@ const AssistantMessage: FC = () => {
             }}
           </MessagePrimitive.GroupedParts>
         </ApprovalRequests>
+        <ReturnedImage />
         <MessageError />
         {ready ? <TouchedFiles /> : null}
         {status === "running" && !trace ? (
@@ -1395,7 +1347,7 @@ const AssistantActionBar: FC = () => {
     >
       <MessageTime />
       <MessageCopyButton className={styles.compactAction} />
-      <AuiIf condition={(s) => s.thread.capabilities.feedback}>
+      <AuiIf condition={(s) => canModifyChat(s) && s.thread.capabilities.feedback}>
         <ActionBarPrimitive.FeedbackPositive
           render={<TooltipIconButton tooltip="Helpful" className={cx(styles.feedbackButton, styles.compactAction)} />}
         >
@@ -1407,9 +1359,11 @@ const AssistantActionBar: FC = () => {
           <ThumbsDownIcon size={14} />
         </ActionBarPrimitive.FeedbackNegative>
       </AuiIf>
-      <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Refresh" className={styles.compactAction} />}>
-        <RefreshCwIcon size={14} />
-      </ActionBarPrimitive.Reload>
+      <AuiIf condition={canModifyChat}>
+        <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Refresh" className={styles.compactAction} />}>
+          <RefreshCwIcon size={14} />
+        </ActionBarPrimitive.Reload>
+      </AuiIf>
       <ActionBarMorePrimitive.Root>
         <ActionBarMorePrimitive.Trigger
           render={<TooltipIconButton tooltip="More" className={cx(styles.moreTrigger, styles.compactAction)} />}
@@ -1551,16 +1505,18 @@ const UserActionBar: FC = () => {
     >
       <MessageTime />
       <MessageCopyButton className={styles.compactAction} />
-      <ActionBarPrimitive.Edit
-        render={
-          <TooltipIconButton
-            tooltip="Edit"
-            className={cx("aui-user-action-edit", styles.compactAction)}
-          />
-        }
-      >
-        <PencilIcon size={14} />
-      </ActionBarPrimitive.Edit>
+      <AuiIf condition={canModifyChat}>
+        <ActionBarPrimitive.Edit
+          render={
+            <TooltipIconButton
+              tooltip="Edit"
+              className={cx("aui-user-action-edit", styles.compactAction)}
+            />
+          }
+        >
+          <PencilIcon size={14} />
+        </ActionBarPrimitive.Edit>
+      </AuiIf>
     </ActionBarPrimitive.Root>
   );
 };

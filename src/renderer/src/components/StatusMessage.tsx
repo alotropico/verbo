@@ -1,3 +1,4 @@
+import { Loader } from "@mantine/core";
 import { cx } from "@/lib/cx";
 import {
   CircleAlertIcon,
@@ -11,7 +12,7 @@ import styles from "./StatusMessage.module.css";
 
 export type StatusTone = "error" | "warning" | "success" | "info";
 export type StatusSize = "xs" | "sm" | "md";
-export type StatusDisplay = "plain" | "outline";
+export type StatusDisplay = "plain" | "outline" | "padded" | "loading";
 
 export type StatusFeedback = {
   text: string;
@@ -64,8 +65,13 @@ export function StatusMessage({
         className,
       )}
       role={announced}
+      aria-busy={display === "loading" || undefined}
     >
-      <Icon aria-hidden className={styles.icon} size={ICON_SIZE[size]} />
+      {display === "loading" ? (
+        <Loader aria-hidden className={styles.icon} size={ICON_SIZE[size]} color="currentColor" />
+      ) : (
+        <Icon aria-hidden className={styles.icon} size={ICON_SIZE[size]} />
+      )}
       <span className={styles.body}>
         {children}
         {action}

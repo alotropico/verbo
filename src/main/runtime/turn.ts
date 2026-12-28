@@ -12,6 +12,7 @@ import {
   type ContextMessage,
   type ContextToolCall,
   type ContextToolMessage,
+  type WireOptions,
 } from "./context-builder";
 import { USER_ABORT_NOTICE } from "../../shared/chat-ipc";
 import { backendNoticeSchema, type BackendNotice } from "../../shared/backend-notice";
@@ -75,9 +76,12 @@ type ModelHooks = {
 
 type Model = (messages: ContextMessage[], hooks: ModelHooks) => Promise<unknown[]>;
 
-function toolKey(registry: CapabilityRegistry, name: string, args: unknown): string {
+async function toolKey(registry: CapabilityRegistry, name: string, args: unknown, signal?: AbortSignal): Promise<string> {
   if (name === "actions.invoke" && isRecord(args) && typeof args.name === "string") {
-    const normalized = registry.normalize?.(args.name, isRecord(args.args) ? args.args : {}) ?? { name: args.name, args: args.args ?? {} };
+    const parameters = isRecord(args.args) ? args.args : {};
+    const normalized = registry.normalizeAsync
+      ? await registry.normalizeAsync(args.name, parameters, signal)
+      : registry.normalize?.(args.name, parameters) ?? { name: args.name, args: args.args ?? {} };
     return `${name}:${stableCommandJson(normalized)}`;
   }
   if (name === "capabilities.list") return `${name}:${stableCommandJson(canonicalListArguments(args))}`;
@@ -123,7 +127,7 @@ function assignedCall(call: AggregatedToolCall, rounds: number): ContextToolCall
   };
 }
 
-export async function runTurn(input: {
+export async function runTurn(input: WireOptions & {
   userText: string;
   history: ContextMessage[];
   numCtx: number;
@@ -136,12 +140,22 @@ export async function runTurn(input: {
   onUpdate?: (update: TurnUpdate) => void;
   awaitDecision?: (result: ActionResult, call: ContextToolCall) => Promise<ActionResult>;
   instructions?: string;
+  /** A single host-bound call uses the ordinary dispatch and approval path with no model round. */
+  preparedCall?: ContextToolCall;
+  /** A proposed first read still goes through normal resolution, budgets and dispatch. */
+  initialSearch?: ContextToolCall;
+  /** An empty host probe can hand control back to a scoped source lookup. */
+  allowProjectTools?: () => boolean;
+  plan?: import("./command-plan").CommandPlan;
+  summarizeReads?: (results: readonly ActionResult[]) => string | undefined;
+  supportingReads?: (call: ContextToolCall, result: ActionResult) => ContextToolCall[];
+  observeResult?: (result: ActionResult) => void;
   terminalResult?: (result: ActionResult) => string | undefined;
-  tools?: boolean;
+  reviewReply?: (content: string) => { feedback: string } | { content: string } | undefined;
+  modelToolResult?: (call: ContextToolCall, result: ActionResult) => unknown;
+  resolveToolCall?: (call: ContextToolCall) => ContextToolCall | undefined;
   /** A trusted dialogue phase can narrow dispatch even when the turn began with tools. */
   canUseTools?: () => boolean;
-  /** Structured-output contract sent as the wire `format`; counted in every fit decision. */
-  format?: Record<string, unknown>;
   inferenceSource?: InferenceSource;
   renderUserText?: (history: readonly ContextMessage[]) => string;
   budget?: { inference: () => void; tool: () => void };
@@ -149,7 +163,7 @@ export async function runTurn(input: {
   prelimit?: (counts: { rounds: number; toolRequests: number; queued?: boolean }) => boolean;
 }): Promise<TurnOutcome> {
   const registry = input.registry ?? createProductionRegistry();
-  const budget = Math.floor(input.numCtx * 0.75) - wireOverheadTokens({ tools: input.tools, format: input.format });
+  const budget = Math.floor(input.numCtx * 0.75) - wireOverheadTokens(input);
   const built = buildTurnContext({
     history: input.history,
     userText: input.userText,
@@ -157,6 +171,7 @@ export async function runTurn(input: {
     toolEvents: [],
     numCtx: input.numCtx,
     tools: input.tools,
+    toolDefinitions: input.toolDefinitions,
     ...(input.format ? { format: input.format } : {}),
     ...(input.memory ? { memory: input.memory } : {}),
     ...(input.instructions ? { instructions: input.instructions } : {}),
@@ -288,6 +303,32 @@ export async function runTurn(input: {
     return contextTokens(messages) <= budget;
   };
 
+  const initialCall = input.preparedCall ?? input.initialSearch;
+  if (initialCall) {
+    if (input.signal?.aborted) return finish("cancelled", "", USER_ABORT_NOTICE);
+    if (atPrelimit()) return closeEarly();
+    const settled = await dispatchCalls([initialCall]);
+    if (settled) return settled;
+    if (input.initialSearch && results[0] && input.supportingReads) {
+      // Only host-bound evidence calls can refine the query. Each level
+      // still pays the ordinary tool, cancellation and context budgets.
+      let calls = [initialCall];
+      for (let depth = 0; depth < 4; depth++) {
+        const batch = results.slice(-calls.length);
+        if (batch.length !== calls.length) break;
+        const reads: ContextToolCall[] = [];
+        for (const [i, call] of calls.entries()) reads.push(...input.supportingReads(call, batch[i]!));
+        if (!reads.length) break;
+        const stopped = await dispatchCalls(reads);
+        if (stopped) return stopped;
+        calls = reads;
+      }
+    }
+    const summary = input.initialSearch && input.summarizeReads?.(results);
+    if (summary) return finish("completed", summary);
+    if (input.preparedCall) return finish("failed", "", results.at(-1)?.summary ?? "The prepared command did not settle.");
+  }
+
   while (rounds < DEFAULT_TURN_LIMITS.maxRounds) {
     if (input.signal?.aborted) {
       return finish("cancelled", "", USER_ABORT_NOTICE);
@@ -335,17 +376,44 @@ export async function runTurn(input: {
     if (!aggregated.done || aggregated.malformed > 0) {
       return finish("failed", "", silentReply(aggregated));
     }
-    if (aggregated.toolCalls.length === 0) {
-      if (aggregated.content.trim()) wrote = true;
-      if (aggregated.content) {
-        input.onUpdate?.({ type: "text", text: aggregated.content });
+    if (input.plan) {
+      const proposal = !aggregated.toolCalls.length && input.plan.parse(aggregated.content);
+      if (!proposal) return finish("failed", "", "The proposed arguments did not match the request.");
+      if ("question" in proposal) return finish("completed", proposal.question);
+      for (const [index, command] of proposal.calls.entries()) {
+        const stopped = await dispatchCalls([{ id: "plan-" + rounds + "-" + index, name: "invoke", arguments: command }]);
+        if (stopped) return stopped;
+        if (results.at(-1)?.status !== "success") break;
       }
-      return finish("completed", aggregated.content, wrote ? undefined : silentReply(aggregated));
+      // The host rebuilds the report from the dispatched commands and their receipts.
+      return finish("completed", JSON.stringify({ findings: [], receiptIds: [] }));
+    }
+    if (aggregated.toolCalls.length === 0) {
+      const review = input.reviewReply?.(aggregated.content);
+      if (review && "feedback" in review) {
+        messages.push({ role: "user", content: review.feedback });
+        fitMessages();
+        if (contextTokens(messages) > budget) return finish("capacity", "", "The source lookup exceeded its context budget.");
+        continue;
+      }
+      const content = review?.content ?? aggregated.content;
+      if (content.trim()) wrote = true;
+      if (content) input.onUpdate?.({ type: "text", text: content });
+      return finish("completed", content, wrote ? undefined : silentReply(aggregated));
     }
 
-    const toolCalls = aggregated.toolCalls.map((call) => assignedCall(call, rounds));
-    if (input.tools === false || input.canUseTools?.() === false)
+    const settled = await dispatchCalls(aggregated.toolCalls.map((call) => assignedCall(call, rounds)));
+    if (settled) return settled;
+  }
+
+  return finish("limit", "", "The turn reached the round limit.");
+
+  async function dispatchCalls(modelCalls: ContextToolCall[]): Promise<TurnOutcome | undefined> {
+    if ((input.initialSearch && rounds > 0 && !input.allowProjectTools?.()) || input.tools === false || input.canUseTools?.() === false)
       return finish("failed", "", "A tool-free invocation returned forbidden tool output.");
+    // Keep submitted arguments for rejected calls without letting them reach the registry.
+    const resolvedCalls = modelCalls.map((call) => input.resolveToolCall ? input.resolveToolCall(call) : call);
+    const toolCalls = modelCalls.map((call, index) => resolvedCalls[index] ?? call);
     input.onUpdate?.({
       type: "assistant_tools",
       content: "",
@@ -354,7 +422,7 @@ export async function runTurn(input: {
     messages.push({
       role: "assistant",
       content: "",
-      toolCalls,
+      toolCalls: modelCalls,
     });
 
     const pushTool = (
@@ -362,17 +430,21 @@ export async function runTurn(input: {
       result: ActionResult,
       timing?: { startedAt?: number; finishedAt?: number; durationMs?: number; guard?: GuardEvidence },
     ): boolean => {
+      input.observeResult?.(result);
       results.push(result);
+      const modelCall = modelCalls[toolCalls.indexOf(call)] ?? call;
+      const view = input.modelToolResult?.(modelCall, result) ?? result;
+      const content = JSON.stringify(result);
       const toolMessage: ContextToolMessage = {
         role: "tool",
-        toolName: call.name || "tool",
-        content: JSON.stringify(result),
+        toolName: modelCall.name || "tool",
+        content: view === result ? content : JSON.stringify(view),
       };
       messages.push(toolMessage);
       input.onUpdate?.({
         type: "tool_result",
-        toolName: toolMessage.toolName,
-        content: toolMessage.content,
+        toolName: call.name || "tool",
+        content,
         result,
         call,
         ...(timing?.startedAt !== undefined ? { startedAt: timing.startedAt } : {}),
@@ -421,7 +493,18 @@ export async function runTurn(input: {
         settleRemaining(index, "Execution is closing before its hard limit; this call was not attempted.");
         return closeEarly();
       }
-      const key = toolKey(registry, call.name, call.arguments);
+      const resolvedCall = resolvedCalls[index];
+      // Host-bound reads have fixed command IDs and typed arguments. Compare
+      // these locally. The durable ledger and owner still canonicalize every
+      // dispatch, and free-form tool calls still require catalog resolution.
+      const key = input.preparedCall
+        ? call.id
+        : !resolvedCall
+          ? `unresolved:${call.name}:${stableCommandJson(call.arguments)}`
+          : input.initialSearch
+            ? `${resolvedCall.name}:${stableCommandJson(resolvedCall.arguments)}`
+            : await toolKey(registry, resolvedCall.name, resolvedCall.arguments, input.signal);
+      if (input.signal?.aborted) return finish("cancelled", "", USER_ABORT_NOTICE);
       // Invalidate observed reads after a successful effect, without extra catalog subprocesses.
       // Mutation replay identities remain unchanged.
       if (
@@ -507,7 +590,7 @@ export async function runTurn(input: {
       try {
         input.budget?.tool();
         result =
-          call.name && isRecord(call.arguments)
+          resolvedCall && call.name && isRecord(call.arguments)
             ? await dispatchModelTool(registry, call.name, call.arguments, {
                 ...input.context,
                 toolCallId: call.id,
@@ -538,6 +621,7 @@ export async function runTurn(input: {
         );
       }
       if (result.status === "requires_confirmation") {
+        input.observeResult?.(result);
         input.onUpdate?.({
           type: "approval",
           toolName: call.name || "tool",
@@ -593,9 +677,8 @@ export async function runTurn(input: {
         return finish("completed", terminal);
       }
     }
+    return undefined;
   }
-
-  return finish("limit", "", "The turn reached the round limit.");
 }
 
 /** Removes the oldest history message and any tool messages that belong to it; returns how many were removed. */

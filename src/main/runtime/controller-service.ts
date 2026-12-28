@@ -17,6 +17,7 @@ import {
   ollamaChatBody,
   streamOllamaTurn,
 } from "../services/ollama-turn-stream";
+import { GrokFallback } from "../services/grok-fallback";
 import { loadSettings } from "../services/settings-store";
 import { resolveApproval, waitForApproval } from "./approval-wait";
 import { createTurnController, type TurnWork } from "./controller";
@@ -30,7 +31,6 @@ import { noteLiveOperation } from "./turn-session";
 import { liveTurnIds } from "./turn-session";
 import { loadDiagnosticSettings } from "../services/diagnostic-settings";
 import { runWorkflowTurn } from "./workflow-runner";
-import { routingInventoryForDatabase } from "../files/routing-inventory";
 import { createWorkflowExecutionStore } from "../db/workflow-executions";
 import { readGuidanceAssignments } from "../agents/guidance";
 import { prepareInvocation, readCompatibilityCatalog } from "../agents/preparation";
@@ -169,12 +169,17 @@ const runWork: TurnWork = async ({
   }
   const settings = loadSettings();
   if (process.env.VERBO_WORKFLOW_V1 !== "0") {
-    const resolveWebBinding = productionWebBindingResolver(app.getAppPath());
+    const resolveWebBinding = process.env.VERBO_HIDDEN_TEST_ROOT && process.env.VERBO_TRIAL_LOCAL_SOURCES === "1"
+      ? undefined : productionWebBindingResolver(app.getAppPath());
     const assets = createAssetStore(
       database,
       join(app.getPath("userData"), "attachments"),
     );
     return runWorkflowTurn({
+      grokFallback: settings.grokFallback && !runner && !envelope.attachmentIds.length
+        ? new GrokFallback(() => loadSettings().grokFallback === true, undefined,
+            (family) => persist("model_fallback", { family }))
+        : undefined,
       envelope,
       signal,
       emit,
@@ -185,7 +190,6 @@ const runWork: TurnWork = async ({
       assets,
       registry,
       gate: ollamaRequestGate,
-      inventory: routingInventoryForDatabase(database).get(),
       awaitDecision: awaitApproval,
       resolveWebBinding,
       guidance: readGuidanceAssignments(

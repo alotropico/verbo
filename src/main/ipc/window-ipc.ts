@@ -23,6 +23,9 @@ export function registerWindowIpc(mainWindow: BrowserWindow): void {
     if (!isTrusted(event)) throw new Error("Untrusted window IPC sender");
     return getState();
   };
+  const reload = (event: IpcMainEvent): void => {
+    if (isTrusted(event)) mainWindow.reload();
+  };
   const minimize = (event: IpcMainEvent): void => {
     if (isTrusted(event)) mainWindow.minimize();
   };
@@ -47,6 +50,7 @@ export function registerWindowIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle(IPC_CHANNELS.clipboardWrite, writeClipboard);
   ipcMain.handle(IPC_CHANNELS.windowState, readState);
+  ipcMain.on(IPC_CHANNELS.windowReload, reload);
   ipcMain.on(IPC_CHANNELS.windowMinimize, minimize);
   ipcMain.on(IPC_CHANNELS.windowToggleMaximize, toggleMaximize);
   ipcMain.on(IPC_CHANNELS.windowClose, close);
@@ -56,6 +60,7 @@ export function registerWindowIpc(mainWindow: BrowserWindow): void {
   mainWindow.once("closed", () => {
     ipcMain.removeHandler(IPC_CHANNELS.windowState);
     ipcMain.removeHandler(IPC_CHANNELS.clipboardWrite);
+    ipcMain.removeListener(IPC_CHANNELS.windowReload, reload);
     ipcMain.removeListener(IPC_CHANNELS.windowMinimize, minimize);
     ipcMain.removeListener(IPC_CHANNELS.windowToggleMaximize, toggleMaximize);
     ipcMain.removeListener(IPC_CHANNELS.windowClose, close);

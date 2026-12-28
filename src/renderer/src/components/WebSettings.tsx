@@ -252,6 +252,17 @@ function LoadedWebSettings({ initialSettings }: { initialSettings: WebSettings }
         {enabledEngines.length === 1 ? <p className={styles.warningNote}>At least one search engine must remain enabled.</p> : null}
       </SettingsSection>
 
+      <SettingsSection title="Published research" description="If the selected engines find no usable sources for a scientific question, send the public query to Crossref to look for journal articles.">
+        <Switch
+          label="Use Crossref as a last fallback"
+          checked={draft.crossrefFallback ?? false}
+          onChange={(event) => {
+            const checked = event.currentTarget.checked;
+            updateDraft((prev) => ({ ...prev, crossrefFallback: checked }));
+          }}
+        />
+      </SettingsSection>
+
       <SettingsSection title="Search parameters" description="Configure pagination size, snippet length, and query timeouts.">
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
           <SettingsSlider

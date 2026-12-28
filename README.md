@@ -17,6 +17,10 @@ Verbo is a local AI chat app for exploring ideas, making things, and questioning
 - **Copy and export:** copy an answer or code block, or export an assistant message as Markdown from its action menu.
 - **A persistent composer:** the input stays available while a reply, tool round, or approval is in progress. A control returns you to the latest messages.
 
+Under **Settings → Model**, turn off **Automatically generate chat images** to stop automatic generation, including active and queued automatic jobs. Manual generation and previews stay available. Verbo requests four steps per image without changing Alo’s own default.
+
+When automatic generation is enabled, Verbo waits for the first completed reply and asks Alo to illustrate the chat title locally and saves the miniature with the chat. The prompt asks for a single bold silhouette. Chats cycle through 18 high-contrast color pairs in creation order. The textured disc and Alo’s prompt share the same pair, even after a rename or regeneration. Common tasks use familiar objects such as a wrench for repairs. Click a sidebar image to see the full square in a dialog. Right-click it and choose **Regenerate miniature** to replace it using the current title. Left-click a textured disc to generate its first image directly, or right-click it for the **Generate miniature** menu. Older images open at their saved resolution. New generations keep the 512 × 512 original. On Windows, Verbo generates one miniature at a time across profiles in the same session. The worker runs on CPU at below-normal priority with a 15% CPU cap, leaving the GPU free for chat. If the local model is unavailable, check it with `alo image-generation status`. A failed retry keeps the previous image.
+
 Titles are generated locally from the first user message using the selected Ollama model. Title generation uses a separate, non-streaming request with thinking disabled and a short timeout. If it fails or produces an unusable title, the conversation keeps its fallback `Chat …` title.
 
 Each turn freezes its instructions, settings, and always-on memory, then keeps about a quarter of the context window free. The latest user message, open tool or approval state, and the newest history come first. Older messages stay in SQLite when they are left out of a request. Meters show a character estimate and the last Ollama prompt count when a turn reported one.
@@ -24,6 +28,22 @@ Each turn freezes its instructions, settings, and always-on memory, then keeps a
 The model can call four tools: `capabilities.list`, `capabilities.search`, `capabilities.describe`, and `actions.invoke`. They discover and run the same registered commands as human routes. The backend withholds model text until a tool-free response completes and all commands or approvals settle. Tool receipts are stored with the turn.
 
 The main Controller saves a canonical final response before releasing the queue. A storage failure shows **Retry saving response**; recovery saves the frozen result without rerunning models or commands, including after restart. Versioned workflows handle conversation, commands and Obsidian notes by default; `VERBO_WORKFLOW_V1=0` selects the compatibility worker. Obsidian's explicit command wrappers expose qualified read/create/move/rename operations, with installation-specific activation and normal permissions/approvals. Full edit and system-trash equivalence remain unsupported. See [turn lifecycle and workflows](docs/turn-runtime.md).
+
+### Optional Grok recovery
+
+**Settings → Model → Use Grok if Ollama fails** is off by default. Enabling it authorizes automatic text transfer to Grok. The current role's prompt may contain private conversation history, notes, source code and tool results. Keep this off for sensitive work. The size and credential filters are best-effort checks. Verbo excludes turns with new attachments and calls containing images.
+
+Verbo uses the signed-in Grok CLI at `~/.grok/bin/grok` (`grok.exe` on Windows) with Grok 4.7 at low effort. It checks authentication, extension isolation and the subscription before sending text. It skips the request if usage is at least 75%, paid overages are possible or the checks fail. No xAI API key is needed.
+
+Ollama goes first. Eligible calls get a 20-second local window. A timeout, provider failure, unusable reply or another tool proposal after two recoverable tool errors can trigger Grok. For a direct conversational reply, Ollama can explicitly defer a reasoning problem. Missing evidence or user input is a reason to report a limitation or ask a question.
+
+Verbo checks ambiguous offline and clarification routes locally. A conflict requires a quoted part of the request that calls for external state or an action. Other checks cover reminder text, section boundaries, source references and answers without tool evidence. When a check fails, Ollama gets one correction per turn before Grok is considered. The correction runs before dispatch. Grok receives the original role and a short diagnostic. Its proposal must pass the same checks.
+
+Each Grok attempt has up to 50 seconds within the existing role deadline, with at most three attempts per user turn. Each generation counts against the shared inference budget. The next round starts locally again.
+
+Grok can return an answer, decline an incompatible task or propose one function call. Its native tools are disabled. Verbo retains the role, history, command permissions, approval rules and receipts. An approval request, denial or observed change stops further fallback for that turn. A plausible but incorrect local answer or routing decision can still pass validation. Check the model exchanges for `grok-4.7` and `fallbackReason`.
+
+The automated tests use a fake provider by default. Set `VERBO_TEST_GROK_LIVE=1` only when running the Grok service tests with a signed-in subscription to include the live synthetic prompts.
 
 ### Conversation history
 

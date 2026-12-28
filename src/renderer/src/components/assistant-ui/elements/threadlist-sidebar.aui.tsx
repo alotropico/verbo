@@ -2,6 +2,7 @@ import { useAui } from "@assistant-ui/react";
 import { ActionIcon, UnstyledButton } from "@mantine/core";
 import type { ReactElement } from "react";
 import { ThreadList } from "@/components/assistant-ui/elements/thread-list.aui";
+import { useSettingsResource } from "@/hooks/use-settings-resource";
 import { cx } from "@/lib/cx";
 import { VerboMark } from "@/components/VerboMark";
 import { useSettingsNavigation } from "@/components/settings-navigation-context";
@@ -14,7 +15,8 @@ export function ThreadListSidebar({
   onToggle: () => void;
 }): ReactElement {
   const aui = useAui();
-  const { showChat } = useSettingsNavigation();
+  const { recordChat } = useSettingsNavigation();
+  const { data: version } = useSettingsResource("app/version", async () => (await window.verbo.updates.snapshot()).version);
 
   return (
     <>
@@ -23,7 +25,7 @@ export function ThreadListSidebar({
           className={styles.identity}
           aria-label="New chat"
           onClick={() => {
-            showChat();
+            recordChat(null);
             aui.threads().switchToNewThread();
           }}
         >
@@ -32,6 +34,11 @@ export function ThreadListSidebar({
             verbo<span className={styles.brandDot}>.</span>
           </span>
         </UnstyledButton>
+        {version && (
+          <span className={styles.version} title={version}>
+            v{version}
+          </span>
+        )}
         <ActionIcon
           variant="transparent"
           aria-label="Toggle Sidebar"

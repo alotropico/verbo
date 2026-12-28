@@ -63,6 +63,11 @@ type VerboApi = {
   };
   window: WindowControlsApi;
   storage: {
+    metadata: (threadId: string) => Promise<import("../shared/token-usage").ChatMetadata>;
+    stats: (days: import("../shared/chat-stats").StatsRange) => Promise<import("../shared/chat-stats").ChatStats>;
+    readMiniature: (threadId: string, size?: "thumbnail" | "original") => Promise<import("../shared/storage-ipc").ThreadMiniature>;
+    generateMiniature: (threadId: string) => Promise<boolean>;
+    onMiniatureChanged: (listener: (threadId: string) => void) => () => void;
     list: () => Promise<{ threads: RemoteThreadMetadata[] }>;
     initialize: (localId: string) => Promise<{ remoteId: string; externalId?: string }>;
     rename: (remoteId: string, title: string) => Promise<void>;
@@ -71,6 +76,7 @@ type VerboApi = {
     delete: (remoteId: string) => Promise<void>;
     fetch: (remoteId: string) => Promise<RemoteThreadMetadata>;
     generateTitle: (payload: { threadId: string; messages: { role: "user" | "assistant"; content: string }[] }) => Promise<string>;
+    sentHistory: () => Promise<string[]>,
     loadMessages: (threadId: string) => Promise<{
       messages: { message: unknown; parentId: string | null }[];
       headId: string | null;
@@ -86,6 +92,7 @@ type VerboApi = {
           models: string[];
           configuredModel: string;
           modelInstalled: boolean;
+          gpuPercent?: number | "idle";
         }
       | { ok: false; error: string; models?: string[] }
     >;

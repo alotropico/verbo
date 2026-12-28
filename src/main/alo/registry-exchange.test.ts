@@ -11,10 +11,12 @@ vi.mock("./client", () => ({
   aloCallSync: (input: { method: string; args?: { name: string; args: unknown } }): unknown =>
     input.method === "settings.read"
       ? { metadata: [], nodes: [], defaults: [], entries: [] }
-      : input.args!.name === "platform"
+      : { ok: true, name: input.args!.name, args: input.args!.args, kind: "read" },
+  aloCall: async (input: { method: string; args?: { name: string; args: unknown } }): Promise<unknown> => {
+    if (input.method === "catalog")
+      return input.args!.name === "platform"
         ? { ok: true, name: "environment.platform", args: { detail: false }, kind: "read" }
-        : { ok: true, name: input.args!.name, args: input.args!.args, kind: "read" },
-  aloCall: async (input: unknown): Promise<unknown> => {
+        : { ok: true, name: input.args!.name, args: input.args!.args, kind: "read" };
     bridge.calls.push(input);
     if (bridge.fail) throw new Error("Fixture bridge failure");
     return { action: "environment.platform", status: "success", summary: "Windows", data: { platform: "win32" } };

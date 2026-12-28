@@ -31,6 +31,7 @@ type WindowFixture = {
       send: Mock<(channel: string, state: WindowState) => void>;
     };
     isMaximized: () => boolean;
+    reload: Mock<() => void>;
     minimize: Mock<() => void>;
     maximize: Mock<() => void>;
     unmaximize: Mock<() => void>;
@@ -50,6 +51,7 @@ function createWindow(): WindowFixture {
       send: vi.fn<(channel: string, state: WindowState) => void>(),
     },
     isMaximized: () => maximized,
+    reload: vi.fn(),
     minimize: vi.fn(),
     maximize: vi.fn(() => {
       maximized = true;
@@ -86,13 +88,15 @@ function createWindow(): WindowFixture {
 describe("window controls IPC", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("minimizes, toggles maximize/restore, and closes the owning window", () => {
+  it("reloads, minimizes, toggles maximize/restore, and closes the owning window", () => {
     const { window, command, read } = createWindow();
     expect(read()).toEqual({
       nativeControls: process.platform === "darwin",
       maximized: false,
     });
+    command(IPC_CHANNELS.windowReload);
     command(IPC_CHANNELS.windowMinimize);
+    expect(window.reload).toHaveBeenCalledTimes(1);
     expect(window.minimize).toHaveBeenCalledTimes(1);
     command(IPC_CHANNELS.windowToggleMaximize);
     expect(read().maximized).toBe(true);
@@ -146,10 +150,12 @@ describe("window controls IPC", () => {
     ] as unknown as IpcMainEvent[];
     for (const event of untrusted) {
       expect(() => read(event)).toThrow("Untrusted window IPC sender");
+      command(IPC_CHANNELS.windowReload, event);
       command(IPC_CHANNELS.windowMinimize, event);
       command(IPC_CHANNELS.windowToggleMaximize, event);
       command(IPC_CHANNELS.windowClose, event);
     }
+    expect(window.reload.mock.calls.length).toBe(0);
     expect(window.minimize.mock.calls.length).toBe(0);
     expect(window.maximize.mock.calls.length).toBe(0);
     expect(window.close.mock.calls.length).toBe(0);

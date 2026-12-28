@@ -1,23 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { PERMANENT_MODEL_TOOLS } from "../../shared/model-tools";
+import { COMMANDER_INSTRUCTIONS } from "../../shared/role-prompt-text/commander";
 import { commanderWorkflow } from "../workflows/definitions/commander";
 import { resolveCTS } from "./cts";
 import { withInvocation, permitsCommand } from "./policy";
 
 describe("step CTS", () => {
-  it("assembles the command boundary and workflow-owned project guidance", () => {
+  it("keeps command-specific guidance out of standalone Commander selection", () => {
     const step = commanderWorkflow.steps[0];
     if (step.type !== "agent") throw new Error("Commander step must be an agent.");
     const cts = resolveCTS({
       invocationId: "project-inventory",
+      attribution: {
+        executionId: "12a218d9-d432-4b7b-92cc-006fe1a204eb",
+        stepRunId: "3635f523-fb06-4643-9c62-53f66d1ec349",
+        workflowId: commanderWorkflow.id,
+        definitionVersion: commanderWorkflow.version,
+        stepId: step.id,
+      },
       agentId: "commander",
       ceiling: { modules: ["projects", "files"], actions: [] },
       step: step.context,
       sources: [],
     });
-    expect(cts.instructions).toContain(`The only model tool names are ${PERMANENT_MODEL_TOOLS.join(", ")}`);
-    expect(cts.instructions).toContain('actions.invoke with {"name":"projects.list","args":{}}');
-    expect(cts.instructions).toContain("do not ask whether to inspect or open one");
+    expect(cts.instructions).toBe(COMMANDER_INSTRUCTIONS);
+    expect(cts.instructions).not.toContain("projects.list");
+    expect(cts.policy.allowed.modules).toEqual(["files", "projects"]);
   });
 
   it("replaces configurable context without dropping host policy or raising ceilings", () => {

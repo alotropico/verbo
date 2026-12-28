@@ -111,6 +111,31 @@ describe("independent diagnostic lifecycle", () => {
       db.close();
     }
   });
+  it("keeps other history when an oversized capture fits only in compact form", () => {
+    const db = fixture();
+    try {
+      writeDiagnostic(db, { ...identity, turnId: "older" }, "model_exchange", exchange("keep"));
+      writeDiagnostic(db, identity, "model_exchange", { ...exchange(), response: ["x".repeat(4000)] }, {
+        settings: { retentionDays: 7, maxBytes: 1000 },
+      });
+      expect(db.prepare("SELECT 1 FROM turn_events WHERE turn_id='older'").get()).toBeTruthy();
+      expect(diagnosticUsage(db).payloadBytes).toBeLessThanOrEqual(1000);
+    } finally { db.close(); }
+  });
+
+  it("evicts expired turns first when an older turn still has recent activity", () => {
+    const db = fixture();
+    try {
+      const insert = db.prepare("INSERT INTO turn_events(id,thread_id,message_id,turn_id,seq,kind,payload_json,created_at) VALUES(?,'chat','reply',?,0,'exchange_trace','1234567890',?)");
+      const now = Date.now();
+      const day = 86_400_000;
+      insert.run("start", "long", now - 9 * day);
+      insert.run("end", "long", now);
+      insert.run("expired", "short", now - 8 * day);
+      expect(sweepDiagnostics(db, { now, settings: { retentionDays: 7, maxBytes: 20 } })).toMatchObject({ deletedRows: 1, payloadBytes: 20 });
+    } finally { db.close(); }
+  });
+
   it("keeps payload accounting exact across replacement, rollback and deletion", () => {
     const db = fixture();
     try {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { RoutingInventory, FolderCard } from "../files/routing-inventory";
 import {
+  groundedReminderTask,
   bindFolderDecision,
   bindVaultRouting,
   bindWebRouting,
@@ -117,6 +118,14 @@ const desktopInventory: RoutingInventory = {
   truncated: false,
 };
 describe("listed directory destinations", () => {
+  it("binds explicit locations locally without treating topics as locations", () => {
+    const decision = { kind: "new", workflowId: "commander" } as const;
+    expect(bindFolderDecision(decision, "List directories in desktop", desktopInventory)).toMatchObject({ targetHint: desktop.id });
+    expect(bindFolderDecision(decision, "Read garden:/note.md", desktopInventory)).toMatchObject({ targetHint: garden.id });
+    expect(bindFolderDecision(decision, "List desktop features", desktopInventory)).toEqual(decision);
+    expect(bindFolderDecision(decision, "Count projects in the vault", inventory)).toMatchObject({ kind: "clarify" });
+  });
+
   it("binds a subdirectory hint to the parent folder", () => {
     expect(
       bindFolderDecision(
@@ -186,6 +195,14 @@ describe("listed directory destinations", () => {
     });
     const decide = (hint: string, projects: Parameters<typeof bindFolderDecision>[3]): ReturnType<typeof bindFolderDecision> =>
       bindFolderDecision({ kind: "new", workflowId: "commander", targetHint: hint }, "What projects do you know of ATM?", desktopInventory, projects);
+
+    it("clarifies an unavailable named project before a source lookup can reach public search", () => {
+      for (const name of ["Nolink", "Missing"]) {
+        const request = "In my " + name + " project, find where dispatch is implemented.";
+        expect(bindFolderDecision({ kind: "new", workflowId: "commander" }, request, desktopInventory, { projection: projection() }))
+          .toMatchObject({ kind: "clarify", question: expect.stringContaining(name) });
+      }
+    });
 
     it("drops an invented hint (shorthand such as ATM) when discovery is complete, instead of inventing a folder target", () => {
       expect(decide("ATM", { projection: projection() })).toEqual({ kind: "new", workflowId: "commander" });
@@ -294,5 +311,17 @@ describe("web availability routing and state qualification", () => {
         ),
       ).toEqual({ kind: "new", workflowId: "conversational" });
     }
+  });
+});
+
+describe("reminder wording", () => {
+  const draft = { workflowId: "reminder" as const, task: "Rotate keys" };
+  it("keeps the proposed verb form for a complete task", () => {
+    expect(groundedReminderTask("Remember rotating keys", draft)).toBe("Rotate keys");
+  });
+  it("retains missing timing and ignores invented labels", () => {
+    expect(groundedReminderTask("Remember rotating keys tomorrow", draft)).toBe("Remember rotating keys tomorrow");
+    expect(groundedReminderTask("Remind me to rotate keys tomorrow.", draft)).toBe("rotate keys tomorrow");
+    expect(groundedReminderTask("Renew membership next week", draft)).toBe("Renew membership next week");
   });
 });

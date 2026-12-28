@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { ChatSettings } from "../../shared/config";
+import { inferenceRoles, type ChatSettings } from "../../shared/config";
 import type { WelcomeLineRequest } from "../../shared/storage-ipc";
 import { completeOllamaChat } from "./ollama";
+import { subscribeTurnEvents } from "../runtime/turn-session";
 import { ollamaRequestGate } from "../runtime/ollama-gate";
 import { BACKGROUND_REQUEST_PRIORITY } from "../runtime/request-gate";
 import { inferenceMeasurements } from "../runtime/prompt-eval";
@@ -108,10 +109,17 @@ export async function generateWelcomeLine(
   subject: WelcomeLineRequest,
   settings: ChatSettings,
 ): Promise<string> {
+  // The welcome line is no longer visible when a foreground turn starts.
+  // Cancel both queued and in-flight work, including any rewrite.
+  const cancelled = new AbortController();
+  const unsubscribe = subscribeTurnEvents((_id, event) => {
+    if (event.type === "turn_identity") cancelled.abort();
+  });
   try {
-    settings = { ...settings, think: false };
+    // The welcome line and first turn should share one resident model.
+    settings = { ...settings, think: false, numCtx: inferenceRoles(settings).decision!.numCtx };
     const invocationId = randomUUID();
-    const signal = AbortSignal.timeout(60_000);
+    const signal = AbortSignal.any([cancelled.signal, AbortSignal.timeout(60_000)]);
     const first = await requestWelcomeLine(
       welcomeLinePrompt(subject),
       settings,
@@ -130,5 +138,7 @@ export async function generateWelcomeLine(
       : "";
   } catch {
     return "";
+  } finally {
+    unsubscribe();
   }
 }

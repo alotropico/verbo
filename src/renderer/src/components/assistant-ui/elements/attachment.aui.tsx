@@ -44,22 +44,23 @@ type AttachmentPreviewProps = {
 };
 
 const AttachmentPreview: FC<AttachmentPreviewProps> = ({ src, name }) => {
-  const [isLoaded, setIsLoaded] = useState(false);
+  const [loading, setLoading] = useState(true);
   return (
-    <img
-      src={src}
-      alt={`Preview of ${name}`}
-      className={cx(
-        styles.previewImage,
-        isLoaded
-          ? cx("aui-attachment-preview-image-loaded", styles.previewImageLoaded)
-          : cx(
-              "aui-attachment-preview-image-loading",
-              styles.previewImageLoading,
-            ),
-      )}
-      onLoad={() => setIsLoaded(true)}
-    />
+    <>
+      {loading && <PendingIndicator label="Loading preview" />}
+      <img
+        src={src}
+        alt={`Preview of ${name}`}
+        className={cx(
+          styles.previewImage,
+          loading
+            ? cx("aui-attachment-preview-image-loading", styles.previewImageLoading)
+            : cx("aui-attachment-preview-image-loaded", styles.previewImageLoaded),
+        )}
+        onLoad={() => setLoading(false)}
+        onError={() => setLoading(false)}
+      />
+    </>
   );
 };
 
@@ -88,7 +89,7 @@ const AttachmentPreviewDialog: FC<AttachmentPreviewDialogProps> = ({
       title={<span className={a11y.srOnly}>Preview {name}</span>}
       classNames={{ body: styles.previewWrap }}
     >
-      <AttachmentPreview src={src} name={name} />
+      <AttachmentPreview key={src} src={src} name={name} />
     </Modal>
   );
 };

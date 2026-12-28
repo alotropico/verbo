@@ -61,13 +61,6 @@
   position: absolute;
 }
 
-.loadingIcon {
-  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-  color: var(--muted-foreground);
-  height: rem(32px);
-  width: rem(32px);
-}
-
 .errorPanel {
   align-items: center;
   background: color-mix(in oklab, var(--muted) 50%, transparent);
@@ -224,13 +217,6 @@
   padding: var(--mantine-spacing-md);
 }
 
-.spinner {
-  animation: spin 1s linear infinite;
-  color: var(--muted-foreground);
-  height: rem(32px);
-  width: rem(32px);
-}
-
 .filterError {
   align-items: center;
   background: color-mix(in oklab, var(--muted) 50%, transparent);
@@ -271,10 +257,6 @@
 .actionIcon {
   height: rem(16px);
   width: rem(16px);
-}
-
-.actionIconSpin {
-  animation: spin 1s linear infinite;
 }
 
 .cancelledOpacity {

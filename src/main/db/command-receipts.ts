@@ -1,4 +1,4 @@
-import { aloData } from "../alo/data-client";
+import { aloDataAsync } from "../alo/data-client";
 
 import type { DatabaseSync } from "node:sqlite";
 
@@ -9,6 +9,6 @@ export function readCommandReceipt(
   id: string,
   threadId: string,
   offset = 0,
-): CommandReceipt | null {
-  return aloData("receipts.read", { receiptId: id, offset }, threadId);
+): Promise<CommandReceipt | null> {
+  return aloDataAsync("receipts.read", { receiptId: id, offset }, threadId);
 }

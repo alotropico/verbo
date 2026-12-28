@@ -16,6 +16,11 @@ export type OllamaWireMessage = {
   }>;
 };
 
+export type OllamaTool = {
+  type: "function";
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+};
+
 const toolParameters: Record<
   (typeof PERMANENT_MODEL_TOOLS)[number],
   { description: string; parameters: Record<string, unknown> }

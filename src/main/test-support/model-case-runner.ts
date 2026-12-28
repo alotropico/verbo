@@ -24,13 +24,14 @@ import type { ChatEvent } from "../../shared/chat-ipc";
 import type { ChatSettings } from "../../shared/config";
 import type { ActionResult } from "../../shared/action-contract";
 import type { ModelCase } from "../acceptance/model-cases";
-import { aloCallSync } from "../alo/client";
+import { aloCallSync, startAloBridge, stopAloBridge } from "../alo/client";
 import { settleAloApproval } from "../alo/data-client";
 import { createCaseEnv, type CaseEnv } from "../capabilities/coverage-cases";
 import { loadThreadHistory } from "../db/history";
 import { createWorkflowExecutionStore } from "../db/workflow-executions";
 import { createAssetStore } from "../files/asset-store";
-import { routingInventoryForDatabase } from "../files/routing-inventory";
+import { ollamaRequestGate } from "../runtime/ollama-gate";
+import { generateInitialThreadTitle } from "../services/thread-title";
 import { createRequestGate } from "../runtime/request-gate";
 import { createTurnController } from "../runtime/controller";
 import { createTurnDispatcher } from "../runtime/turn-dispatcher";
@@ -90,6 +91,12 @@ export async function runModelCase(
   options: {
     configured: ChatSettings;
     directory?: string;
+    /** Match desktop preload, but count process startup inside the measured interval. */
+    preloadAlo?: boolean;
+    /** Race desktop title generation against admission on the shared foreground queue. */
+    inspectTitle?: (title: string) => void;
+    /** Observe a completed fixture turn before cleanup, excluding profile and vault setup. */
+    inspectTurn?: (vault: string, elapsedMs: number, events: readonly ChatEvent[]) => void;
     followUp?: string;
     environment?: Parameters<typeof runWorkflowTurn>[0]["environment"];
     webFixture?: Parameters<CaseEnv["webHost"]>[0];
@@ -210,11 +217,11 @@ export async function runModelCase(
     }
 
     const roots = [env.scopeDir, env.vaultDir, env.projectDir];
-    const before = roots.map(snapshot);
+    let before = roots.map(snapshot);
     const launchLines = (): number =>
       existsSync(env.marker) ? readFileSync(env.marker, "utf8").trim().split("\n").filter(Boolean).length : 0;
     const assets = createAssetStore(env.database, join(env.directory, "assets"));
-    const gate = createRequestGate();
+    const gate = options.inspectTitle ? ollamaRequestGate : createRequestGate();
     const controller = createTurnController({
       database: env.database,
       dispatcher: createTurnDispatcher(env.database),
@@ -228,7 +235,6 @@ export async function runModelCase(
           assets,
           registry: env.registry,
           gate,
-          inventory: routingInventoryForDatabase(env.database).refresh(),
           resolveWebBinding,
           awaitDecision: async (result: ActionResult): Promise<ActionResult> => {
             approvals += 1;
@@ -246,10 +252,17 @@ export async function runModelCase(
       text: string,
       extra: { branchAnchor?: string; userMessageId: string; assistantMessageId: string },
     ): Promise<void> => {
+      const submitted = performance.now();
+      const title = options.inspectTitle && !extra.branchAnchor
+        ? generateInitialThreadTitle("coverage-thread", [{ role: "user", content: text }], options.configured)
+        : undefined;
+      if (options.preloadAlo) startAloBridge();
       await controller.admitTurn(
         { threadId: "coverage-thread", source: "typed", admission: "immediate", text, attachmentIds: [], ...extra },
         (event) => events.push(event),
       ).completion;
+      if (modelCase.fixture.vault) options.inspectTurn?.(env.vaultDir, performance.now() - submitted, events);
+      if (title) options.inspectTitle?.(await title);
     };
     await send(modelCase.request, { userMessageId: "user-one", assistantMessageId: "assistant-one" });
     const store = createWorkflowExecutionStore(env.database);
@@ -257,6 +270,8 @@ export async function runModelCase(
     let answeredQuestion: string | undefined;
     let continuation: ModelCaseResult["continuation"];
     if (options.followUp && execution?.status === "completed") {
+      // Approval for the next turn must compare against the last completed turn.
+      before = roots.map(snapshot);
       await send(options.followUp, { branchAnchor: "assistant-one", userMessageId: "user-two", assistantMessageId: "assistant-two" });
       execution = store.list("coverage-thread")[0];
     } else if (modelCase.behaviorClass === "continuation" || options.followUp) {
@@ -394,6 +409,7 @@ export async function runModelCase(
   } finally {
     try {
       await Promise.all(hosts.map((host) => host.stop()));
+      if (options.preloadAlo) await stopAloBridge();
       await env.dispose();
     } finally {
       globalThis.fetch = originalFetch;

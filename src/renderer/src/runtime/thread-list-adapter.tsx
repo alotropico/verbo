@@ -7,7 +7,7 @@ import { useThreadAdapters } from "./thread-adapters";
 import { ThreadAdaptersProvider } from "./ThreadAdaptersProvider";
 
 function toRemoteThread(thread: StoredThread): {
-  custom?: { messageCount: number };
+  custom?: Pick<StoredThread, "messageCount" | "replyStatus" | "fallbackFamily">;
   externalId?: string;
   lastMessageAt?: Date;
   remoteId: string;
@@ -26,7 +26,7 @@ function toRemoteThread(thread: StoredThread): {
       : { lastMessageAt: new Date(thread.lastMessageAt) }),
     ...(thread.messageCount === undefined
       ? {}
-      : { custom: { messageCount: thread.messageCount } }),
+      : { custom: { messageCount: thread.messageCount, replyStatus: thread.replyStatus, fallbackFamily: thread.fallbackFamily } }),
   };
 }
 

@@ -16,6 +16,37 @@
   overflow: hidden;
 }
 
+.searchRow {
+  align-items: center;
+  display: flex;
+  gap: rem(6px);
+}
+
+.history {
+  display: flex;
+  gap: rem(2px);
+}
+
+.historyButton {
+  color: var(--muted-foreground);
+}
+
+.historyButton:disabled {
+  background: transparent;
+  color: var(--muted-foreground);
+  opacity: 0.4;
+}
+
+.historyButton:hover:not(:disabled) {
+  background: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+}
+
+.searchWrap {
+  flex: 1;
+  min-width: 0;
+}
+
 .searchClear {
   color: var(--muted-foreground);
   cursor: pointer;
@@ -59,6 +90,36 @@
   padding-block-end: var(--mantine-spacing-md);
 }
 
+.divider {
+  border: 0;
+  border-block-start: rem(1px) solid var(--sidebar-border);
+  margin: rem(8px);
+}
+
+.tools {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tool {
+  color: var(--muted-foreground);
+  height: rem(40px);
+  width: 100%;
+
+  &[aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.55;
+    transform: none;
+  }
+
+  &:hover:not([aria-disabled="true"]),
+  &[aria-pressed="true"] {
+    background: var(--sidebar-accent);
+    color: var(--sidebar-accent-foreground);
+  }
+}
+
 .newWrap {
   flex-shrink: 0;
 }
@@ -92,22 +153,10 @@
   white-space: nowrap;
 }
 
-.skeletonRoot {
-  display: flex;
-  flex-direction: column;
-  gap: rem(2px);
-}
-
-.skeletonRow {
-  align-items: center;
-  display: flex;
-  min-height: rem(38px);
-  padding-inline: var(--mantine-spacing-xs);
-}
-
-.skeletonBar {
-  height: rem(14px);
-  width: 100%;
+.listLoading {
+  display: grid;
+  padding-block: var(--mantine-spacing-md);
+  place-items: center;
 }
 
 .itemRoot {
@@ -138,7 +187,8 @@
   color: var(--foreground);
 }
 
-.itemRoot[data-active] .itemTitle {
+.itemRoot[data-active] .itemTitle,
+.itemRoot[data-active] .renameWrap {
   font-weight: 600;
 }
 
@@ -174,7 +224,7 @@
 .itemRoot:hover .trigger,
 .itemRoot:has(:focus-visible) .trigger,
 .itemRoot:has([data-state="open"]) .trigger,
-.itemRoot[data-running] .trigger {
+.itemRoot .editing {
   padding-inline-end: rem(36px);
 }
 
@@ -187,13 +237,6 @@
   box-shadow: 0 0 0 rem(1px) color-mix(in oklab, var(--ring) 50%, transparent);
 }
 
-.runningSlot {
-  align-items: center;
-  display: inline-flex;
-  justify-content: center;
-  pointer-events: none;
-}
-
 .itemBody {
   display: flex;
   flex: 1;
@@ -202,7 +245,26 @@
   min-width: 0;
 }
 
+.replyIcon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 rem(12px);
+  height: rem(12px);
+}
+
+.itemMeta[data-reply-status="warning"] .replyIcon { color: var(--warning); }
+.itemMeta[data-reply-status="error"] .replyIcon { color: var(--destructive); }
+
+.metaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .itemMeta {
+  display: flex;
+  align-items: center;
+  gap: rem(4px);
   color: color-mix(in oklab, var(--muted-foreground) 72%, transparent);
   font-size: rem(10px);
   font-weight: 400;
@@ -219,16 +281,21 @@
   white-space: nowrap;
 }
 
+/* The editor occupies exactly the same line box as the title. */
 .renameWrap {
-  flex: 1;
+  height: 1lh;
   min-width: 0;
 }
 
-.renameInput {
-  height: rem(28px);
-  min-width: 0;
-  padding-inline-start: var(--mantine-spacing-xs);
-  padding-inline-end: rem(36px);
+.renameWrap .renameInput {
+  border: 0;
+  border-radius: 0;
+  box-shadow: inset 0 -rem(1px) var(--ring);
+  color: inherit;
+  font: inherit;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
 }
 
 .moreTrigger {
@@ -247,22 +314,6 @@
 .itemRoot[data-active] .moreTrigger,
 .moreTrigger[data-state="open"] {
   opacity: 1;
-}
-
-.itemRoot[data-running] .moreTrigger {
-  opacity: 1;
-}
-
-.itemRoot[data-running] .moreIcon {
-  display: none;
-}
-
-.itemRoot[data-running]:is(:hover, :has(:focus-visible), :has([aria-expanded="true"])) .moreIcon {
-  display: block;
-}
-
-.itemRoot:is(:hover, :has(:focus-visible), :has([aria-expanded="true"])) .runningSlot {
-  display: none;
 }
 
 .moreIcon {

@@ -35,7 +35,7 @@ function setup(): {
 }
 
 describe("attachment assets", () => {
-  it("stores bytes under the asset root and keeps the caller name out of the path", () => {
+  it("stores bytes under the asset root and keeps the caller name out of the path", async () => {
     const { root, store } = setup();
     const saved = store.put({
       threadId: "thread-1",
@@ -46,6 +46,8 @@ describe("attachment assets", () => {
     expect(saved.ok).toBe(true);
     if (!saved.ok) return;
     expect(saved.attachment.name).toBe("notes.txt");
+    expect(await store.textAsync("thread-1", saved.attachment.id)).toBe("hello");
+    expect(await store.textAsync("other", saved.attachment.id)).toBeNull();
     const names = readdirSync(root);
     expect(names).toEqual([`${saved.attachment.id}.bin`]);
     const excerpt = store.excerpt("thread-1", [saved.attachment.id]);

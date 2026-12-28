@@ -46,6 +46,7 @@ import { registerVisualRunnerIpc } from "../runner/ipc";
 import { registerIpc } from "./register-ipc";
 
 let trusted: IpcMainInvokeEvent;
+let productionHandlers: Map<string, Handler>;
 beforeEach(async () => {
   vi.clearAllMocks(); state.handlers.clear(); state.foreign = randomUUID();
   state.runner = createVisualRunnerSession({ sessionId: randomUUID(), model: "fixture", platform: "win32",
@@ -55,6 +56,7 @@ beforeEach(async () => {
   const window = Object.assign(new EventEmitter(), { webContents: { mainFrame: {}, send: vi.fn() } });
   trusted = { sender: window.webContents, senderFrame: window.webContents.mainFrame } as unknown as IpcMainInvokeEvent;
   registerIpc(window as unknown as BrowserWindow);
+  productionHandlers = new Map(state.handlers);
   registerVisualRunnerIpc(window as unknown as BrowserWindow, state.runner);
 });
 
@@ -80,11 +82,32 @@ describe("runner ownership through normal production IPC registrations", () => {
     expect(() => handler(trusted, payload(state.owned))).not.toThrow();
     expect(effect()).toHaveBeenCalledTimes(1);
   });
+  it.each([IPC_CHANNELS.miniatureRead, IPC_CHANNELS.miniatureGenerate])("limits %s to trusted, owned chats", (channel) => {
+    expect(() => state.handlers.get(channel)!(trusted, state.owned)).toThrow(/unavailable/);
+    const handler = productionHandlers.get(channel)!;
+    expect(() => handler(trusted, state.foreign)).toThrow(/not owned/);
+    expect(() => handler({ ...trusted, senderFrame: {} } as IpcMainInvokeEvent, state.owned)).toThrow(/Untrusted/);
+    expect(() => handler(trusted, { threadId: state.owned, title: "override" })).toThrow();
+  });
   it("rejects foreign live snapshots and unscoped context requests", () => {
     expect(() => state.handlers.get(IPC_CHANNELS.turnSnapshot)!(trusted, state.foreign)).toThrow(/not owned/);
     expect(state.handlers.get(IPC_CHANNELS.turnSnapshot)!(trusted, state.owned)).toBeNull();
     expect(() => state.handlers.get(IPC_CHANNELS.contextEstimate)!(trusted, {})).toThrow(/not owned/);
     expect(state.estimate).not.toHaveBeenCalled();
+  });
+  it("restricts chat metadata to trusted, owned threads", () => {
+    const metadata = productionHandlers.get(IPC_CHANNELS.chatMetadata)!;
+    expect(() => metadata(trusted, state.foreign)).toThrow(/not owned/);
+    expect(() => metadata({ ...trusted, senderFrame: {} } as IpcMainInvokeEvent, state.owned)).toThrow(/Untrusted/);
+    expect(() => state.handlers.get(IPC_CHANNELS.chatMetadata)!(trusted, state.owned)).toThrow(/unavailable.*runner/);
+  });
+  it("keeps aggregate chat stats out of the runner and validates the date range", () => {
+    expect(() => state.handlers.get(IPC_CHANNELS.chatStats)!(trusted, 7)).toThrow(/unavailable.*runner/);
+    const stats = productionHandlers.get(IPC_CHANNELS.chatStats)!;
+    expect(() => stats(trusted, 7)).toThrow(/unavailable.*runner/);
+    state.runner = undefined;
+    expect(() => stats({ ...trusted, senderFrame: {} } as IpcMainInvokeEvent, 7)).toThrow(/Untrusted/);
+    expect(() => stats(trusted, 2000)).toThrow(/Invalid stats range/);
   });
   it("lists only session-owned chats and preserves ordinary application access", () => {
     const list = state.handlers.get(IPC_CHANNELS.threadsList)!;

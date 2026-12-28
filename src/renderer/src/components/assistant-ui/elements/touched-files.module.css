@@ -6,6 +6,10 @@
   overflow: hidden;
 }
 
+.row[data-loading-only] {
+  border: 0;
+}
+
 .resource {
   border-block-start: rem(1px) solid var(--border);
   min-inline-size: 0;

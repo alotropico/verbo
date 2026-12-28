@@ -1,0 +1,147 @@
+.page,
+.tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.page {
+  container-type: inline-size;
+  margin-inline: auto;
+  max-width: rem(968px);
+  padding: var(--mantine-spacing-lg) var(--mantine-spacing-lg) 0;
+  width: 100%;
+}
+
+.report {
+  display: flex;
+  flex-direction: column;
+  font-variant-numeric: tabular-nums;
+  gap: var(--mantine-spacing-md);
+  margin-top: var(--mantine-spacing-md);
+  overflow-y: auto;
+  padding: rem(2px) var(--mantine-spacing-xs) var(--mantine-spacing-xl) rem(2px);
+  scrollbar-gutter: stable;
+}
+
+.metrics {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@container (max-width: 700px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 460px) {
+  .panel {
+    padding: var(--mantine-spacing-xs);
+  }
+
+  .table :is(th, td) {
+    font-size: var(--mantine-font-size-xs);
+    padding-inline: rem(3px);
+  }
+
+  .barRow {
+    font-size: var(--mantine-font-size-xs);
+  }
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--surface-edge);
+  border-radius: var(--mantine-radius-lg);
+  min-width: 0;
+  padding: var(--mantine-spacing-md);
+}
+
+.daily {
+  align-items: stretch;
+  border-bottom: 1px solid var(--surface-edge);
+  display: flex;
+  gap: clamp(1px, 0.25vw, rem(4px));
+  height: rem(126px);
+  margin-top: var(--mantine-spacing-md);
+}
+
+.day {
+  align-items: end;
+  display: flex;
+  flex: 1;
+  justify-content: center;
+}
+
+.day > div {
+  background: var(--primary);
+  border-radius: rem(4px) rem(4px) 0 0;
+  max-width: rem(52px);
+  min-height: 2px;
+  opacity: 0.8;
+  width: 100%;
+}
+
+.day:hover > div {
+  opacity: 1;
+}
+
+.bars {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  margin-top: var(--mantine-spacing-md);
+}
+
+.barRow {
+  align-items: center;
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  grid-template-columns: minmax(0, rem(132px)) minmax(rem(40px), 1fr) 6ch 7ch;
+}
+
+.track {
+  background: var(--surface-edge);
+  border-radius: var(--mantine-radius-xl);
+  height: rem(7px);
+  overflow: hidden;
+}
+
+.track > div {
+  border-radius: inherit;
+  height: 100%;
+}
+
+.table :is(th, td):not(:first-child) {
+  text-align: right;
+}
+
+.link {
+  align-items: center;
+  border-radius: var(--mantine-radius-sm);
+  display: flex;
+  gap: var(--mantine-spacing-sm);
+  margin-top: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs);
+  width: 100%;
+}
+
+.link:hover,
+.link:focus-visible {
+  background: var(--accent);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+}
+
+.notice {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  margin-block: var(--mantine-spacing-xl);
+}

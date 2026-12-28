@@ -132,7 +132,7 @@ describe.skipIf(!pythonAvailable)("production web lifecycle: on-demand start thr
   }
 
   const webScript = (reply: ScriptStep["reply"]): ScriptStep[] => [
-    { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+    { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
     { expect: "commander", reply: reply },
   ];
 
@@ -140,20 +140,16 @@ describe.skipIf(!pythonAvailable)("production web lifecycle: on-demand start thr
     const fixture = setup();
     expect(starts).toBe(0);
     const requests = await fixture.run("Search the web for Verbo documentation", [
-      ...webScript({ toolCalls: [{ name: "actions.invoke", arguments: { name: "web.search", args: { query: "Verbo documentation" } } }] }),
-      {
-        expect: "commander",
-        reply: { content: JSON.stringify({ findings: ["Verified documentation: https://example.com/verified"], receiptIds: [] }) },
-      },
-      { expect: "responder", reply: { content: JSON.stringify({ text: "See https://example.com/verified." }) } },
+      ...webScript({ toolCalls: [{ name: "search", arguments: { query: "Verbo documentation", operation: "find" } }] }),
+      { expect: "commander", reply: { content: "See the documentation. [S1]" } },
     ]);
-    expect(requests.map((request) => request.label)).toEqual(["decision.routing", "commander", "commander", "responder"]);
+    expect(requests.map((request) => request.label)).toEqual(["decision.routing", "commander", "commander"]);
     expect(starts).toBe(1);
     const calls = host!.calls();
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ query: "Verbo documentation", engines: ["duckduckgo"], timeout_ms: 4000 });
     const toolResult = fixture.events.find(
-      (event) => event.type === "tool_result" && event.name === "actions.invoke" && event.result.action === "web.search",
+      (event) => event.type === "tool_result" && event.name === "capabilities.search" && event.result.action === "web.search",
     );
     expect(toolResult).toBeDefined();
     if (toolResult?.type === "tool_result") {
@@ -165,7 +161,7 @@ describe.skipIf(!pythonAvailable)("production web lifecycle: on-demand start thr
   it("does not start the service for ordinary conversation or discovery alone", async () => {
     const fixture = setup();
     await fixture.run("Explain what Obsidian is", [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 1 }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "A note app." }) } },
     ]);
     expect(starts).toBe(0);
@@ -182,9 +178,11 @@ describe.skipIf(!pythonAvailable)("production web lifecycle: on-demand start thr
     const fixture = setup();
     await state.manager.stop("web");
     const requests = await fixture.run("Search the web for Verbo documentation", [
-      ...webScript({ toolCalls: [{ name: "actions.invoke", arguments: { name: "web.search", args: { query: "Verbo documentation" } } }] }),
+      { expect: "decision.routing", reply: { content: JSON.stringify({
+        workflowId: "commander", query: "Verbo documentation", topic: "general", format: "links",
+      }) } },
     ]);
-    expect(requests.map((request) => request.label)).toEqual(["decision.routing", "commander"]);
+    expect(requests.map((request) => request.label)).toEqual(["decision.routing"]);
     expect(starts).toBe(0);
     expect(host).toBeUndefined();
     const result = fixture.events.find((event) => event.type === "tool_result" && event.result.action === "web.search");

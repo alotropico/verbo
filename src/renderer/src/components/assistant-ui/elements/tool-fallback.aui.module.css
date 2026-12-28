@@ -57,10 +57,6 @@
   color: var(--muted-foreground);
 }
 
-.triggerIconRunning {
-  animation: spin 0.6s linear infinite;
-}
-
 .triggerLabel {
   display: inline-block;
   line-height: 1.6;
@@ -97,10 +93,6 @@
   .trigger,
   .chevron {
     transition: none;
-  }
-
-  .triggerIconRunning {
-    animation: none;
   }
 }
 

@@ -13,6 +13,7 @@ import {
   visibleProjection,
 } from "../../../shared/chat-projection";
 import { rememberLatestExchange } from "./latest-exchange";
+import { refreshReplyStatus } from "./thread-activity";
 import { rememberMessageTime } from "./message-time";
 import {
   canonicalMessageId,
@@ -174,6 +175,7 @@ export function createChatModelAdapter(
       } finally {
         abortSignal.removeEventListener("abort", onAbort);
         stop();
+        void refreshReplyStatus(unstable_threadId).catch(() => {});
       }
     },
   };

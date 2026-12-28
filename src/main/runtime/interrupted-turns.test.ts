@@ -244,7 +244,7 @@ describe("durable interrupted-turn recovery", () => {
       expect(restoredTrace.nodes.find((node) => node.correlation?.toolCallId === "edit-call")?.lifecycle).toBe("waiting");
       expect(work).not.toHaveBeenCalled();
       expect(readFileSync(join(env.scopeDir, "draft.md"), "utf8")).toBe("draft text");
-      const review = reviewOperation({ database: env.database, operationId: operation.operationId!, threadId: COVERAGE_THREAD });
+      const review = await reviewOperation({ database: env.database, operationId: operation.operationId!, threadId: COVERAGE_THREAD });
       expect(review.ok && review.status).toBe("pending");
       const decided = await decideOperation({
         database: env.database,
@@ -313,6 +313,6 @@ describe("durable interrupted-turn recovery", () => {
     expect(work).not.toHaveBeenCalled();
     expect(loadThreadHistory(env.database, COVERAGE_THREAD).messages.some((item) => item.message.id === "interrupted-reply")).toBe(false);
     expect(readFileSync(join(env.scopeDir, "draft.md"), "utf8")).toBe("draft text");
-    expect(reviewOperation({ database: env.database, operationId: operation.operationId!, threadId: COVERAGE_THREAD }).ok).toBe(true);
+    expect((await reviewOperation({ database: env.database, operationId: operation.operationId!, threadId: COVERAGE_THREAD })).ok).toBe(true);
   }, 60_000);
 });

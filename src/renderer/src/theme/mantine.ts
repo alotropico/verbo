@@ -9,6 +9,7 @@ import {
   defaultVariantColorsResolver,
   Input,
   InputWrapper,
+  Loader,
   Modal,
   Notification,
   Slider,
@@ -122,6 +123,10 @@ export const theme = createTheme({
   defaultRadius: "md",
   variantColorResolver,
   components: {
+    Loader: Loader.extend({
+      defaultProps: { type: "oval" },
+      classNames: { root: styles.loader },
+    }),
     Tabs: Tabs.extend({ classNames: { tab: styles.tab } }),
     Button: Button.extend({
       defaultProps: { variant: "light", radius: "lg" },

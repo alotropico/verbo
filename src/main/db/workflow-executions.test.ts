@@ -39,6 +39,21 @@ function setup(): {
 }
 
 describe("durable execution and action claims", () => {
+  it("rolls back a step claim if its stage cannot be recorded", () => {
+    const { database, store, execution } = setup();
+    try {
+      expect(() =>
+        store.transaction(() => {
+          store.beginStep(execution, "operate", "turn", "commander.output.v1");
+          throw new Error("stage write failed");
+        }),
+      ).toThrow("stage write failed");
+      expect(store.read(execution.id)).toEqual(execution);
+      expect(database.prepare("SELECT id FROM workflow_step_results").all()).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
   it("does not mistake an approval receipt or uncertain result for a completed effect on restart", () => {
     const { database, store, execution } = setup();
     const active = store.beginStep(

@@ -88,6 +88,8 @@ function shallowDirectories(
   }
 }
 
+type ScopeSnapshot = { scopes: FileScopeRecord[]; generation: number };
+
 /** Metadata-only cache; configuration/mutation notifications or explicit refresh invalidate it. */
 export function createRoutingInventory(input: {
   scopes: () => FileScopeRecord[];
@@ -98,13 +100,13 @@ export function createRoutingInventory(input: {
 }): {
   refresh: () => RoutingInventory;
   invalidate: () => void;
-  get: () => RoutingInventory;
+  get: (snapshot?: ScopeSnapshot) => RoutingInventory;
 } {
   let cached: RoutingInventory | undefined;
   let cacheVersion = invalidationVersion;
-  function refresh(): RoutingInventory {
+  function refresh(snapshot?: ScopeSnapshot): RoutingInventory {
     const folders: FolderCard[] = [];
-    const scopes = input.scopes();
+    const scopes = snapshot?.scopes ?? input.scopes();
     let truncated = false;
     for (const scope of scopes) {
       if (folders.length >= (input.maxFolders ?? 30)) {
@@ -133,7 +135,7 @@ export function createRoutingInventory(input: {
     cached = {
       folders,
       truncated,
-      generation: input.generation(),
+      generation: snapshot?.generation ?? input.generation(),
       refreshedAt: Date.now(),
     };
     cacheVersion = invalidationVersion;
@@ -144,12 +146,12 @@ export function createRoutingInventory(input: {
     invalidate: () => {
       cached = undefined;
     },
-    get: (): RoutingInventory =>
+    get: (snapshot): RoutingInventory =>
       cached &&
       cacheVersion === invalidationVersion &&
-      cached.generation === input.generation()
+      cached.generation === (snapshot?.generation ?? input.generation())
         ? structuredClone(cached)
-        : refresh(),
+        : refresh(snapshot),
   };
 }
 

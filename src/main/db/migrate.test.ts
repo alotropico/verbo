@@ -5,7 +5,7 @@ describe("app-only schema", () => {
   it("creates app data with no command tables", () => {
     const db = new DatabaseSync(":memory:");
     try {
-      expect(migrateDatabase(db, VERBO_MIGRATIONS)).toBe(24);
+      expect(migrateDatabase(db, VERBO_MIGRATIONS)).toBe(27);
       const names = db
         .prepare("SELECT name FROM sqlite_master WHERE type='table'")
         .all()
@@ -14,7 +14,7 @@ describe("app-only schema", () => {
       expect(names).toContain("attachments");
       expect(names).not.toContain("memory_entries");
       expect(names).not.toContain("command_receipts");
-      expect(migrateDatabase(db, VERBO_MIGRATIONS)).toBe(24);
+      expect(migrateDatabase(db, VERBO_MIGRATIONS)).toBe(27);
     } finally {
       db.close();
     }

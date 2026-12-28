@@ -239,7 +239,7 @@ export function TouchedFiles(): ReactElement | null {
       ),
     );
   return (
-    <section className={styles.row} aria-label="Attachments">
+    <section className={styles.row} data-loading-only={!current && !!receiptKey && entries.length === 0 || undefined} aria-label="Attachments">
       {entries.length > 0 ? (
         <Group className={styles.heading} justify="space-between" gap="xs">
           <Text size="xs" fw={500} c="dimmed">
@@ -261,7 +261,7 @@ export function TouchedFiles(): ReactElement | null {
         </Group>
       ) : null}
       {!current && receiptKey ? (
-        <StatusMessage display="plain" size="xs" tone="info">
+        <StatusMessage display="loading" size="xs" tone="info">
           Loading operation details…
         </StatusMessage>
       ) : null}
@@ -290,7 +290,7 @@ export function TouchedFiles(): ReactElement | null {
         ) : null}
       </Modal>
       {current?.error ? (
-        <StatusMessage display="plain" size="xs" tone="error">
+        <StatusMessage display="padded" size="xs" tone="error">
           {current.error}
         </StatusMessage>
       ) : null}

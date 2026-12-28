@@ -61,14 +61,30 @@ export function sweepDiagnostics(
   const protectedIds = new Set(options.protectedTurnIds);
   const turns = diagnosticTurns(database);
   let bytes = turns.reduce((sum, turn) => sum + turn.bytes, 0);
-  let deletedRows = 0;
-  const remove = database.prepare(`DELETE FROM turn_events WHERE ${kinds} AND turn_id=?`);
+  const protectedTurns = turns.filter((turn) => protectedIds.has(turn.turn_id));
+  const reserve = options.reserveBytes ?? 0;
+  // An impossible reservation must leave history available for the compact retry.
+  const protectedBytes = protectedTurns.reduce((sum, turn) => sum + turn.bytes, 0);
+  if (options.reserveBytes !== undefined && protectedBytes + reserve > settings.maxBytes) {
+    return { deletedRows: 0, payloadBytes: bytes, protectedTurns: protectedTurns.length };
+  }
+
   const cutoff = (options.now ?? Date.now()) - settings.retentionDays * 86_400_000;
-  for (const turn of turns) {
-    if (protectedIds.has(turn.turn_id)) continue;
-    if (options.clear || turn.newest < cutoff || bytes + (options.reserveBytes ?? 0) > settings.maxBytes) {
-      deletedRows += Number(remove.run(turn.turn_id).changes);
-      bytes -= turn.bytes;
+  const removable = turns.filter((turn) => !protectedIds.has(turn.turn_id));
+  const remove = database.prepare(`DELETE FROM turn_events WHERE ${kinds} AND turn_id=?`);
+  let deletedRows = 0;
+  const evict = (turn: DiagnosticTurn): void => {
+    deletedRows += Number(remove.run(turn.turn_id).changes);
+    bytes -= turn.bytes;
+  };
+  // A long-running turn can start earlier than another turn that has already expired.
+  for (const turn of removable) {
+    if (options.clear || turn.newest < cutoff) evict(turn);
+  }
+  if (!options.clear) {
+    for (const turn of removable) {
+      if (bytes + reserve <= settings.maxBytes) break;
+      if (turn.newest >= cutoff) evict(turn);
     }
   }
   if (deletedRows)
@@ -79,7 +95,7 @@ export function sweepDiagnostics(
         /* Optional UI notification cannot fail cleanup. */
       }
     }
-  return { deletedRows, payloadBytes: bytes, protectedTurns: turns.filter((turn) => protectedIds.has(turn.turn_id)).length };
+  return { deletedRows, payloadBytes: bytes, protectedTurns: protectedTurns.length };
 }
 
 export function writeDiagnostic(

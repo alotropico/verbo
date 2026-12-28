@@ -27,7 +27,7 @@ function traceReadyAt(
 }
 
 export function MessageTime(): ReactElement | null {
-  const settingsOpened = useContext(SettingsNavigationContext)?.opened ?? false;
+  const chatHidden = useContext(SettingsNavigationContext)?.chatHidden ?? false;
   const role = useAuiState((state) => state.message.role);
   const id = useAuiState((state) => state.message.id);
   const running = useAuiState(
@@ -46,7 +46,7 @@ export function MessageTime(): ReactElement | null {
     () => messageSentAt(id),
     () => messageSentAt(id),
   );
-  const now = useSyncExternalStore(settingsOpened ? inactiveClock : subscribeClock, readClock, readClock);
+  const now = useSyncExternalStore(chatHidden ? inactiveClock : subscribeClock, readClock, readClock);
   const at = useMemo(() => {
     if (role === "assistant") {
       if (readyAt !== undefined) return readyAt;

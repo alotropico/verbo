@@ -9,6 +9,15 @@ import {
 } from "./web-settings";
 
 describe("web-settings", () => {
+  it("keeps the research fallback opt-in and detects changes independently of engine order", () => {
+    const base = getDefaultWebSettings();
+    const enabled = { ...base, crossrefFallback: true };
+    expect(recoverWebSettings(enabled)).toEqual(enabled);
+    expect(sameWebSettings(base, enabled)).toBe(false);
+    expect(sameWebSettings(base, { ...base, crossrefFallback: false })).toBe(true);
+    expect(recoverWebSettings({ ...base, crossrefFallback: "yes" }).crossrefFallback).toBeFalsy();
+  });
+
   it("provides valid default settings", () => {
     expect(webSettingsSchema.safeParse(DEFAULT_WEB_SETTINGS).success).toBe(true);
     expect(DEFAULT_WEB_SETTINGS.engines).toEqual(["duckduckgo", "brave", "bing"]);

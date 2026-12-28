@@ -1,3 +1,4 @@
+import { trialTimeout } from "../hidden-test";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
@@ -29,7 +30,7 @@ export async function aloDataAsync<T>(
   threadId = "alo-settings",
   context: BridgeRequest["context"] = { actor: "ui", threadId },
 ): Promise<T> {
-  return dataResult<T>(method, await aloCall({ method, args, context }, AbortSignal.timeout(10_000)));
+  return dataResult<T>(method, await aloCall({ method, args, context }, AbortSignal.timeout(trialTimeout(10_000, 120_000))));
 }
 
 function dataResult<T>(method: BridgeRequest["method"], result: unknown): T {
@@ -148,18 +149,30 @@ export function createAloRootStore(
     remove: (id) => aloData(`settings.${kind}.remove`, { id }),
   };
 }
-export function aloExecutionReceipts(
-  database: DatabaseSync,
-  executionId: string,
-  threadId: string,
-): { id: string; result: unknown }[] {
+function receiptQuery(database: DatabaseSync, executionId: string) {
   const receiptIds = database
     .prepare(
       "SELECT receipt_id FROM workflow_action_attempts WHERE execution_id=? ORDER BY created_at LIMIT 1000",
     )
     .all(executionId)
     .map((row) => String(row.receipt_id));
-  return aloData("receipts.execution", { executionId, receiptIds }, threadId);
+  return { executionId, receiptIds };
+}
+
+export function aloExecutionReceipts(
+  database: DatabaseSync,
+  executionId: string,
+  threadId: string,
+): { id: string; result: unknown }[] {
+  return aloData("receipts.execution", receiptQuery(database, executionId), threadId);
+}
+
+export function aloExecutionReceiptsAsync(
+  database: DatabaseSync,
+  executionId: string,
+  threadId: string,
+): Promise<ReturnType<typeof aloExecutionReceipts>> {
+  return aloDataAsync("receipts.execution", receiptQuery(database, executionId), threadId);
 }
 export function settleAloApproval(
   database: DatabaseSync,

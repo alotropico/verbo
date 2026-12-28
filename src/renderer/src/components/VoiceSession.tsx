@@ -766,8 +766,8 @@ function TextVoiceDraft({ text }: { text: string }): ReactElement {
 
 export function VoiceOrb(): ReactElement | null {
   const session = useVoiceSession();
-  const settingsOpened = useContext(SettingsNavigationContext)?.opened ?? false;
-  if (!session?.active || settingsOpened) return null;
+  const chatHidden = useContext(SettingsNavigationContext)?.chatHidden ?? false;
+  if (!session?.active || chatHidden) return null;
   return (
     <div className={styles.orbDock} data-state={session.speaking ? "playback" : "listening"}>
       <div className={styles.orb}>

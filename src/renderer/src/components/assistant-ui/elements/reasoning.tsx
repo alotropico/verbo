@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { useIsomorphicLayoutEffect } from "./useIsomorphicLayoutEffect";
+import { Loader } from "@mantine/core";
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
 import { cx } from "@/lib/cx";
 import styles from "./reasoning.module.css";
@@ -171,16 +172,19 @@ function ReasoningTrigger({
       className={cx("aui-reasoning-trigger", styles.trigger, className)}
       {...props}
     >
-      <BrainIcon
-        data-slot="reasoning-trigger-icon"
-        className={cx("aui-reasoning-trigger-icon", styles.triggerIcon)}
-      />
+      {active ? (
+        <Loader size={16} color="var(--insight)" aria-hidden />
+      ) : (
+        <BrainIcon
+          data-slot="reasoning-trigger-icon"
+          className={cx("aui-reasoning-trigger-icon", styles.triggerIcon)}
+        />
+      )}
       <span
         data-slot="reasoning-trigger-label"
         className={cx(
           "aui-reasoning-trigger-label-wrapper",
           styles.triggerLabel,
-          active && "shimmer",
         )}
       >
         Reasoning{durationText}

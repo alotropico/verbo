@@ -15,9 +15,13 @@
 }
 
 .previewWrap {
-  align-items: center;
-  display: flex;
-  justify-content: center;
+  display: grid;
+  min-height: rem(80px);
+  place-items: center;
+}
+
+.previewWrap > * {
+  grid-area: 1 / 1;
 }
 
 .avatar {

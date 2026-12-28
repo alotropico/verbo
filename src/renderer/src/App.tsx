@@ -1,4 +1,6 @@
 import { useSettingsNavigation } from "@/components/settings-navigation-context";
+import { StatsPage } from "@/components/StatsPage";
+import { ArchivePage, ArchivedChatFooter } from "@/components/ArchivePage";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadListSidebar } from "@/components/assistant-ui/elements/threadlist-sidebar.aui";
 import { ChatSelectionBar, ChatSelectionProvider } from "@/components/ChatSelection";
@@ -13,9 +15,9 @@ import { ActionIcon, AppShell } from "@mantine/core";
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { PanelLeftIcon } from "lucide-react";
 import { useEffect, type ReactElement } from "react";
-import { useRef } from "react";
 import { ConfirmationProvider } from "@/components/ConfirmationProvider";
 import { SettingsNavigationProvider } from "@/components/settings-navigation";
+import { SettingsSessionProvider } from "@/components/SettingsSessionProvider";
 import { SettingsPage } from "@/components/SettingsPanel";
 import styles from "./App.module.css";
 import { VisualRunner } from "./components/VisualRunner";
@@ -38,11 +40,15 @@ function currentThreadTitle(state: AssistantState): string {
 
 function ShellTitle(): ReactElement {
   const title = useAuiState(currentThreadTitle);
-  const { opened } = useSettingsNavigation();
+  const { opened, archiveOpened, statsTab } = useSettingsNavigation();
+  if (statsTab) return <h1 className={styles.headerTitle}>Stats</h1>;
+  if (archiveOpened) return <h1 className={styles.headerTitle}>Archive</h1>;
   if (opened) return <h1 className={styles.headerTitle}>Settings</h1>;
   if (!title) return <span className={styles.headerSpacer} />;
   return <h1 className={styles.headerTitle}>{title}</h1>;
 }
+
+const archivedComponents = { Footer: ArchivedChatFooter };
 
 function VerboShell(): ReactElement {
   const isMobile = useMediaQuery("(max-width: 47.99em)", false, {
@@ -51,13 +57,7 @@ function VerboShell(): ReactElement {
   const [mobileOpened, { toggle: toggleMobile }] = useDisclosure(false);
   const [desktopOpened, { toggle: toggleDesktop }] = useDisclosure(true);
   const aui = useAui();
-  const { opened, showChat } = useSettingsNavigation();
-  const selectedChat = useAuiState((state) => state.threads.mainThreadId);
-  const previousChat = useRef(selectedChat);
-  useEffect(() => {
-    if (previousChat.current !== selectedChat) showChat();
-    previousChat.current = selectedChat;
-  }, [selectedChat, showChat]);
+  const { chatHidden, archivedChat, recordChat } = useSettingsNavigation();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -74,12 +74,12 @@ function VerboShell(): ReactElement {
       }
       if (document.querySelector("[role='dialog']")) return;
       event.preventDefault();
-      showChat();
+      recordChat(null);
       aui.threads().switchToNewThread();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [aui, isMobile, toggleMobile, toggleDesktop, showChat]);
+  }, [aui, isMobile, toggleMobile, toggleDesktop, recordChat]);
 
   const toggleSidebar = isMobile ? toggleMobile : toggleDesktop;
   const showHeaderToggle = isMobile || !desktopOpened;
@@ -90,7 +90,7 @@ function VerboShell(): ReactElement {
         className={styles.shell}
         padding={0}
         navbar={{
-          width: 248,
+          width: 304,
           breakpoint: "sm",
           collapsed: { mobile: !mobileOpened, desktop: !desktopOpened },
         }}
@@ -111,12 +111,14 @@ function VerboShell(): ReactElement {
             <WindowControls />
           </header>
           <div className={styles.main}>
-            {!opened ? <ChatSelectionBar /> : null}
+            {!chatHidden && !archivedChat ? <ChatSelectionBar /> : null}
             <VoiceSessionProvider>
               <QueueLifecycleProvider>
-                <div className={styles.threadPane} hidden={opened}>
-                  <Thread />
+                <div className={styles.threadPane} hidden={chatHidden}>
+                  <Thread components={archivedChat ? archivedComponents : undefined} />
                 </div>
+                <ArchivePage />
+                <StatsPage />
                 <SettingsPage />
               </QueueLifecycleProvider>
             </VoiceSessionProvider>
@@ -135,7 +137,9 @@ export default function App(): ReactElement {
           <VisualRunner />
         ) : (
           <SettingsNavigationProvider>
-            <VerboShell />
+            <SettingsSessionProvider>
+              <VerboShell />
+            </SettingsSessionProvider>
           </SettingsNavigationProvider>
         )}
       </ConfirmationProvider>

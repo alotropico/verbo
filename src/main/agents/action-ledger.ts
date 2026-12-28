@@ -11,6 +11,8 @@ export function createActionLedger(input: {
   executionId: string;
   stepRunId: string;
   resuming: boolean;
+  /** Owner receipts for this execution and thread, fetched before invoking Commander. */
+  retainedReceipts?: readonly { id: string; result: unknown }[];
   preconditions: Record<string, unknown>;
 }): NonNullable<InvocationPolicy["ledger"]> {
   const store = createWorkflowExecutionStore(input.database);
@@ -33,16 +35,18 @@ export function createActionLedger(input: {
             attempt.state === "completed",
         );
         if (completed) {
-          const thread = input.database.prepare("SELECT thread_id FROM workflow_executions WHERE id=?").get(input.executionId);
-          const remote = thread
-            ? aloData<{ result: unknown } | null>("receipts.read", { receiptId: String(completed.receipt_id) }, String(thread.thread_id))
-            : undefined;
-          const row = remote ? { result_json: JSON.stringify(remote.result) } : undefined;
-          if (!row) throw new CommandFailure("receipt_missing", "The completed mutation's receipt is missing; it must not be replayed.");
+          const receiptId = String(completed.receipt_id);
+          let receipt: { result: unknown } | null | undefined = input.retainedReceipts?.find((entry) => entry.id === receiptId);
+          // The execution receipt list is bounded. Look up older receipts by their exact ID.
+          if (!receipt) {
+            const thread = input.database.prepare("SELECT thread_id FROM workflow_executions WHERE id=?").get(input.executionId);
+            if (thread) receipt = aloData("receipts.read", { receiptId }, String(thread.thread_id));
+          }
+          if (!receipt) throw new CommandFailure("receipt_missing", "The completed mutation's receipt is missing; it must not be replayed.");
           return {
             id: String(completed.id),
-            receiptId: String(completed.receipt_id),
-            replay: actionResultSchema.parse(JSON.parse(String(row.result_json))),
+            receiptId,
+            replay: actionResultSchema.parse(receipt.result),
           };
         }
       }

@@ -1,6 +1,6 @@
 import { OLLAMA_BASE_URL } from "../../shared/config";
 import type { ChatSettings } from "../../shared/config";
-import { PERMANENT_OLLAMA_TOOLS, type OllamaWireMessage } from "../runtime/ollama-wire";
+import { PERMANENT_OLLAMA_TOOLS, type OllamaTool, type OllamaWireMessage } from "../runtime/ollama-wire";
 import { ollamaOptions } from "./ollama-options";
 import { beginModelExchange } from "../runtime/model-exchange";
 
@@ -27,6 +27,7 @@ function abortError(): Error {
 
 export type OllamaInvocationOptions = {
   tools?: boolean;
+  toolDefinitions?: OllamaTool[];
   format?: Record<string, unknown>;
   deadlineMs?: number;
   onCompletion?: (chunk: unknown) => void;
@@ -39,7 +40,7 @@ export function ollamaChatBody(
 ): {
   model: string;
   messages: readonly OllamaWireMessage[];
-  tools?: typeof PERMANENT_OLLAMA_TOOLS;
+  tools?: OllamaTool[];
   format?: Record<string, unknown>;
   stream: true;
   think: boolean;
@@ -49,7 +50,7 @@ export function ollamaChatBody(
   return {
     model: settings.model,
     messages,
-    ...(invocation.tools === false ? {} : { tools: PERMANENT_OLLAMA_TOOLS }),
+    ...(invocation.tools === false ? {} : { tools: invocation.toolDefinitions ?? PERMANENT_OLLAMA_TOOLS }),
     ...(invocation.format ? { format: invocation.format } : {}),
     stream: true as const,
     think: settings.think,

@@ -32,6 +32,7 @@ export const obsidianTargetSchema = z
   .strict();
 export const obsidianCreateSchema = obsidianTargetSchema
   .extend({
+    disambiguate: z.boolean().optional(),
     content: z.string().max(24000).optional(),
     contentRef: z.string().uuid().optional(),
   })

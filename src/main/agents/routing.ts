@@ -1,3 +1,6 @@
+import { groundedReminderTask } from "../services/resolution";
+export { groundedReminderTask } from "../services/resolution";
+import type { LocalIntent, ReminderDraft, RoutingResult, SearchDraft } from "./preparation/routing-output";
 import { prepareInvocation, type PreparedPackage } from "./preparation";
 import type { ProjectRoutingProjection } from "./preparation/project-projector";
 import type { ChatSettings } from "../../shared/config";
@@ -32,17 +35,10 @@ export function bindVaultRouting(
 ): import("./decision").GlobalDecision {
   if (value.kind !== "new") return value;
   const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
-  if (value.workflowId !== "obsidian") {
-    if (!value.targetHint && vaults.length === 1 && (VAULT_REQUEST_PHRASE.test(request) || isSemanticVaultAlias(value.hints?.scope))) {
-      return { ...value, targetHint: vaults[0]!.id };
-    }
-    return value;
-  }
+  const vaultRequest = VAULT_REQUEST_PHRASE.test(request) || isSemanticVaultAlias(value.hints?.scope);
+  if (value.workflowId !== "obsidian" && (value.targetHint || !vaultRequest)) return value;
   const named = vaults.filter((vault) =>
-    [vault.id, ...vault.aliases].some((alias) => {
-      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-      return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "iu").test(request);
-    }),
+    [vault.id, ...vault.aliases].some((alias) => !isSemanticVaultAlias(alias) && mentions(request, alias)),
   );
   if (named.length === 1) return { ...value, targetHint: named[0]!.id };
   // Only a backend-resolved selection on this branch can ground a contextual destination.
@@ -58,7 +54,7 @@ export function bindVaultRouting(
   };
 }
 
-function mentions(text: string, token: string): boolean {
+export function mentions(text: string, token: string): boolean {
   if (!token) return false;
   const escaped = token.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   return new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, "iu").test(text);
@@ -117,12 +113,18 @@ export function determineWebAvailability(
   registry: CapabilityRegistry,
   webStatus?: { enabled?: boolean; ready?: boolean },
 ): CapabilityAvailability {
-  const registered = registry.resolve("web.search").ok;
+  // Production publishes the module ceiling in memory. Alo still admits each
+  // search against the live catalog before acquiring the web service binding.
+  const registered = registry.modelModules && registry.forwardModelTool
+    ? registry.modelModules.includes("web")
+    : registry.resolve("web.search").ok;
   if (!registered) return "absent";
   if (webStatus?.enabled === false) return "disabled";
   if (webStatus?.ready === false) return "offline";
   return "ready";
 }
+
+const WEB_SEARCH = /\b(?:search the web|web search|google|look up online|search online|search the internet)\b/i;
 
 export function bindWebRouting(
   value: import("./decision").GlobalDecision,
@@ -141,7 +143,7 @@ export function bindWebRouting(
   }
   if (value.kind !== "new" || value.workflowId !== "commander") return value;
   if (webAvailability === "ready" || webAvailability === "offline") return value;
-  if (/\b(?:search the web|web search|google|look up online|search online|search the internet)\b/i.test(request)) {
+  if (WEB_SEARCH.test(request)) {
     return {
       kind: "new",
       workflowId: "conversational",
@@ -202,6 +204,11 @@ export function bindResumeAnswer(
     return value;
   }
   if (question.expected.type === "enum" && typeof candidate === "string") {
+    if (question.binding.startsWith("application_")) {
+      const named = question.expected.values.filter((option) => mentions(spoken, option));
+      if (named.length !== 1 || named[0] !== candidate)
+        return { kind: "clarify", question: question.text };
+    }
     const match = question.expected.values.find((option) => option.toLowerCase() === candidate.trim().toLowerCase());
     return match ? { ...value, answer: match } : value;
   }
@@ -216,6 +223,25 @@ export function bindFolderDecision(
   inventory: RoutingInventory,
   projects: RoutingProjects = {},
 ): import("./decision").GlobalDecision {
+  // A named repository is a local source even when the classifier supplies no target.
+  const projectName =
+    request.match(/\b(?:in|within|under|from)\s+(?:(?:my|our|the)\s+)?(?:project|repo(?:sitory)?)\s+(?:named\s+)?["\x60]?([\w-]+)/iu)?.[1] ??
+    request.match(/\b(?:in|within|under|from)\s+(?:(?:my|our|the)\s+)?["\x60]?([\w-]+)["\x60]?\s+(?:project|repo(?:sitory)?)\b/iu)?.[1];
+  if (value.kind === "new" && value.workflowId !== "obsidian" && projectName && /\b(?:find|locate|where|which files?)\b/iu.test(request) &&
+      /\b(?:implementation|implemented|defined|definition|source code|function|method|class|handler)\b/iu.test(request) &&
+      !/\b(?:then|and)\s+(?:also\s+)?(?:edit|modify|change|fix|rewrite|rename|delete)\b/iu.test(request)) {
+    const alias = projectName.toLowerCase();
+    const matches = projects.projection?.candidates.filter((candidate) => candidate.registered && candidate.alias.toLowerCase() === alias) ?? [];
+    const project = matches[0];
+    if (matches.length !== 1 || !project?.effectiveRead || !project.scopeId || projects.projection?.ambiguousAliases.includes(alias)) {
+      return { kind: "clarify", question: "Which readable registered project should I search? I couldn't resolve " + projectName + " to one readable project." };
+    }
+    const symbol = request.match(/\b(?:where|locate|find)\s+[\x60"']?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)[\x60"']?\s+(?:is|was)\s+(?:implemented|defined)\b/iu)?.[1];
+    return {
+      kind: "new", workflowId: "commander", targetHint: project.scopeId, projectId: project.id,
+      hints: { kind: "retrieve", target: "code", ...(symbol ? { keywords: [symbol] } : {}) },
+    };
+  }
   let output = value;
   if (output.kind === "new" && output.targetHint) {
     const resolved = resolveFolderHint(output.targetHint, inventory.folders);
@@ -276,7 +302,24 @@ export function bindFolderDecision(
     }
   }
   output = bindVaultRouting(output, request, inventory, projects.selectedVaultId);
-  if (output.kind !== "clarify") return output;
+  if (output.kind === "new" && output.workflowId === "commander" && !output.targetHint && !VAULT_REQUEST_PHRASE.test(request)) {
+    // Match an explicit location, not a topic that happens to be a registered alias.
+    const namesLocation = (alias: string): boolean => {
+      if (!alias) return false;
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      return new RegExp(`(?:^|\\s)(?:${escaped}:[/\\\\]|(?:in|from|under|into|to)\\s+(?:the\\s+)?${escaped}(?=$|[\\s/\\\\.!?,]))`, "iu").test(request);
+    };
+    const folders = inventory.folders.filter((folder) => [folder.id, ...folder.aliases].some(namesLocation));
+    if (folders.length === 1) return { ...output, targetHint: folders[0]!.id };
+    if (!folders.length && projects.projection) {
+      const project = projects.projection.candidates.filter((candidate) => candidate.registered && namesLocation(candidate.alias));
+      if (project.length === 1) {
+        const resolved = resolveProjectHint(project[0]!.alias, projects.projection);
+        if (resolved?.kind === "scope") return { ...output, targetHint: resolved.scopeId };
+      }
+    }
+  }
+  if (output.kind !== "clarify" || VAULT_REQUEST_PHRASE.test(request)) return output;
   const folder = directoryDestination(request, inventory.folders);
   if (!folder) return output;
   return {
@@ -286,12 +329,59 @@ export function bindFolderDecision(
   };
 }
 
+/** Resolve semantic targets against the owner snapshot. Model strings are never scope IDs. */
+function bindLocalIntent(
+  plan: LocalIntent, request: string, inventory: RoutingInventory, projects?: ProjectRoutingProjection, selectedVaultId?: string,
+): GlobalDecision {
+  if (plan.intent === "clarify") return { kind: "clarify", question: "What would you like me to do with it?" };
+  if (plan.intent === "explain_or_advise" || plan.intent === "write_code") return { kind: "new", workflowId: "conversational", hints: { kind: "answer" } };
+  if (plan.intent === "note_lookup") {
+    const result = bindVaultRouting({ kind: "new", workflowId: "commander", hints: { kind: "retrieve", target: "note", scope: "my vault" } },
+      request, inventory, selectedVaultId);
+    if (result.kind !== "new" || result.targetHint) return result;
+    const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian" && folder.available && folder.read);
+    if (vaults.length !== 1) return { kind: "clarify", question: "Which readable vault should I use?" };
+    return { ...result, targetHint: vaults[0]!.id };
+  }
+  if (plan.intent === "create_files") {
+    const named = foldersNamedByAliases(request, inventory.folders);
+    const folder = uniqueFolders(named.length ? named : inventory.folders.filter((f) => f.defaultSave));
+    if (!folder?.write || !folder.available || folder.kind === "obsidian")
+      return { kind: "clarify", question: "Which writable folder should I use for the files?" };
+    return { kind: "new", workflowId: "commander", targetHint: folder.id };
+  }
+  if (plan.intent === "code_lookup" || (plan.intent === "files" && projects?.candidates.some((p) => p.registered && p.relevant))) {
+    const matches = projects?.candidates.filter((p) => p.registered && p.relevant);
+    const project = matches?.length === 1 ? matches[0] : undefined;
+    if (project && !project.effectiveRead)
+      return { kind: "clarify", question: "The project " + project.alias + " is registered, but its source folder has no read access. Which readable folder should I use?" };
+    if (!project?.effectiveRead || !project.scopeId || projects?.ambiguousAliases.includes(project.alias))
+      return { kind: "clarify", question: "Which readable registered project should I search?" };
+    return { kind: "new", workflowId: "commander", projectId: project.id, targetHint: project.scopeId,
+      hints: { kind: "retrieve", target: "code" } };
+  }
+  if (plan.intent.startsWith("note_")) {
+    return bindVaultRouting({ kind: "new", workflowId: "obsidian" }, request, inventory, selectedVaultId);
+  }
+  return bindFolderDecision({ kind: "new", workflowId: "commander" }, request, inventory, { projection: projects, selectedVaultId });
+}
+
 export async function routeGlobalRequest(input: {
+  allowDraft?: boolean;
+  singleImage?: boolean;
+  webContext?: { previousQuestion?: string };
+  localSubject?: string;
   request: string;
   threadId: string;
   turnId: string;
   configured: ChatSettings;
-  inventory: RoutingInventory;
+  inventory?: RoutingInventory;
+  /** Use the same owner snapshot for project recognition and target binding. */
+  loadTargets?: () => Promise<{
+    inventory: RoutingInventory;
+    projects?: ProjectRoutingProjection;
+    projectsUnavailable?: "stale_state" | "unavailable";
+  }>;
   projects?: ProjectRoutingProjection;
   projectsUnavailable?: "stale_state" | "unavailable";
   /** Previously resolved vault from the active branch; never supplied by model output. */
@@ -311,58 +401,90 @@ export async function routeGlobalRequest(input: {
 }): Promise<{
   value: import("./decision").GlobalDecision;
   corrections: number;
+  reminder?: ReminderDraft;
+  search?: SearchDraft;
+  local?: LocalIntent;
 }> {
-  const webAvailability = input.webAvailability ?? determineWebAvailability(input.registry, input.webStatus);
-  return constrainedDecision({
+  let reminder: ReminderDraft | undefined;
+  let search: SearchDraft | undefined;
+  let local: LocalIntent | undefined;
+  // A name in a follow-up can be a registered repository. Pass only
+  // that fact to the classifier, never file paths or owner data.
+  const targets = input.loadTargets && !input.pending.length ? await input.loadTargets() : undefined;
+  const namesProject = (targets ?? input).projects?.candidates.some((p) => p.registered && p.relevant &&
+    mentions(input.request, p.alias));
+  const classified = await constrainedDecision<GlobalDecision>({
     schema: globalDecisionSchema,
     invoke: async (correction) => {
-      const prepared = prepareInvocation({
-        purpose: "routing",
-        request: input.request,
-        registeredCommands: [...new Set(input.request.match(/\b[a-z]+\.[a-z][a-zA-Z]*\b/gu) ?? [])]
-          .filter((id) => input.registry.resolve(id).ok)
-          .slice(0, 8),
-        workflows: input.workflows(),
-        inventory: input.inventory,
-        projects: input.projects,
-        projectsUnavailable: input.projectsUnavailable,
-        pending: input.pending,
-        queuedInterruption: input.queuedInterruption,
-        contentRefs: input.contentRefs,
-        sources: input.sources,
-        webStatus: input.webStatus,
-        webAvailability,
-        invocationId: input.invocationId,
-        correction,
-      });
-      const result = await invokeAgent<GlobalDecision>({
-        prepared: prepared as PreparedPackage<GlobalDecision>,
-        configured: input.configured,
-        registry: input.registry,
-        context: {
-          actor: "model",
-          threadId: input.threadId,
-          turnId: input.turnId,
-        },
-        gate: input.gate,
-        budget: input.budget,
-        ...(input.onInferenceStart
-          ? {
-              model: async (messages, hooks, invocation) => {
-                input.onInferenceStart?.();
-                const { streamOllamaTurn } = await import("../services/ollama-turn-stream");
-                const { toOllamaMessages } = await import("../runtime/ollama-wire");
-                return streamOllamaTurn(
-                  toOllamaMessages(messages),
-                  { ...input.configured, think: false, temperature: 0 },
-                  hooks.signal ?? input.budget.signal,
-                  hooks.onText,
-                  invocation,
-                );
-              },
-            }
-          : {}),
-      });
+      const classify = (probe: boolean) => {
+        const prepared = prepareInvocation({
+          purpose: "routing",
+          allowDraft: input.allowDraft,
+          singleImage: input.singleImage,
+          webContext: input.webContext,
+          localSubject: input.localSubject,
+          namesProject: probe,
+          request: input.request,
+          pending: input.pending,
+          queuedInterruption: input.queuedInterruption,
+          invocationId: input.invocationId,
+          correction,
+        });
+        return invokeAgent<RoutingResult>({
+          prepared: prepared as PreparedPackage<RoutingResult>,
+          configured: input.configured,
+          registry: input.registry,
+          context: {
+            actor: "model",
+            threadId: input.threadId,
+            turnId: input.turnId,
+          },
+          gate: input.gate,
+          budget: input.budget,
+          ...(input.onInferenceStart
+            ? {
+                model: async (messages, hooks, invocation) => {
+                  input.onInferenceStart?.();
+                  const { streamOllamaTurn } = await import("../services/ollama-turn-stream");
+                  const { toOllamaMessages } = await import("../runtime/ollama-wire");
+                  return streamOllamaTurn(
+                    toOllamaMessages(messages),
+                    { ...input.configured, think: false, temperature: 0 },
+                    hooks.signal ?? input.budget.signal,
+                    hooks.onText,
+                    invocation,
+                  );
+                },
+              }
+            : {}),
+        });
+      };
+      const probe = Boolean(namesProject && !input.pending.length && input.allowDraft !== false && !input.queuedInterruption);
+      let result = await classify(probe);
+      if (probe && "intent" in result.output && result.output.intent === "other_local") result = await classify(false);
+      // Keep proposed text outside the persisted routing decision. It grants no command authority.
+      if ("intent" in result.output) {
+        const proposed = result.output;
+        if ((proposed.intent === "code_lookup" || proposed.intent === "files") && "query" in proposed &&
+            !/\p{L}/u.test(proposed.query) && (!proposed.query.trim() || !input.request.includes(proposed.query.trim())))
+          throw new Error("Supply a descriptive module keyword for the search query.");
+        local = proposed;
+        return { kind: "new", workflowId: local.intent === "explain_or_advise" || local.intent === "write_code" ? "conversational" :
+          local.intent.startsWith("note_") && local.intent !== "note_lookup" ? "obsidian" : "commander" };
+      }
+      if (!("kind" in result.output)) {
+        if (result.output.workflowId === "commander") {
+          search = result.output;
+          return { kind: "new", workflowId: "commander" };
+        }
+        const draft = result.output;
+        const source = input.request.trim();
+        reminder = source.length <= 500 && !/[\r\n]/u.test(source)
+          ? { ...draft, task: groundedReminderTask(source, draft),
+              title: draft.title && source.includes(draft.title) ? draft.title : undefined }
+          : draft;
+        return { kind: "new", workflowId: "obsidian" };
+      }
       if (input.queuedInterruption && result.output.kind === "resume")
         throw new Error("Preexisting queued input cannot answer a pending execution.");
       if (result.output.kind === "resume" || result.output.kind === "suspend" || result.output.kind === "cancel") {
@@ -370,26 +492,59 @@ export async function routeGlobalRequest(input: {
         if (!input.pending.some((execution) => execution.id === selected.executionId && execution.revision === selected.expectedRevision))
           throw new Error("The selected execution/revision is not in the current thread/branch's pending cards.");
       }
-      const folderBound = bindFolderDecision(result.output, input.request, input.inventory, {
-        projection: input.projects,
-        unavailable: input.projectsUnavailable,
-        selectedVaultId: input.selectedVaultId,
-      });
-      if (
-        ["new", "clarify"].includes(folderBound.kind) &&
-        /\b(?:where should (?:we|i) save notes like (?:that|this) one|obsidian\.policy)\b/iu.test(input.request)
-      ) {
-        const vaults = input.inventory.folders.filter((folder) => folder.kind === "obsidian");
-        const target = folderBound.kind === "new" ? (folderBound.targetHint ?? input.selectedVaultId) : input.selectedVaultId;
-        if (!target && vaults.length > 1 && folderBound.kind === "clarify") return folderBound;
-        return {
-          kind: "new",
-          workflowId: "conversational",
-          ...(target || vaults.length === 1 ? { targetHint: target ?? vaults[0]!.id } : {}),
-          hints: { kind: "answer", target: "note" },
-        };
-      }
-      return bindResumeAnswer(bindWebRouting(folderBound, input.request, webAvailability), input.request, input.pending);
+      return result.output;
     },
   });
+
+  // A target lookup failure is not a reason to ask the model to classify again.
+  const { value, corrections } = classified;
+  if (value.kind !== "new" && value.kind !== "clarify")
+    return { value: bindResumeAnswer(value, input.request, input.pending), corrections };
+
+  if (local?.intent === "rotate_image") return { value, corrections, local };
+  const boundTargets = targets ?? (input.loadTargets ? await input.loadTargets() : input);
+  const inventory = boundTargets.inventory;
+  if (!inventory) throw new Error("Routing inventory unavailable.");
+  if (local) {
+    const bound = bindLocalIntent(local, input.request, inventory, boundTargets.projects, input.selectedVaultId);
+    return { value: bound, corrections, local };
+  }
+  const folderBound = bindFolderDecision(value, input.request, inventory, {
+    projection: boundTargets.projects,
+    unavailable: boundTargets.projectsUnavailable,
+    selectedVaultId: input.selectedVaultId,
+  });
+  if (/\b(?:where should (?:we|i) save notes like (?:that|this) one|obsidian\.policy)\b/iu.test(input.request)) {
+    const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
+    const target = folderBound.kind === "new" ? (folderBound.targetHint ?? input.selectedVaultId) : input.selectedVaultId;
+    if (!target && vaults.length > 1 && folderBound.kind === "clarify") return { value: folderBound, corrections };
+    return {
+      corrections,
+      value: {
+        kind: "new",
+        workflowId: "conversational",
+        ...(target || vaults.length === 1 ? { targetHint: target ?? vaults[0]!.id } : {}),
+        hints: { kind: "answer", target: "note" },
+      },
+    };
+  }
+  // A proposed query is never a target or permission. Local bindings take precedence.
+  if (search && folderBound.kind === "new" && folderBound.workflowId === "commander" && !folderBound.targetHint &&
+      ![input.request, input.webContext?.previousQuestion, search.query].some((text) => text && (
+        VAULT_REQUEST_PHRASE.test(text) || foldersNamedByAliases(text, inventory.folders).length ||
+        foldersNamedByDirectories(text, inventory.folders).length ||
+        boundTargets.projects?.candidates.some((project) => project.registered && [project.alias, ...project.aliases].some((alias) => mentions(text, alias)))
+      ))) {
+    const availability = input.webAvailability ?? determineWebAvailability(input.registry, input.webStatus);
+    if (availability === "ready" || availability === "offline") return { value: folderBound, corrections, search };
+  }
+  const needsWeb = folderBound.kind === "new" && (
+    (folderBound.workflowId === "commander" && WEB_SEARCH.test(input.request)) ||
+    (folderBound.workflowId === "conversational" && !folderBound.targetHint && requiresCurrentInformation(input.request))
+  );
+  if (reminder && folderBound.kind === "new" && folderBound.workflowId === "obsidian")
+    return { value: folderBound, corrections, reminder };
+  if (!needsWeb) return { value: folderBound, corrections };
+  const availability = input.webAvailability ?? determineWebAvailability(input.registry, input.webStatus);
+  return { value: bindWebRouting(folderBound, input.request, availability), corrections };
 }

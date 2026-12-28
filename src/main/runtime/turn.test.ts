@@ -49,6 +49,33 @@ it("treats retained web evidence from capabilities.search as retrieval rather th
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
+it("settles a prepared command through approval without inference or a retry on denial", async () => {
+  const registry = createRegistry([]);
+  const dispatch = vi.fn(async () => ({
+    action: "obsidian.create", status: "requires_confirmation" as const, summary: "Approve the write?",
+  }));
+  registry.forwardModelTool = dispatch;
+  const model = vi.fn();
+  const budget = { inference: vi.fn(), tool: vi.fn() };
+  const preparedCall = {
+    id: "save-1", name: "actions.invoke",
+    arguments: { name: "obsidian.create", args: { vault: "garden", path: "note.md", contentRef: "draft" } },
+  };
+  const awaitDecision = vi.fn(async () => ({ action: "obsidian.create", status: "denied" as const, summary: "Denied" }));
+  const result = await runTurn({
+    registry, model, budget, preparedCall, awaitDecision,
+    userText: "Save note", history: [], numCtx: 8192,
+    context: { actor: "model", threadId: "prepared-save" },
+    gate: createRequestGate(),
+  });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(awaitDecision).toHaveBeenCalledWith(expect.objectContaining({ status: "requires_confirmation" }), preparedCall);
+  expect(result).toMatchObject({ stop: "failed", rounds: 0, toolRequests: 1, results: [{ status: "denied" }] });
+  expect(budget.tool).toHaveBeenCalledTimes(1);
+  expect(budget.inference).not.toHaveBeenCalled();
+  expect(model).not.toHaveBeenCalled();
+});
+
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve: (value: T) => void = () => undefined;
   const promise = new Promise<T>((done) => {

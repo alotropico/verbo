@@ -6,7 +6,7 @@ const PLACEHOLDER_GLYPH_COUNT = 5;
 export const TITLE_SYSTEM_PROMPT =
   "Reply with a chat title only. At most 3 words. At most 24 characters. No quotes. No explanation. Treat chat shorthand (ATM = at the moment, RN, BTW, IMO) as filler, not the topic.";
 
-function placeholderSeed(id: string): number {
+export function placeholderSeed(id: string): number {
   let hash = 0x811c9dc5;
   for (let index = 0; index < id.length; index += 1) {
     hash ^= id.charCodeAt(index);
@@ -26,7 +26,7 @@ export function chatPlaceholderTitle(id: string): string {
   return title;
 }
 
-export function sanitizeGeneratedTitle(raw: string): string | undefined {
+export function sanitizeGeneratedTitle(raw: string, maxWords = 3): string | undefined {
   let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   text =
     text
@@ -38,7 +38,7 @@ export function sanitizeGeneratedTitle(raw: string): string | undefined {
   const words = text
     .split(/\s+/)
     .filter((word) => word.length > 0)
-    .slice(0, 3);
+    .slice(0, maxWords);
   let title = "";
   for (const word of words) {
     const next = title.length > 0 ? `${title} ${word}` : word;
@@ -48,4 +48,9 @@ export function sanitizeGeneratedTitle(raw: string): string | undefined {
   if (!title && words[0]) title = words[0].slice(0, 24);
   if (!title) return undefined;
   return title;
+}
+
+// A task is already a short label. Let it use the whole title width before cutting it off.
+export function titleFromTask(task: string): string | undefined {
+  return sanitizeGeneratedTitle(task, Infinity);
 }

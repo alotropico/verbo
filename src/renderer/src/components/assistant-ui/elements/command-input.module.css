@@ -1,0 +1,39 @@
+.options {
+  max-height: min(34vh, rem(288px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.option {
+  align-items: baseline;
+  display: flex;
+  gap: var(--mantine-spacing-md);
+  padding-block: rem(8px);
+}
+
+.command {
+  flex: none;
+  font: 500 rem(13px)/1.5 var(--font-mono);
+  max-width: 65%;
+  overflow-wrap: anywhere;
+}
+
+.description {
+  color: var(--muted-foreground);
+  font-size: var(--mantine-font-size-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hints {
+  align-items: center;
+  border-color: var(--border);
+  color: var(--muted-foreground);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: var(--mantine-font-size-xs);
+  gap: var(--mantine-spacing-sm);
+  padding: rem(6px) var(--mantine-spacing-sm);
+}

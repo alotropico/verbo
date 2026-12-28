@@ -68,6 +68,8 @@ export function recoverSettings(raw: unknown): SettingsRecovery {
   }
   return {
     settings: {
+      ...(typeof raw.solCoding === "boolean" ? { solCoding: raw.solCoding } : {}),
+      ...(typeof raw.generateChatImages === "boolean" ? { generateChatImages: raw.generateChatImages } : {}),
       ...(Object.keys(rolePrompts).length ? { rolePrompts } : {}),
       model,
       think,

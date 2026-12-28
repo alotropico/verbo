@@ -28,6 +28,9 @@ export const chatSettingsSchema = z.object({
   temperature: z.number().min(0).max(2),
   numCtx: z.number().int().min(512).max(131072),
   keepAlive: z.string().min(1).max(32),
+  solCoding: z.boolean().optional(),
+  grokFallback: z.boolean().optional(),
+  generateChatImages: z.boolean().optional(),
   rolePrompts: rolePromptsSchema.optional(),
   roles: z
     .record(z.string().regex(/^[a-z][a-z0-9-]{0,79}$/u), inferenceRoleSchema)
@@ -42,7 +45,11 @@ export const remoteThreadMetadataSchema = z.object({
   title: z.string().optional(),
   lastMessageAt: z.number().int().nonnegative().optional(),
   messageCount: z.number().int().nonnegative().optional(),
+  replyStatus: z.enum(["success", "warning", "error"]).optional(),
+  fallbackFamily: z.string().max(32).optional(),
 });
+
+export type ThreadMiniature = { src: string | null; generating: boolean; paletteIndex: number };
 
 export type RemoteThreadMetadata = z.infer<typeof remoteThreadMetadataSchema>;
 

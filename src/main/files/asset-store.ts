@@ -20,7 +20,7 @@ import {
 import { type CommandResource } from "../../shared/command-receipts";
 import { TEXT_EXTENSIONS } from "../../shared/file-query";
 import { FILE_READER_LIMITS } from "../../shared/file-readers";
-import { aloData } from "../alo/data-client";
+import { aloData, aloDataAsync } from "../alo/data-client";
 import { readImageMeta } from "./image-meta";
 import { extractPdfText } from "./pdf-text";
 
@@ -28,6 +28,7 @@ const TEXT = new Set<string>(TEXT_EXTENSIONS);
 
 export type AssetStore = {
   text(threadId: string, id: string): string | null;
+  textAsync(threadId: string, id: string): Promise<string | null>;
   /** Live command references are metadata, separate from copied upload bytes. */
   liveReferences(threadId: string, receiptId: string): CommandResource[];
   put(input: {
@@ -186,6 +187,13 @@ export function createAssetStore(
     return stored ?? null;
   }
 
+  function localText(stored: AttachmentRow, threadId: string): string | null {
+    if (stored.thread_id !== threadId || !stored.media_type.startsWith("text/") || stored.byte_size > 2_000_000)
+      return null;
+    const bytes = readManaged(root, stored.id);
+    return bytes && intact(stored, bytes) ? utf8(bytes) : null;
+  }
+
   return {
     liveReferences: (threadId, receiptId) =>
       readLiveReferences(database, receiptId, threadId),
@@ -284,16 +292,11 @@ export function createAssetStore(
     },
     text(threadId, id) {
       const stored = row(id);
-      if (!stored) return aloData("assets.text", { id }, threadId);
-      if (
-        !stored ||
-        stored.thread_id !== threadId ||
-        !stored.media_type.startsWith("text/") ||
-        stored.byte_size > 2_000_000
-      )
-        return null;
-      const bytes = readManaged(root, id);
-      return bytes && intact(stored, bytes) ? utf8(bytes) : null;
+      return stored ? localText(stored, threadId) : aloData("assets.text", { id }, threadId);
+    },
+    async textAsync(threadId, id) {
+      const stored = row(id);
+      return stored ? localText(stored, threadId) : aloDataAsync<string | null>("assets.text", { id }, threadId);
     },
     excerpt(threadId, ids) {
       const unique = [...new Set(ids)].slice(0, ATTACHMENT_LIMITS.maxPerTurn);

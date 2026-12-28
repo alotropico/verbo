@@ -93,6 +93,9 @@ export type ExchangeTrace = {
 };
 
 export type ModelExchange = {
+  tokenUsage?: import("./token-usage").TokenUsage;
+  /** Captured at dispatch so a role change cannot relabel saved chats. */
+  remoteFamily?: string;
   capturePolicy?: "redacted" | "exact";
   id: string;
   startedAt: number;

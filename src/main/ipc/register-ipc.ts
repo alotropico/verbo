@@ -4,7 +4,7 @@ import { readProjectDescriptions, saveProjectDescription } from "../services/pro
 import { app, clipboard, dialog, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { inferenceRoles } from "../../shared/config";
+import { inferenceRoles, type ChatSettings } from "../../shared/config";
 import { z } from "zod";
 import { approvalDecisionSchema, approvalReviewSchema } from "../../shared/action-contract";
 import { agsHostAddSchema } from "../../shared/ags";
@@ -40,6 +40,9 @@ import { buildActionsOverview } from "../capabilities/overview";
 import { recordActionAudit } from "../db/action-audit";
 import { clearAgsCheck, saveAgsCheck } from "../db/ags-check";
 import { readCommandReceipt } from "../db/command-receipts";
+import { readChatMetadata, saveTokenUsage } from "../db/token-usage";
+import { readChatStats } from "../services/chat-stats";
+import { STATS_RANGES } from "../../shared/chat-stats";
 import { getDatabase } from "../db/database";
 import { createMemoryStore } from "../db/memory";
 import { createRootStore } from "../db/registered-roots";
@@ -66,7 +69,8 @@ import { registerDiagnosticIpc } from "./diagnostic-ipc";
 import { getVisualRunner } from "../runner/session";
 import { assertRunnerThread } from "../runner/access";
 import { turnDispatcher } from "../runtime/queue-service";
-import { liveTurnForThread } from "../runtime/turn-session";
+import { createThreadMiniatures } from "../services/thread-miniatures";
+import { liveTurnForThread, liveTurnIds, subscribeTurnEvents } from "../runtime/turn-session";
 import {
   appendMessage,
   archiveThread,
@@ -74,13 +78,14 @@ import {
   fetchThread,
   initializeThread,
   listThreads,
+  sentHistory,
   loadHistory,
   renameThread,
   unarchiveThread,
 } from "../services/conversations";
-import { fetchOllamaStatus } from "../services/ollama";
+import { fetchOllamaStatus, modelGpuPercent, preloadDecisionModel } from "../services/ollama";
 import { loadSettings, loadSettingsReportAsync, saveSettingsAsync, patchSettingsAsync } from "../services/settings-store";
-import { generateThreadTitle } from "../services/thread-title";
+import { generateInitialThreadTitle } from "../services/thread-title";
 import { generateWelcomeLine } from "../services/welcome-line";
 import { discoverApplications } from "../software/application-discovery";
 import { registerAttachmentIpc } from "./attachment-ipc";
@@ -121,6 +126,52 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   registerAttachmentIpc(mainWindow);
   registerAssistantStreamIpc(mainWindow);
 
+  const miniatures = createThreadMiniatures(getDatabase(), (id) => {
+    if (!mainWindow.isDestroyed()) mainWindow.webContents.send(IPC_CHANNELS.miniatureChanged, id);
+  });
+  function applyImageSettings(settings: ChatSettings): ChatSettings {
+    miniatures.setAutomaticEnabled(settings.generateChatImages !== false);
+    return settings;
+  }
+  applyImageSettings(loadSettings());
+  const unsubscribe = subscribeTurnEvents((_turnId, event) => {
+    if (event.type === "finalization" && event.state === "saved" && !getVisualRunner()) miniatures.generateInitial(event.threadId);
+  });
+  mainWindow.once("closed", () => {
+    unsubscribe();
+    miniatures.dispose();
+    ipcMain.removeHandler(IPC_CHANNELS.miniatureRead);
+    ipcMain.removeHandler(IPC_CHANNELS.miniatureGenerate);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.miniatureRead, (event, remoteId: unknown, size: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const id = threadIdSchema.parse(remoteId);
+    assertRunnerThread(id);
+    return miniatures.read(id, z.enum(["thumbnail", "original"]).optional().parse(size));
+  });
+  ipcMain.handle(IPC_CHANNELS.miniatureGenerate, (event, remoteId: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const id = threadIdSchema.parse(remoteId);
+    assertRunnerThread(id);
+    return miniatures.regenerate(id);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.chatMetadata, (event, remoteId: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    const id = threadIdSchema.parse(remoteId);
+    assertRunnerThread(id);
+    return readChatMetadata(getDatabase(), id);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.chatStats, (event, range: unknown) => {
+    assertTrustedWindow(event, mainWindow);
+    if (getVisualRunner()) throw new Error("Chat stats are unavailable in the visual runner.");
+    const days = STATS_RANGES.find((value) => value === range);
+    if (!days) throw new Error("Invalid stats range.");
+    return readChatStats(getDatabase(), days);
+  });
+
   ipcMain.handle(IPC_CHANNELS.threadsList, (event) => {
     assertTrustedWindow(event, mainWindow);
     const runner = getVisualRunner();
@@ -135,7 +186,11 @@ export function registerIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle(IPC_CHANNELS.threadsRename, (event, remoteId: unknown, title: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    renameThread(threadIdSchema.parse(remoteId), titleSchema.parse(title));
+    const id = threadIdSchema.parse(remoteId);
+    assertRunnerThread(id);
+    const parsedTitle = titleSchema.parse(title);
+    renameThread(id, parsedTitle);
+    miniatures.titleSaved(id, parsedTitle);
   });
 
   ipcMain.handle(IPC_CHANNELS.threadsArchive, (event, remoteId: unknown) => {
@@ -150,7 +205,9 @@ export function registerIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle(IPC_CHANNELS.threadsDelete, (event, remoteId: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    deleteThread(threadIdSchema.parse(remoteId));
+    const id = threadIdSchema.parse(remoteId);
+    deleteThread(id);
+    miniatures.forget(id);
   });
 
   ipcMain.handle(IPC_CHANNELS.threadsFetch, (event, remoteId: unknown) => {
@@ -163,11 +220,24 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.threadsGenerateTitle, async (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = generateTitleSchema.parse(payload);
-    const title = titleSchema.parse(await generateThreadTitle(data.threadId, data.messages, loadSettings()));
+    assertRunnerThread(data.threadId);
+    const before = fetchThread(data.threadId).title;
+    const settings = loadSettings();
+    const title = titleSchema.parse(await generateInitialThreadTitle(data.threadId, data.messages, settings, (usage) => {
+      saveTokenUsage(getDatabase(), { id: randomUUID(), threadId: data.threadId, model: settings.model, usage });
+    }));
+    const current = fetchThread(data.threadId);
+    if (current.title !== before) return current.title ?? title;
     // The runtime shows the streamed title immediately and calls rename only to
     // settle a race. The generated title has to be stored here to survive reload.
     renameThread(data.threadId, title);
+    miniatures.titleSaved(data.threadId, title);
     return title;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.sentHistory, (event) => {
+    assertTrustedWindow(event, mainWindow);
+    return getVisualRunner() ? [] : sentHistory();
   });
 
   ipcMain.handle(IPC_CHANNELS.messagesLoad, (event, threadId: unknown) => {
@@ -203,19 +273,26 @@ export function registerIpc(mainWindow: BrowserWindow): void {
   ipcMain.handle(IPC_CHANNELS.ollamaWelcomeLine, async (event, payload: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const data = welcomeLineSchema.parse(payload);
-    return generateWelcomeLine(data, loadSettings());
+    const settings = loadSettings();
+    if (liveTurnIds().length) return "";
+    // A welcome request can be cancelled when a chat starts. Keep a cold load
+    // separate so the foreground request can reuse it instead of loading twice.
+    if ((await modelGpuPercent(settings.model)) === "idle" && !liveTurnIds().length)
+      await preloadDecisionModel(settings).catch(() => undefined);
+    return liveTurnIds().length ? "" : generateWelcomeLine(data, settings);
   });
 
   ipcMain.handle(IPC_CHANNELS.ollamaStatus, async (event) => {
     assertTrustedWindow(event, mainWindow);
     const { settings } = await loadSettingsReportAsync();
-    const status = await fetchOllamaStatus();
+    const [status, gpuPercent] = await Promise.all([fetchOllamaStatus(), modelGpuPercent(settings.model)]);
     if (!status.ok) return status;
     const hasModel = status.models.includes(settings.model);
     return {
       ...status,
       configuredModel: settings.model,
       modelInstalled: hasModel,
+      gpuPercent,
     };
   });
 
@@ -226,12 +303,12 @@ export function registerIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (event, settings: unknown) => {
     assertTrustedWindow(event, mainWindow);
-    return saveSettingsAsync(chatSettingsSchema.parse(settings));
+    return saveSettingsAsync(chatSettingsSchema.parse(settings)).then(applyImageSettings);
   });
   ipcMain.handle(IPC_CHANNELS.settingsPatch, (event, input: unknown) => {
     assertTrustedWindow(event, mainWindow);
     const patch = chatSettingsSchema.partial().strict().parse(input);
-    return patchSettingsAsync(patch);
+    return patchSettingsAsync(patch).then(applyImageSettings);
   });
 
   ipcMain.handle(IPC_CHANNELS.memoryList, async (event, payload: unknown) => {
@@ -563,7 +640,7 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     const data = approvalDecisionSchema.parse(payload);
     const database = getDatabase();
     const scopes = createScopeStore(database);
-    const review = reviewOperation({
+    const review = await reviewOperation({
       database,
       scopes,
       operationId: data.operationId,

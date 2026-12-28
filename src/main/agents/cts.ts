@@ -89,13 +89,16 @@ export function resolveCTS(input: {
   if (!profile.tools) grants = { modules: [], actions: [] };
   const instructionSources = sources.filter((source) => source.kind === "instructions");
   const dataSources = sources.filter((source) => source.kind === "data");
+  // Keep versioned workflow definitions intact for pending executions. The standalone
+  // Commander uses its role prompt and assigned guidance for tool selection.
+  const selecting = input.agentId === "commander" && input.attribution?.workflowId === "commander";
   const instructions = [
-    IMMUTABLE_AGENT_INSTRUCTIONS,
+    selecting ? undefined : IMMUTABLE_AGENT_INSTRUCTIONS,
     input.includeProfileInstructions === false || input.workflow?.promptMode === "replace" || input.step?.promptMode === "replace"
       ? undefined
       : rolePrompt(input.agentId),
-    input.workflow?.instructions,
-    input.step?.instructions,
+    selecting ? undefined : input.workflow?.instructions,
+    selecting ? undefined : input.step?.instructions,
     input.trustedInstructions,
     ...instructionSources.map((source) => `Assigned guidance (${source.id}):\n${source.text}`),
   ]

@@ -180,7 +180,23 @@
   line-height: 1.6;
 }
 
+.loader {
+  flex: none;
+  vertical-align: middle;
+}
+
+.loader::after {
+  /* Keep the rotating gap visible over the global pseudo-element border reset. */
+  border-color: var(--loader-color) var(--loader-color) var(--loader-color) transparent;
+  animation-duration: 800ms;
+  border-width: clamp(rem(1px), calc(var(--loader-size) / 8), rem(2px));
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .loader::after {
+    animation: none;
+  }
+
   .button,
   .input {
     transition: none;

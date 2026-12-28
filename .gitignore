@@ -60,3 +60,4 @@ node_modules/
 # Prepared standalone Alo bundle (recreated by alo:prepare)
 resources/alo/
 resources/services/
+resources/alo-release-*/

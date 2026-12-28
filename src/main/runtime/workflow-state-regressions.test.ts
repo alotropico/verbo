@@ -12,7 +12,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const route: ScriptStep = {
   expect: "decision.routing",
-  reply: { content: JSON.stringify({ kind: "new", workflowId: "commander", workflowVersion: 2 }) },
+  reply: { content: JSON.stringify({ workflowId: "commander" }) },
 };
 const invoke = (name: string, args: Record<string, unknown>): ScriptedReply => ({
   toolCalls: [{ name: "actions.invoke", arguments: { name, args } }],
@@ -290,7 +290,7 @@ describe("workflow completion and acceptance regressions (real controller and Al
 
   it("publishes a readable incomplete answer when a conversational lookup fails after a successful search", async () => {
     const script = captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "commander", reply: invoke("files.search", { root: "scope:/", mode: "content", query: "restaurant" }) },
     ]);
     const scriptedFetch = globalThis.fetch;
@@ -327,7 +327,7 @@ describe("workflow completion and acceptance regressions (real controller and Al
       reply: { toolCalls: [{ name: "capabilities.search", arguments: { query: "restaurant" } }] },
     };
     const script = captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 2 }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "commander", reply: { toolCalls: [{ name: "capabilities.list", arguments: {} }] } },
       search,
       ...["environment", "files", "obsidian", "memory", "projects"].map((category): ScriptStep => ({
@@ -386,7 +386,7 @@ describe("workflow completion and acceptance regressions (real controller and Al
       reply: { toolCalls: [{ name: "capabilities.search", arguments: { query: "restaurant" } }] },
     };
     const script = captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational", workflowVersion: 2 }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       search,
       { expect: "commander", reply: { toolCalls: [{ name: "capabilities.list", arguments: {} }] } },
       search,
@@ -428,17 +428,14 @@ describe("workflow completion and acceptance regressions (real controller and Al
   }, 120_000);
 
   it.each([true, false])(
-    "searches restaurant content in the Obsidian vault (routing selected target: %s)",
+    "searches restaurant content in the Obsidian vault (direct search: %s)",
     async (selected) => {
       const script = captureOllama([
         {
           expect: "decision.routing",
           reply: (body) => {
-            const task = JSON.parse(body.messages.at(-1)!.content) as { vaultSelection: { count: number; soleVaultAlias: string } };
-            expect(task.vaultSelection).toEqual({ count: 1, soleVaultAlias: "garden" });
-            return {
-              content: JSON.stringify({ kind: "new", workflowId: "conversational", ...(selected ? { targetHint: "garden" } : {}) }),
-            };
+            expect(body.messages.at(-1)!.content).toBe("Which restaurants are mentioned in my vault?");
+            return { content: JSON.stringify({ workflowId: "conversational" }) };
           },
         },
         {

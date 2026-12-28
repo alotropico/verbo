@@ -8,7 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import { executableIdentity } from "../../shared/verified-executable";
 import { processRequestSchema, type ProjectProcessBinding, type ProjectProcessRequest } from "../../shared/project-process";
 import type { ActionResult } from "../../shared/action-contract";
-import { ownBrowserProcessTree } from "./process-tree";
+import { ownProcessTree } from "./process-tree";
 
 const ACTION = "projects.cli";
 const LIMIT = 3200;
@@ -42,7 +42,7 @@ export type ProjectProcessOwner = {
 
 export function createProjectProcessOwner({
   directory,
-  ownTree = ownBrowserProcessTree,
+  ownTree = ownProcessTree,
 }: {
   directory: string;
   ownTree?: (pid: number) => () => void;

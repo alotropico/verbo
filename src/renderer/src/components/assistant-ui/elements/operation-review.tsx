@@ -50,7 +50,7 @@ function OperationReview({
   const aui = useAui();
   const [review, setReview] = useState<ReviewResponse | null>(null);
   const [receipt, setReceipt] = useState<ActionResult | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -131,32 +131,34 @@ function OperationReview({
       {waiting && window.verbo?.operations ? (
         <div className={styles.actions}>
           <Button
-            disabled={busy}
+            loading={busy === "deny"}
+            disabled={busy !== null}
             variant="default"
             onClick={() => {
               if (!operationId || !threadId) return;
-              setBusy(true);
+              setBusy("deny");
               setError(null);
               void window.verbo.operations
                 .confirm({ operationId, threadId, decision: "deny" })
                 .then(decided)
                 .catch(() => setError("Confirmation did not finish."))
-                .finally(() => setBusy(false));
+                .finally(() => setBusy(null));
             }}
           >
             Deny
           </Button>
           <Button
-            disabled={busy}
+            loading={busy === "approve"}
+            disabled={busy !== null}
             onClick={() => {
               if (!operationId || !threadId) return;
-              setBusy(true);
+              setBusy("approve");
               setError(null);
               void window.verbo.operations
                 .confirm({ operationId, threadId, decision: "approve" })
                 .then(decided)
                 .catch(() => setError("Confirmation did not finish."))
-                .finally(() => setBusy(false));
+                .finally(() => setBusy(null));
             }}
           >
             Approve

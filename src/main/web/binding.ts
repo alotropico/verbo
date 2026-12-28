@@ -21,6 +21,7 @@ export function webSettingsVersion(settings: WebSettings): string {
         pageSize: settings.pageSize,
         maxSnippetChars: settings.maxSnippetChars,
         timeoutMs: settings.timeoutMs,
+        ...(settings.crossrefFallback ? { crossrefFallback: true } : {}),
       }),
     )
     .digest("hex")
@@ -98,7 +99,11 @@ export function createWebBindingResolver(deps: {
         serviceInstanceId: status.instanceId,
         tokenPath: deps.tokenPath(),
         settingsVersion: webSettingsVersion(settings),
-        settings: { engines: [...settings.engines], timeoutMs: settings.timeoutMs },
+        settings: {
+          engines: [...settings.engines],
+          timeoutMs: settings.timeoutMs,
+          ...(settings.crossrefFallback ? { crossrefFallback: true } : {}),
+        },
       },
     };
   };

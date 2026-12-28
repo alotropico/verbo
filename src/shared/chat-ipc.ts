@@ -92,7 +92,7 @@ export type ChatEvent = (
       reporting?: boolean;
       resultReadyAt?: number;
       stop?: ChatTurnStop;
-      replyProducer?: "conversational" | "responder" | "controller";
+      replyProducer?: "conversational" | "commander" | "responder" | "controller";
       replyInvocationId?: string;
     }
   | { type: "execution_trace"; trace: ExecutionTrace }

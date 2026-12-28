@@ -8,18 +8,11 @@
   block-size: rem(8px);
   border-radius: 999px;
   inline-size: rem(8px);
+  margin-inline: rem(1px);
 }
 
 .ready {
   background: var(--primary);
-}
-
-.pending {
-  animation: statusBlink 1.6s ease-in-out infinite;
-}
-
-.starting {
-  background: var(--muted-foreground);
 }
 
 .statusButton {
@@ -48,17 +41,4 @@
   display: grid;
   gap: rem(8px);
   max-width: rem(280px);
-}
-
-@keyframes statusBlink {
-  50% {
-    opacity: 0.2;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pending {
-    animation: none;
-    opacity: 0.55;
-  }
 }

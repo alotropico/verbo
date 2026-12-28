@@ -121,10 +121,10 @@ it("settings, Memory context, files, review and confirmation work without Verbo 
     threadId: "thread",
     sessionId: "Verbo process session",
   };
-  expect(reviewOperation(input).ok).toBe(true);
+  expect((await reviewOperation(input)).ok).toBe(true);
   expect((await decideOperation({ ...input, decision: "approve" })).status).toBe("success");
   expect(readFileSync(join(root, "note.md"), "utf8")).toBe("after");
-  expect(readCommandReceipt(database, edit.operationId!, "thread")?.result.status).toBe("success");
+  expect((await readCommandReceipt(database, edit.operationId!, "thread"))?.result.status).toBe("success");
 }, 30000);
 it("project, application, AGS and import settings have one owner", () => {
   const { database, root } = fixture();
@@ -499,7 +499,7 @@ it("settings history is written and read by Alo without app command SQL", () => 
   });
 });
 
-it("the single-read command settings snapshot equals the former two-registry result", () => {
+it("the single-read command settings snapshot equals the former two-registry result", async () => {
   const { database } = fixture();
   expect(
     saveCommandOverride(database, [], {
@@ -517,6 +517,9 @@ it("the single-read command settings snapshot equals the former two-registry res
   };
   const snapshot = readCommandSettingsSnapshot();
   expect(snapshot).toEqual(former);
+  // Use fresh registries so the workflow exercises the node-only owner call.
+  expect(await registryForDatabase(database).nodesAsync!()).toEqual(snapshot.nodes);
+  expect(await registryForDatabase(database, true).nodesAsync!()).toEqual(snapshot.defaults);
   expect(snapshot.nodes.find((node) => node.id === "environment.platform")?.aliases).toContain("snapshot-alias");
   expect(snapshot.defaults.find((node) => node.id === "environment.platform")?.aliases).not.toContain("snapshot-alias");
-});
+}, 30_000);

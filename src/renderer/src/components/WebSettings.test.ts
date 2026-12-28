@@ -41,6 +41,7 @@ it("loads the saved draft before editing and preserves it across remounts", asyn
   vi.unstubAllGlobals();
   const markup = render();
   expect(markup).toContain("Enable Google");
+  expect(markup).toContain("Use Crossref as a last fallback");
   expect(controls.get("Page size")?.value).toBe(2);
   expect(controls.get("Maximum snippet length")?.value).toBe(420);
   controls.get("Page size")?.onChange(3);

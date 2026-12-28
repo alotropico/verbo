@@ -5,7 +5,7 @@ import { revealTextPrefix } from "@shared/speech-reveal";
 import { useMemo, type ReactElement } from "react";
 
 import { useVoiceSession } from "@/components/voice-session-context";
-import { cx } from "@/lib/cx";
+import { PendingIndicator } from "./pending-indicator";
 
 import { MarkdownText } from "./markdown-text";
 import styles from "./thread.module.css";
@@ -31,20 +31,6 @@ function useSpeechReveal(): SpeechReveal {
   return { mode: "full" };
 }
 
-function SpeechPending(): ReactElement {
-  return (
-    <span
-      className={styles.typingDots}
-      role="status"
-      aria-label="Preparing speech"
-    >
-      <span className={styles.typingDot} />
-      <span className={cx(styles.typingDot, styles.typingDotSecond)} />
-      <span className={cx(styles.typingDot, styles.typingDotThird)} />
-    </span>
-  );
-}
-
 export function SpeechSyncedText({
   plain = false,
 }: {
@@ -66,7 +52,7 @@ export function SpeechSyncedText({
   if (reveal.mode === "hidden") return null;
   const shown =
     reveal.mode === "partial" ? revealTextPrefix(text, ratio) : text;
-  if (reveal.mode === "partial" && shown.length === 0) return <SpeechPending />;
+  if (reveal.mode === "partial" && shown.length === 0) return <PendingIndicator label="Preparing speech" />;
   if (plain) return <p className={styles.spokenText}>{shown}</p>;
   return (
     <MarkdownText defer={reveal.mode !== "partial"} preprocess={preprocess} />

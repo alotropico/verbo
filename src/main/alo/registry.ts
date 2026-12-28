@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { actionResultSchema, type ActionResult } from "../../shared/action-contract";
 import { commandNodeSchema, type CommandSettings } from "../../shared/commands";
+import { AGENT_PROFILES } from "../agents/profiles";
 import { activeInvocation, bindApprovalInvocation, withInvocation } from "../agents/policy";
 import type { CapabilityRegistry } from "../capabilities/registry";
 import { createAssetStore } from "../files/asset-store";
@@ -66,7 +67,8 @@ export function createAloRegistry(
   /** Attachment store directory; production resolves it from Electron userData, tests/benchmarks pass an isolated one. */
   attachmentsDir?: string,
 ): CapabilityRegistry {
-  const settings = readCommandSettings();
+  let cachedSettings: Settings | undefined;
+  const settings = (): Settings => (cachedSettings ??= readCommandSettings());
   // Only a per-read human snapshot. Every new settings/catalog read constructs a fresh registry.
   const catalog = (operation: string, args: Record<string, unknown> = {}): unknown =>
     aloCallSync({
@@ -75,15 +77,36 @@ export function createAloRegistry(
       context: aloContext(),
     });
   const registry: CapabilityRegistry = {
+    // Alo enforces the current catalog at discovery and dispatch. No UI catalog read for tool selection.
+    modelModules: AGENT_PROFILES.commander.grants.modules,
     nodes: () =>
       activeInvocation()
         ? (catalog("nodes") as ReturnType<CapabilityRegistry["nodes"]>)
         : defaultsOnly
-          ? settings.defaults
-          : settings.nodes,
+          ? settings().defaults
+          : settings().nodes,
+    nodesAsync: async (signal) => {
+      // The workflow only needs the current node list. settings.read also
+      // builds the defaults registry and describes every command in detail.
+      if (!activeInvocation()) {
+        if (cachedSettings) return defaultsOnly ? cachedSettings.defaults : cachedSettings.nodes;
+        if (defaultsOnly) {
+          const snapshot = await aloCall({ method: "settings.read", context: aloContext() }, signal);
+          return settingsSchema.parse(snapshot).defaults;
+        }
+      }
+      const nodes = await aloCall({ method: "catalog", args: { operation: "nodes" }, context: aloContext() }, signal);
+      return z.array(commandNodeSchema).parse(nodes);
+    },
     metadata: () =>
-      activeInvocation() ? (catalog("metadata") as ReturnType<NonNullable<CapabilityRegistry["metadata"]>>) : settings.metadata,
+      activeInvocation() ? (catalog("metadata") as ReturnType<NonNullable<CapabilityRegistry["metadata"]>>) : settings().metadata,
     resolve: (name) => catalog("resolve", { name }) as ReturnType<CapabilityRegistry["resolve"]>,
+    normalizeAsync: async (name, args, signal) => {
+      const result = await aloCall({
+        method: "catalog", args: { operation: "normalize", name, args }, context: aloContext(),
+      }, signal);
+      return z.object({ name: z.string(), args: z.record(z.string(), z.unknown()) }).parse(result);
+    },
     normalize: (name, args) =>
       catalog("normalize", { name, args }) as {
         name: string;
@@ -92,9 +115,9 @@ export function createAloRegistry(
     list: (name) => catalog("list", { name }) as ReturnType<CapabilityRegistry["list"]>,
     search: (query) => catalog("search", { query }) as ReturnType<CapabilityRegistry["search"]>,
     describe: (ids) =>
-      !activeInvocation() && ids.every((id) => settings.entries.some((entry) => entry.id === id))
+      !activeInvocation() && ids.every((id) => settings().entries.some((entry) => entry.id === id))
         ? {
-            entries: ids.slice(0, 8).map((id) => settings.entries.find((entry) => entry.id === id)!),
+            entries: ids.slice(0, 8).map((id) => settings().entries.find((entry) => entry.id === id)!),
             truncated: ids.length > 8,
           }
         : (catalog("describe", { ids }) as ReturnType<CapabilityRegistry["describe"]>),
@@ -110,11 +133,10 @@ export function createAloRegistry(
           let admitted: z.infer<typeof admissionSchema>;
           try {
             admitted = admissionSchema.parse(
-              aloCallSync({
-                method: "catalog",
-                args: { operation: "admit", name, args },
-                context: aloContext(context, database, args),
-              }),
+              await aloCall(
+                { method: "catalog", args: { operation: "admit", name, args }, context: aloContext(context, database, args) },
+                context.signal,
+              ),
             );
           } catch (error) {
             reportAloFailure(error);
@@ -148,12 +170,18 @@ export function createAloRegistry(
                     code: "missing_content",
                     summary: "The referenced upload is unavailable.",
                   };
-                aloCallSync({
-                  method: "assets.put",
-                  args: { id: ref, name: String(upload.name), text },
-                  context: { actor: "ui", threadId: context.threadId },
-                });
-              } catch {
+                // Reuse the live bridge for the draft instead of starting a process per upload.
+                await aloCall(
+                  {
+                    method: "assets.put",
+                    args: { id: ref, name: String(upload.name), text },
+                    context: { actor: "ui", threadId: context.threadId },
+                  },
+                  context.signal,
+                );
+              } catch (error) {
+                if (context.signal?.aborted) return { action: admitted.name, status: "cancelled", summary: "Operation cancelled." };
+                reportAloFailure(error);
                 return {
                   action: admitted.name,
                   status: "error",
@@ -175,7 +203,13 @@ export function createAloRegistry(
               admitted.name,
               admitted.args,
               processMutation ? "mutation" : admitted.kind,
-              registry.normalize?.(admitted.name, admitted.args).args,
+              // Keep owner canonicalization for replay, using the same live bridge as admission.
+              z.object({ args: z.record(z.string(), z.unknown()) }).parse(
+                await aloCall(
+                  { method: "catalog", args: { operation: "normalize", name: admitted.name, args: admitted.args }, context: aloContext() },
+                  context.signal,
+                ),
+              ).args,
             );
           } catch (error) {
             const failure = error as { code?: string; message?: string };
@@ -292,6 +326,8 @@ export function createAloRegistry(
       }
       // Unified public retrieval uses the same lazy service binding as an explicit web action.
       // Admission happens first so discovery cannot start a service outside the step's grants.
+      // The tool frame goes to dispatchModelTool in Alo's src/engine/registry.ts.
+      // @see [src/engine/registry.ts](../../../resources/alo/app/node_modules/alo/dist/engine/registry.js)
       if (
         name === "capabilities.search" &&
         args &&
@@ -301,18 +337,24 @@ export function createAloRegistry(
         context.resolveWebBinding
       ) {
         const search = z
-          .object({ query: z.string().min(2).max(128), cursor: z.string().optional(), scope: z.never().optional() })
+          .object({
+            query: z.string().min(2).max(128),
+            cursor: z.string().optional(),
+            scope: z.never().optional(),
+            research: z.boolean().optional(),
+          })
           .passthrough()
           .safeParse(args);
         if (search.success) {
           const action = search.data.cursor ? "web.next" : "web.search";
-          const webArgs = search.data.cursor ? { cursor: search.data.cursor } : { query: search.data.query };
+          const webArgs = search.data.cursor
+            ? { cursor: search.data.cursor }
+            : { query: search.data.query, ...(search.data.research ? { research: true } : {}) };
           const admitted = admissionSchema.parse(
-            aloCallSync({
-              method: "catalog",
-              args: { operation: "admit", name: action, args: webArgs },
-              context: aloContext(context, database),
-            }),
+            await aloCall(
+              { method: "catalog", args: { operation: "admit", name: action, args: webArgs }, context: aloContext(context, database) },
+              context.signal,
+            ),
           );
           if (!admitted.ok) return admitted.result;
           const resolved = await context.resolveWebBinding(context.signal);

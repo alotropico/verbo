@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { OLLAMA_BASE_URL } from "../../shared/config";
+import { ownProcessTree } from "../platform/process-tree";
 import { createServiceManager, type ServiceManager } from "./service-manager";
 
 type VoiceModule = {
@@ -84,13 +85,32 @@ function spawnOllama(): { pid: number | null; kill: () => void } {
     throw new Error("Ollama is not running and `ollama` was not found on PATH.");
   }
   const child: ChildProcess = spawn(executable, ["serve"], {
+    // Share one resident model across Verbo roles. Honor explicit server settings.
+    env: {
+      ...process.env,
+      OLLAMA_MAX_LOADED_MODELS: process.env.OLLAMA_MAX_LOADED_MODELS ?? "1",
+      OLLAMA_NUM_PARALLEL: process.env.OLLAMA_NUM_PARALLEL ?? "1",
+    },
     stdio: "ignore",
     windowsHide: true,
   });
+  // A model runner can outlive "ollama serve" and retain GPU memory on Windows.
+  // Attach only the process we spawned, never a server found by probeOllama.
+  let closeTree: (() => void) | undefined;
+  if (process.platform === "win32" && child.pid) {
+    try {
+      closeTree = ownProcessTree(child.pid);
+    } catch {
+      console.warn("Could not attach the Ollama worker tree. Falling back to server shutdown.");
+    }
+  }
+  child.once("error", () => closeTree?.());
+  child.once("exit", () => closeTree?.());
   return {
     pid: child.pid ?? null,
     kill: () => {
-      if (!child.killed) child.kill();
+      if (closeTree) closeTree();
+      else if (!child.killed) child.kill();
     },
   };
 }

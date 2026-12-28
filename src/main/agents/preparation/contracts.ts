@@ -1,16 +1,14 @@
+import type { SearchDraft } from "./routing-output";
 import type { z } from "zod";
 import type { AgentId, PendingQuestion, WorkflowAttribution } from "../../../shared/workflows";
 import type { ActionResult } from "../../../shared/action-contract";
 import type { CapabilityGrant, InvocationPolicy } from "../policy";
 import type { CapabilityPatch, ContextPatch } from "../../workflows/definition";
 import type { ContextMessage } from "../../runtime/context-builder";
-import type { RoutingInventory } from "../../files/routing-inventory";
 import type { ExecutionSummary } from "../../../shared/workflows";
 import type { ContextSource } from "../cts";
 import type { CommandMetadata } from "../../../shared/command-metadata";
 import type { ReceiptEvidence, ReferenceExcerpt } from "./task-projection";
-import type { ProjectRoutingProjection } from "./project-projector";
-import type { CapabilityAvailability } from "../routing";
 import type { RuntimeFact } from "./runtime-facts";
 import type { ClosingTask } from "../../runtime/prelimit-closing";
 import type { DescribeResult } from "../../capabilities/registry";
@@ -20,19 +18,14 @@ export type PreparationPurpose =
 
 export type RoutingPreparationRequest = {
   purpose: "routing";
+  allowDraft?: boolean;
+  singleImage?: boolean;
+  webContext?: { previousQuestion?: string };
+  localSubject?: string;
+  namesProject?: boolean;
   request: string;
-  registeredCommands?: string[];
-  workflows: Array<{ id: string; version: number; description: string; routing: string }>;
-  inventory: RoutingInventory;
-  /** Registered-project awareness from owner snapshots; absent when discovery was stale/unavailable. */
-  projects?: ProjectRoutingProjection;
-  projectsUnavailable?: "stale_state" | "unavailable";
   pending: ExecutionSummary[];
   queuedInterruption: boolean;
-  contentRefs: { messageId: string; excerpt: string }[];
-  sources?: ContextSource[];
-  webStatus?: { enabled?: boolean; ready?: boolean };
-  webAvailability?: CapabilityAvailability;
   invocationId?: string;
   correction?: string;
 };
@@ -53,6 +46,7 @@ export type DecisionPreparationRequest = {
 };
 
 export type ConversationalPreparationRequest = {
+  concept?: boolean;
   purpose: "conversational";
   modelProfileId?: string;
   attribution?: WorkflowAttribution;
@@ -73,6 +67,8 @@ export type ConversationalPreparationRequest = {
 
 export type WriterPreparationRequest = {
   purpose: "writer";
+  sectionEdit?: import("../../runtime/note-creation").SectionEdit;
+  reminder?: boolean;
   modelProfileId?: string;
   attribution?: WorkflowAttribution;
   value: unknown;
@@ -89,6 +85,15 @@ export type WriterPreparationRequest = {
 
 export type CommanderPreparationRequest = {
   purpose: "commander";
+  initialSearch?: SearchDraft;
+  initialRead?: { name: string; args: Record<string, unknown> };
+  localOnly?: boolean;
+  checkHealth?: boolean;
+  plan?: import("../../runtime/command-plan").CommandPlan;
+  /** Set only by the host when the workflow has already resolved all arguments. */
+  preparedCommand?: { name: string; args: Record<string, unknown> };
+  /** Resolved by the host. Never copy an internal registration ID or physical path to the tool prompt. */
+  selectedScope?: Pick<import("../../../shared/files").FileScopeRecord, "kind" | "alias"> & { projectCode?: { root: string; symbol?: string } };
   /** Main-owned registry descriptions; filtered against the final invocation policy before exposure. */
   commandCards?: DescribeResult["entries"];
   /** Bounded routing suggestion, using the backend-selected source root; never grants authority. */
@@ -192,11 +197,22 @@ export type PreparationRequest =
   | CompatPreparationRequest;
 
 export type PreparedPackage<T = unknown> = {
+  concept?: boolean;
+  routeRequest?: string;
+  sectionEdit?: import("../../runtime/note-creation").SectionEdit;
   purpose: PreparationPurpose;
   agentId: AgentId;
   modelProfileId: string;
   instructions: string;
   task: unknown;
+  selectedScope?: CommanderPreparationRequest["selectedScope"];
+  initialSearch?: SearchDraft;
+  initialRead?: { name: string; args: Record<string, unknown> };
+  localOnly?: boolean;
+  checkHealth?: boolean;
+  plan?: import("../../runtime/command-plan").CommandPlan;
+  preparedCommand?: CommanderPreparationRequest["preparedCommand"];
+  reminder?: boolean;
   policy: InvocationPolicy;
   outputSchema: z.ZodType<T> | z.ZodTypeAny;
   outputJsonSchema?: Record<string, unknown>;

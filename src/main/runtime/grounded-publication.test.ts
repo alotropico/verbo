@@ -20,7 +20,7 @@ import { createRequestGate } from "./request-gate";
 import { createTurnController } from "./controller";
 import { createTurnDispatcher } from "./turn-dispatcher";
 import { runWorkflowTurn } from "./workflow-runner";
-import { commandResultFindings, groundedFallback, validateGroundedReply, validatePresentation, verifiedWebUrls } from "./workflow-outcome";
+import { commandResultFindings, groundedFallback, searchRecordReply, validateGroundedReply, validatePresentation, verifiedWebUrls } from "./workflow-outcome";
 import type { VerifiedOutcome } from "../../shared/workflows";
 
 const state = vi.hoisted(() => ({
@@ -54,6 +54,26 @@ describe("verified web findings (R-03 unit)", () => {
     receiptId: "receipt-one",
     data: { query: "docs", results: ROWS, returnedCount: 2, totalCached: 7, hasMore: true, nextCursor: "cur_x", failures: [] },
     ...over,
+  });
+
+  it("presents verified journal metadata without adding a conclusion or trusting non-DOI links", () => {
+    const record = {
+      title: "Ocean dynamics", url: "https://doi.org/10.1234/ocean.1",
+      snippet: "Crossref publication metadata only / 2025-12 / Ocean Science", engine: "crossref",
+    };
+    const result = webResult({ data: { results: [record], hasMore: false } });
+    expect(searchRecordReply(result)).toContain("[Ocean dynamics](https://doi.org/10.1234/ocean.1) - 2025-12 / Ocean Science");
+    expect(searchRecordReply({ ...result, status: "error" })).toBeUndefined();
+    expect(searchRecordReply(webResult({ data: { results: [{ ...record, url: "https://example.org/x" }] } }))).toBeUndefined();
+    expect(searchRecordReply(webResult())).toBeUndefined();
+  });
+
+  it("returns only verified public result links and rejects links embedded in snippets", () => {
+    const source = { title: "Ocean [survey]", url: "https://example.com/report", snippet: "Six sites", engine: "bing" };
+    const reply = (row: typeof source) => searchRecordReply(webResult({ data: { results: [row] } }), true);
+    expect(reply(source)).toContain("(https://example.com/report)");
+    expect(reply({ ...source, snippet: "Read https://unverified.example/now" })).toBeUndefined();
+    expect(reply({ ...source, url: "javascript:alert(1)" })).toBeUndefined();
   });
 
   it("original probe: the verified source URL, snippet and counts reach the findings", () => {
@@ -330,7 +350,7 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
   }
 
   const v2Web = (body: string): ScriptStep[] => [
-    { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+    { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
     {
       expect: "commander",
       reply: { toolCalls: [{ name: "actions.invoke", arguments: { name: "web.search", args: { query: "Verbo documentation" } } }] },
@@ -376,7 +396,7 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
   it("v2 direct conversation dispatches no lookup and starts no service", async () => {
     const fixture = setup();
     const requests = await fixture.run("Say hello", [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       { expect: "conversational", reply: { content: JSON.stringify({ body: "Hello!" }) } },
     ]);
     expect(requests.map((request) => request.label)).toEqual(["decision.routing", "conversational"]);
@@ -384,18 +404,17 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
     expect(fixture.finalText()).toBe("Hello!");
   }, 90_000);
 
-  it("operational web results: completed replies validate sources and partial results retain host facts without a responder", async () => {
-    const run = async (responder?: string): Promise<{ text: string; status: string | undefined; requests: CapturedRequest[] }> => {
+  it("validates direct Commander citations, rejects invented URLs and preserves fallback facts without another model call", async () => {
+    const run = async (answer?: string): Promise<{ text: string; status: string | undefined; requests: CapturedRequest[] }> => {
       const fixture = setup();
-      state.failures = responder === undefined ? [{ engine: "bing", error: "timeout" }] : [];
+      state.failures = answer === undefined ? [{ engine: "bing", error: "timeout" }] : [];
       const requests = await fixture.run("Search the web for Verbo documentation", [
-        { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+        { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
         {
           expect: "commander",
-          reply: { toolCalls: [{ name: "actions.invoke", arguments: { name: "web.search", args: { query: "Verbo documentation" } } }] },
+          reply: { toolCalls: [{ name: "search", arguments: { operation: "find", query: "Verbo documentation" } }] },
         },
-        { expect: "commander", reply: { content: JSON.stringify({ findings: [], receiptIds: [] }) } },
-        ...(responder === undefined ? [] : [{ expect: "responder" as const, reply: { content: JSON.stringify({ text: responder }) } }]),
+        { expect: "commander", reply: { content: answer ?? "Unable to confirm." } },
       ]);
       return {
         text: fixture.finalText(),
@@ -406,11 +425,11 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
     const good = await run(`Found: ${VERIFIED} and https://example.com/second.`);
     expect(good.text).toBe(`Found: ${VERIFIED} and https://example.com/second.`);
     expect(good.status).toBe("completed");
-    expect(good.requests.some((request) => request.label === "responder")).toBe(true);
+    expect(good.requests.map((request) => request.label)).toEqual(["decision.routing", "commander", "commander"]);
     const dropped = await run(`Found: ${VERIFIED}.`);
     expect(dropped.text).toBe(`Found: ${VERIFIED}.`);
     expect(dropped.status).toBe("completed");
-    expect(dropped.requests.some((request) => request.label === "responder")).toBe(true);
+    expect(dropped.requests.map((request) => request.label)).toEqual(["decision.routing", "commander", "commander"]);
     const invented = await run(`Found: ${VERIFIED} https://example.com/second https://invented.example/x`);
     expect(invented.text).not.toContain("invented.example");
     const partial = await run();
@@ -434,7 +453,7 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
       }).ok,
     ).toBe(true);
     await fixture.run("What does the local file say?", [
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "conversational" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "conversational" }) } },
       {
         expect: "commander",
         reply: { toolCalls: [{ name: "actions.invoke", arguments: { name: "files.read", args: { path: "docs:/note.md" } } }] },

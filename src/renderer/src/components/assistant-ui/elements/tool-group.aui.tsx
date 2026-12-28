@@ -8,7 +8,8 @@ import {
   type FC,
   type PropsWithChildren,
 } from "react";
-import { ChevronDownIcon, LoaderIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
+import { PendingIndicator } from "./pending-indicator";
 import { useScrollLock } from "@assistant-ui/react";
 import { cx } from "@/lib/cx";
 import styles from "./tool-group.aui.module.css";
@@ -109,18 +110,12 @@ function ToolGroupTrigger({
       className={cx("aui-tool-group-trigger", styles.trigger, className)}
       {...props}
     >
-      {active && (
-        <LoaderIcon
-          data-slot="tool-group-trigger-loader"
-          className={cx("aui-tool-group-trigger-loader", styles.loader)}
-        />
-      )}
+      {active && <PendingIndicator label="Running tools" size="compact" />}
       <span
         data-slot="tool-group-trigger-label"
         className={cx(
           "aui-tool-group-trigger-label-wrapper",
           styles.label,
-          active && "shimmer",
         )}
       >
         {label}

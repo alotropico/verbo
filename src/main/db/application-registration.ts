@@ -10,11 +10,15 @@ import {
   type RegisteredProject,
 } from "../../shared/application-registration";
 
-export function readEntitySettings(_database: DatabaseSync): EntitySettings {
-  const settings = aloData<Omit<EntitySettings, "projects"> & { projects: RegisteredProject[] }>(
-    "settings.entities.read",
-  );
-  const scopes = createScopeStore(_database).list();
+type RegisteredEntities = Omit<EntitySettings, "projects"> & { projects: RegisteredProject[] };
+
+export function readRegisteredEntities(): RegisteredEntities {
+  return aloData<RegisteredEntities>("settings.entities.read");
+}
+
+export function readEntitySettings(database: DatabaseSync): EntitySettings {
+  const settings = readRegisteredEntities();
+  const scopes = settings.projects.length ? createScopeStore(database).list() : [];
   return {
     ...settings,
     projects: settings.projects.map((project) => ({

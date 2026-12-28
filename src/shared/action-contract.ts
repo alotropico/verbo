@@ -46,6 +46,15 @@ export const actionRequestSchema = z
   })
   .strict();
 
+export const confirmedWriteSchema = z.object({
+  path: z.string().min(1).max(1024),
+  content: z.string().max(1200).optional(),
+  contentSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  contentLength: z.number().int().nonnegative(),
+  contentOmitted: z.boolean().optional(),
+});
+export const confirmedWritesSchema = z.object({ confirmedWrites: z.array(confirmedWriteSchema).max(8) });
+
 export const actionResultSchema = z
   .object({
     action: z.string().min(1).max(128),

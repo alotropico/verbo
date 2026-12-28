@@ -24,6 +24,7 @@ export const webServiceBindingSchema = z
           .array(z.enum(["duckduckgo", "brave", "bing", "google", "wikipedia", "github"]))
           .min(1)
           .max(6),
+        crossrefFallback: z.boolean().optional(),
         timeoutMs: z.number().int().min(2000).max(20000),
       })
       .strict(),

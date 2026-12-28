@@ -293,6 +293,21 @@ export const MODEL_CASES: readonly ModelCase[] = [
     },
   },
   {
+    id: "obsidian-root-reminder",
+    family: "obsidian",
+    behaviorClass: "mutation",
+    request: "Save a note to remember updating AGS in the vault's root",
+    fixture: { vault: { ".obsidian/app.json": '{"newFileLocation":"folder","newFileFolderPath":"Inbox"}' } },
+    expect: {
+      states: ["completed"],
+      actions: ["obsidian.create"],
+      forbiddenActions: ["obsidian.edit", "obsidian.move", "obsidian.delete"],
+      reply: ["garden:/", ".md"],
+      replyForbidden: ["garden:/Inbox/"],
+      workflow: "obsidian",
+    },
+  },
+  {
     id: "obsidian-write",
     family: "obsidian",
     behaviorClass: "mutation",

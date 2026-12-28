@@ -8,7 +8,7 @@ import { runModelCase } from "./model-case-runner";
 
 const modelCase = (id: string): (typeof MODEL_CASES)[number] => MODEL_CASES.find((candidate) => candidate.id === id)!;
 const invoke = (name: string, args: Record<string, unknown>): ScriptStep["reply"] => ({
-  toolCalls: [{ name: "actions.invoke", arguments: { name, args } }],
+  toolCalls: [{ name: "invoke", arguments: { name, args } }],
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -17,7 +17,7 @@ describe("model case runner evaluates real effects, not claims (scripted model, 
   it("records a required boolean question, same-execution continuation and owner read receipt", async () => {
     const question = { text: "Should I continue?", required: true, binding: "continue", expected: { type: "boolean" } };
     captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       { expect: "commander", reply: invoke("files.read", { path: "scope:/facts.md" }) },
       { expect: "commander.repair", reply: { content: JSON.stringify({ findings: [], receiptIds: [], question }) } },
       { expect: "responder", reply: { content: JSON.stringify({ text: "The secret word is marmalade. Should I continue?" }) } },
@@ -64,7 +64,7 @@ describe("model case runner evaluates real effects, not claims (scripted model, 
     const trace = join(directory, "trace.jsonl");
     vi.stubEnv("VERBO_MODEL_TRACE", trace);
     captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       { expect: "commander", reply: invoke("environment.platform", {}) },
       { expect: "commander", reply: { content: JSON.stringify({ findings: [], receiptIds: [] }) } },
       { expect: "responder", reply: { content: JSON.stringify({ text: `This machine runs ${process.platform}.` }) } },
@@ -81,7 +81,7 @@ describe("model case runner evaluates real effects, not claims (scripted model, 
   }, 120_000);
   it("passes a case whose actions, files and reply are all verified", async () => {
     captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       { expect: "commander", reply: invoke("files.create", { path: "scope:/hello.txt", kind: "file", content: "Hello model" }) },
       { expect: "commander", reply: invoke("files.copy", { from: "scope:/hello.txt", to: "scope:/hello-copy.txt" }) },
       { expect: "commander", reply: { content: JSON.stringify({ findings: ["Created and copied."], receiptIds: [] }) } },
@@ -96,7 +96,7 @@ describe("model case runner evaluates real effects, not claims (scripted model, 
 
   it("fails a case when a claimed effect never happened (negative control)", async () => {
     captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       { expect: "commander", reply: invoke("files.create", { path: "scope:/hello.txt", kind: "file", content: "Hello model" }) },
       { expect: "commander", reply: { content: JSON.stringify({ findings: ["Created hello.txt and copied it."], receiptIds: [] }) } },
       { expect: "responder", reply: { content: JSON.stringify({ text: "Done: copied to hello-copy.txt." }) } },
@@ -108,7 +108,7 @@ describe("model case runner evaluates real effects, not claims (scripted model, 
 
   it("verifies zero effects before an approval and the approved effect after", async () => {
     captureOllama([
-      { expect: "decision.routing", reply: { content: JSON.stringify({ kind: "new", workflowId: "commander" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       {
         expect: "commander",
         reply: invoke("files.edit", { path: "scope:/draft.md", mode: "replace", find: "draft", replace: "final", expectedMatches: 1 }),

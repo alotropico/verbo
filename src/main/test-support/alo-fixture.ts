@@ -9,8 +9,11 @@ beforeEach(() => {
   vi.stubEnv("VERBO_ALO_NODE", process.execPath);
   vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
   vi.stubEnv("VERBO_ALO_PROFILE", join(directory, "alo.sqlite"));
+  vi.stubEnv("ALO_USAGE_DIR", join(directory, "usage"));
 });
-afterEach(() => {
+afterEach(async () => {
+  const { stopAloBridge } = await vi.importActual<typeof import("../alo/client")>("../alo/client");
+  await stopAloBridge();
   vi.unstubAllEnvs();
   rmSync(directory, { recursive: true, force: true });
 });

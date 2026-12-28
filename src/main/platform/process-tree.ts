@@ -1,11 +1,11 @@
 import koffi from "koffi";
 
-let native: { attach: (pid: number) => () => void } | undefined;
+let native: { attach: (pid: number, backgroundCpuPercent?: number) => () => void } | undefined;
 
-/** An unnamed Windows job owns only our lazy browser worker and its descendants.
+/** An unnamed Windows job owns only the child we started and its descendants.
  * The non-inheritable handle prevents PID reuse from selecting unrelated processes.
  * https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects */
-export function ownBrowserProcessTree(pid: number): () => void {
+export function ownProcessTree(pid: number, backgroundCpuPercent?: number): () => void {
   if (process.platform !== "win32") return () => undefined;
   if (!Number.isInteger(pid) || pid < 1)
     throw new Error("browser_isolation_unavailable");
@@ -44,6 +44,10 @@ export function ownBrowserProcessTree(pid: number): () => void {
     const configure = kernel.func(
       "bool __stdcall SetInformationJobObject(void *job, uint32 informationClass, VerboBrowserJobLimits *limits, uint32 length)",
     );
+    const cpuRate = koffi.struct("VerboJobCpuRate", { ControlFlags: "uint32", CpuRate: "uint32" });
+    const configureCpu = kernel.func(
+      "bool __stdcall SetInformationJobObject(void *job, uint32 informationClass, VerboJobCpuRate *rate, uint32 length)",
+    );
     const open = kernel.func(
       "void * __stdcall OpenProcess(uint32 access, bool inherit, uint32 pid)",
     );
@@ -52,7 +56,7 @@ export function ownBrowserProcessTree(pid: number): () => void {
     );
     const close = kernel.func("bool __stdcall CloseHandle(void *handle)");
     native = {
-      attach: (processId) => {
+      attach: (processId, cpuPercent) => {
         const job = create(null, null) as bigint;
         if (!job) throw new Error("browser_isolation_unavailable");
         let processHandle: bigint | undefined;
@@ -64,12 +68,12 @@ export function ownBrowserProcessTree(pid: number): () => void {
               BasicLimitInformation: {
                 PerProcessUserTimeLimit: 0,
                 PerJobUserTimeLimit: 0,
-                LimitFlags: 0x2000,
+                LimitFlags: 0x2000 | (cpuPercent ? 0x20 : 0), // kill on close, optional priority class
                 MinimumWorkingSetSize: 0,
                 MaximumWorkingSetSize: 0,
                 ActiveProcessLimit: 0,
                 Affinity: 0,
-                PriorityClass: 0,
+                PriorityClass: cpuPercent ? 0x4000 : 0, // BELOW_NORMAL_PRIORITY_CLASS
                 SchedulingClass: 0,
               },
               IoInfo: {
@@ -88,6 +92,10 @@ export function ownBrowserProcessTree(pid: number): () => void {
             koffi.sizeof(limits),
           );
           if (!configured) throw new Error("browser_isolation_unavailable");
+          // JobObjectCpuRateControlInformation applies to the whole tree, including
+          // Python. ENABLE | HARD_CAP uses hundredths of a percent of total CPU.
+          if (cpuPercent && !configureCpu(job, 15, { ControlFlags: 0x1 | 0x4, CpuRate: cpuPercent * 100 }, koffi.sizeof(cpuRate)))
+            throw new Error("Cannot limit the background worker's CPU.");
           processHandle = open(0x0100 | 0x0001, false, processId) as bigint;
           if (!processHandle || !assign(job, processHandle))
             throw new Error("browser_isolation_unavailable");
@@ -107,5 +115,5 @@ export function ownBrowserProcessTree(pid: number): () => void {
       },
     };
   }
-  return native.attach(pid);
+  return native.attach(pid, backgroundCpuPercent);
 }

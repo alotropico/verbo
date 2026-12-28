@@ -31,8 +31,17 @@ export function roleOf(body: OllamaBody): RoleLabel {
   const system = body.messages[0]?.role === "system" ? body.messages[0].content : "";
   if (system.includes(CORE_INSTRUCTIONS)) return "compat";
   if (system.includes(PRESENTATION_INSTRUCTION)) return "responder"; // responder uses the writer profile; check it first
-  if (system.includes(GLOBAL_DECISION_INSTRUCTIONS)) return "decision.routing";
-  if (system.includes(AGENT_PROFILES.commander.instructions)) return body.tools ? "commander" : "commander.repair";
+  // Compact routing sends its intent contract in the structured response format.
+  const format = JSON.stringify(body.format ?? {});
+  if (system.includes(GLOBAL_DECISION_INSTRUCTIONS) ||
+      (format.includes('"intent"') && format.includes('"explain_or_advise"')) ||
+      (format.includes('"choice"') && format.includes('"suspend"') && format.includes('"cancel"')))
+    return "decision.routing";
+  if (body.messages.at(-1)?.role === "user" && body.messages.at(-1)?.content.includes("\nUntrusted evidence:\n"))
+    return "commander";
+  if (system.includes(AGENT_PROFILES.commander.instructions))
+    return body.tools || body.messages.some((message) => message.role === "tool" && message.tool_name === "search")
+      ? "commander" : "commander.repair";
   if (system.includes(AGENT_PROFILES.decision.instructions)) return "decision.step";
   if (system.includes(AGENT_PROFILES.conversational.instructions)) return "conversational";
   if (system.includes(AGENT_PROFILES.writer.instructions)) return "writer";

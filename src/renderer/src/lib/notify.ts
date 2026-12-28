@@ -8,6 +8,12 @@ const COLORS: Record<StatusTone, string> = {
   warning: "var(--insight)",
 };
 
+export function notifyChatsDeleted(count: number): void {
+  if (count > 0) {
+    notify({ message: count === 1 ? "Chat deleted" : count + " chats deleted", tone: "success" });
+  }
+}
+
 /** Transient feedback for completed user actions; a shared `id` keeps repeats from stacking. */
 export function notify({
   id,

@@ -14,6 +14,7 @@ export type LiveTurn = {
 
 type Session = {
   live: LiveTurn;
+  titleHint?: string;
   events: ChatEvent[];
   listeners: Set<(event: ChatEvent) => void>;
 };
@@ -91,6 +92,46 @@ export function liveTurnForThread(threadId: string): LiveTurn | null {
   const turnId = byThread.get(threadId);
   if (!turnId) return null;
   return sessions.get(turnId)?.live ?? null;
+}
+
+/** A display hint lives only for this turn and is never used to authorize a write. */
+export function suggestTurnTitle(turnId: string, title: string): void {
+  const session = sessions.get(turnId);
+  if (session) session.titleHint = title;
+}
+
+/** The new-thread title IPC and foreground admission can arrive in either order.
+ * Never hold the model gate while waiting for the matching first turn. */
+export async function firstTurnTitle(threadId: string, text: string): Promise<string | undefined> {
+  let live = liveTurnForThread(threadId);
+  if (!live) {
+    live = await new Promise<LiveTurn | null>((resolve) => {
+      const stop = subscribeTurnEvents((id, event) => {
+        if (event.type !== "turn_identity" || event.threadId !== threadId) return;
+        clearTimeout(timer);
+        stop();
+        resolve(liveById(id));
+      });
+      const timer = setTimeout(() => { stop(); resolve(null); }, 250);
+    });
+  }
+  if (!live || live.userText.trim() !== text || live.abort.signal.aborted) return;
+  const session = sessions.get(live.turnId);
+  if (!session || session.titleHint || live.finalizing) return session?.titleHint;
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      stop();
+      session.live.abort.signal.removeEventListener("abort", finish);
+      resolve(session.titleHint);
+    };
+    const stop = subscribeLive(session.live.turnId, (event) => {
+      if (session.titleHint || event.type === "done") finish();
+    });
+    // Paused or unusually long turns should still get a regular background title.
+    const timer = setTimeout(finish, 10_000);
+    session.live.abort.signal.addEventListener("abort", finish, { once: true });
+  });
 }
 
 export function noteLiveOperation(turnId: string, operationId: string): void {

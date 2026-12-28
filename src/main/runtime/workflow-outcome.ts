@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { actionResultSchema, type ActionResult } from "../../shared/action-contract";
-import { evaluateTrace } from "../../shared/execution-trace";
+import { attachmentRefSchema } from "../../shared/attachments";
+import { actionResultSchema, confirmedWriteSchema, confirmedWritesSchema, type ActionResult } from "../../shared/action-contract";
+import { evaluateTrace, supersededTraceCalls } from "../../shared/execution-trace";
 import { verifiedOutcomeSchema, type VerifiedOutcome } from "../../shared/workflows";
 import { aloExecutionReceipts } from "../alo/data-client";
 import type { WorkflowExecution } from "../db/workflow-executions";
@@ -26,13 +27,6 @@ function entityInventory(finding: string): z.infer<typeof entityInventorySchema>
     return;
   }
 }
-const confirmedWriteSchema = z.object({
-  path: z.string().min(1).max(1024),
-  content: z.string().max(1200).optional(),
-  contentSha256: z.string().regex(/^[a-f0-9]{64}$/u),
-  contentLength: z.number().int().nonnegative(),
-  contentOmitted: z.boolean().optional(),
-});
 function confirmedWrite(finding: string): z.infer<typeof confirmedWriteSchema> | undefined {
   if (!finding.startsWith(CONFIRMED_WRITE)) return;
   try {
@@ -55,7 +49,7 @@ export function conciseWriteConfirmation(outcome: VerifiedOutcome): string | und
       }),
     ),
   ];
-  return paths.length ? paths.map((path) => `Saved ${path}.`).join("\n") : undefined;
+  return paths.length ? [...paths.map((path) => "Saved " + path + "."), ...outcome.findings.filter((fact) => fact.startsWith("Copied "))].join("\n") : undefined;
 }
 export const WEB_SOURCES = "Web sources:\n";
 export const RECYCLE_BIN_NOTICE = "Deleted items were sent to the Recycle Bin.";
@@ -144,6 +138,34 @@ const webResultData = z
     omittedForSize: z.number().int().nonnegative().optional(),
   })
   .passthrough();
+
+/** Empty searches and publication records can be reported directly. A title
+ * and publication date alone cannot establish the findings of a paper. */
+export function searchRecordReply(result: ActionResult, showResults = false): string | undefined {
+  if (result.action !== "web.search" || result.status !== "success") return;
+  const parsed = webResultData.safeParse(result.data);
+  if (!parsed.success) return;
+  const { results, hasMore } = parsed.data;
+  if (!results.length && hasMore === false)
+    return "I couldn't verify this online. The search returned no sources, so the question is still open.";
+  if (!results.length || results.some(({ url }) => !z.httpUrl().safeParse(url).success || /[\s<>\[\]\\]/u.test(url))) return;
+  const publications = results.every(({ engine, url }) => engine === "crossref" && url.startsWith("https://doi.org/10."));
+  if (!publications && (!showResults || results.some(({ engine }) => engine === "crossref"))) return;
+  const plain = (text: string) => text.replace(/\s+/gu, " ").replace(/[\\[\]<>*_~]/gu, "\\$&").trim();
+  if (!publications) {
+    // Present requested results without generating claims from untrusted snippets.
+    const items = results.slice(0, 5).map(({ title, snippet, url }) =>
+      "- [" + plain(title) + "](" + url + ")" + (snippet ? "\n  " + plain(snippet) : ""),
+    );
+    return validateGroundedReply("Search results (snippets only)\n\n" + items.join("\n\n"), commandResultFindings(result));
+  }
+  const records = results.slice(0, 5).map(({ title, snippet, url }) => {
+    const metadata = plain(snippet.replace(/^Crossref publication metadata only \/ /u, ""));
+    return "- [" + plain(title) + "](" + url + ") - " + metadata;
+  });
+  const text = "I found related journal articles in Crossref. I could verify the publication records only.\n\n" + records.join("\n");
+  return validateGroundedReply(text, commandResultFindings(result));
+}
 
 /** Cache exhaustion is meaningful only on a successful, schema-validated web result. */
 export function hasExhaustedWebCache(result: ActionResult): boolean {
@@ -242,11 +264,13 @@ export type GroundedReplyValidation =
       verifiedUrls?: string[];
     };
 
-export function checkGroundedReply(text: string, findings: readonly string[]): GroundedReplyValidation {
+export function checkGroundedReply(text: string, findings: readonly string[], countOnly = false): GroundedReplyValidation {
   for (const finding of findings) {
     const inventory = entityInventory(finding);
     if (!inventory) continue;
-    if (inventory.names.some((name) => !text.includes(name)))
+    if (countOnly && inventory.exactTotal === null)
+      return { ok: false, code: "unknown_entity_count", reason: "The inventory has no verified total" };
+    if (!countOnly && inventory.names.some((name) => !text.includes(name)))
       return { ok: false, code: "missing_entity_name", reason: "Reply omitted a returned entity name" };
     if (inventory.exactTotal !== null && !new RegExp(`(?:^|[^\\d])${inventory.exactTotal}(?!\\d)`, "u").test(text))
       return { ok: false, code: "missing_entity_count", reason: "Reply omitted the verified exact entity count" };
@@ -343,9 +367,10 @@ function fallbackFindings(findings: readonly string[]): string[] {
 
 /** Preserve query facts from verified receipts instead of trusting model prose. */
 export function commandResultFindings(result: ActionResult): string[] {
-  const findings = [result.summary.slice(0, 2000)];
+  const findings = [result.action === "memory.add" && result.status === "success"
+    ? "Saved the preference." : result.summary.slice(0, 2000)];
   if (!["success", "partial"].includes(result.status)) return findings;
-  const writes = z.object({ confirmedWrites: z.array(confirmedWriteSchema).max(8) }).safeParse(result.data);
+  const writes = confirmedWritesSchema.safeParse(result.data);
   if (writes.success) {
     for (const write of writes.data.confirmedWrites) {
       const fact = `${CONFIRMED_WRITE}${JSON.stringify(write)}`;
@@ -376,6 +401,22 @@ export function commandResultFindings(result: ActionResult): string[] {
   }
   try {
     const detail = JSON.parse(result.detail ?? "{}");
+    if (result.action === "memory.list") {
+      const page = z.object({ entries: z.array(z.object({ text: z.string() })) }).safeParse(detail);
+      if (page.success && page.data.entries.length && result.status === "success") {
+        findings.length = 0;
+        pushGroups(findings, "Preferences visible to Commander\n", page.data.entries.map((entry) => "- " + entry.text));
+      }
+    }
+    if (result.action === "files.copy" || result.action === "obsidian.move") {
+      const changes = z.object({ items: z.array(z.object({
+        kind: z.enum(["move", "copy"]), status: z.literal("succeeded"), from: z.string(), to: z.string(),
+      })) }).safeParse(detail);
+      if (changes.success && changes.data.items.length && result.status === "success") {
+        findings[0] = changes.data.items.map((item) =>
+          (item.kind === "copy" ? "Copied " : "Moved ") + item.from + " to " + item.to + ".").join("\n").slice(0, 2000);
+      }
+    }
     if (
       result.action === "files.batch" &&
       Array.isArray(detail.items) &&
@@ -560,11 +601,46 @@ export function isListingCompletionStatement(result: ActionResult | undefined, t
   }
 }
 
-export function freezeWorkflowOutcome(database: DatabaseSync, execution: WorkflowExecution): VerifiedOutcome {
-  const receipts = aloExecutionReceipts(database, execution.id, execution.threadId).map((receipt) => ({
+// Only the registry's live search responses can supply this evidence. Never
+// accept findings, IDs or an inventory from the model as command results.
+export function isInlineSearch(result: ActionResult): boolean {
+  return !result.receiptId && !result.operationId && result.activity === "search" &&
+    result.status === "success" && result.code !== "duplicate_feedback" &&
+    ["files.search", "files.next", "web.search", "web.next"].includes(result.action);
+}
+
+export function freezeWorkflowOutcome(
+  database: DatabaseSync,
+  execution: WorkflowExecution,
+  ownerReceipts = aloExecutionReceipts(database, execution.id, execution.threadId),
+  liveSearches: readonly ActionResult[] = [],
+  returnedImage?: ActionResult,
+): VerifiedOutcome {
+  const receipts = ownerReceipts.map((receipt) => ({
     id: receipt.id,
     result: actionResultSchema.parse(receipt.result),
   }));
+  const evidence = [...receipts];
+  if (execution.workflowId === "commander") {
+    // CLI media operations return a managed copy, not an owner receipt.
+    // Only count a new image pinned to this execution in this thread.
+    if (returnedImage?.action === "media.rotate" && returnedImage.status === "success") {
+      const parsed = z.object({ attachment: attachmentRefSchema }).safeParse(returnedImage.data);
+      const attachment = parsed.success ? parsed.data.attachment : undefined;
+      const inputs = execution.parameters.attachmentIds;
+      if (attachment?.mediaType.startsWith("image/") && Array.isArray(inputs) && !inputs.includes(attachment.id) &&
+          database.prepare(`SELECT 1 FROM attachments a JOIN workflow_content_refs r ON a.id=r.attachment_id
+            WHERE r.execution_id=? AND a.thread_id=? AND a.id=? AND a.media_type=? AND a.byte_size>0`)
+            .get(execution.id, execution.threadId, attachment.id, attachment.mediaType))
+        evidence.push({ id: "image-" + attachment.id, result: actionResultSchema.parse(returnedImage) });
+    }
+    for (const result of liveSearches) {
+      if (isInlineSearch(result)) {
+        // This local trace key is never published as a receipt ID.
+        evidence.push({ id: "search-" + evidence.length, result: actionResultSchema.parse(result) });
+      }
+    }
+  }
   const attempts = database.prepare("SELECT state,receipt_id FROM workflow_action_attempts WHERE execution_id=?").all(execution.id);
   const uncertain = [
     ...new Set(
@@ -573,37 +649,37 @@ export function freezeWorkflowOutcome(database: DatabaseSync, execution: Workflo
         .map((attempt) => String(attempt.receipt_id)),
     ),
   ];
-  const failures = receipts.filter((receipt) => ["error", "denied", "not_supported", "cancelled"].includes(receipt.result.status));
   const result = execution.checkpoint.result;
+  const workflow = { executionId: execution.id, workflowId: execution.workflowId, status: execution.status };
+  const calls = evidence.map((receipt, order) => ({
+    id: receipt.id,
+    toolName: "actions.invoke",
+    order,
+    result: receipt.result,
+    uncertainAttempt: uncertain.includes(receipt.id) && receipt.result.status !== "requires_confirmation",
+  }));
+  const superseded = supersededTraceCalls(calls, workflow);
+  const currentEvidence = evidence.filter((receipt) => !superseded.has(receipt.id));
+  const failures = currentEvidence.filter((receipt) => ["error", "denied", "not_supported", "cancelled"].includes(receipt.result.status));
   const errors = failures.map(({ result }) => ({
     code: result.code ?? result.status,
     summary: result.summary.slice(0, 2000),
   }));
   if (result && result.status !== "succeeded" && result.status !== "awaiting_input" && !errors.some((error) => error.code === result.code))
     errors.push({ code: result.code, summary: result.summary });
-  const noEvidence = execution.workflowId !== "conversational" && execution.status === "completed" && receipts.length === 0;
+  const noEvidence = execution.workflowId !== "conversational" && execution.status === "completed" && evidence.length === 0;
   if (noEvidence)
     errors.push({
       code: "no_verified_results",
-      summary: "No registered command has a verified receipt for this request.",
+      summary: "No registered command returned a verified result for this request.",
     });
   const trace = evaluateTrace({
     turnId: execution.id,
-    calls: receipts.map((receipt, order) => ({
-      id: receipt.id,
-      toolName: "actions.invoke",
-      order,
-      result: receipt.result,
-      uncertainAttempt: uncertain.includes(receipt.id) && receipt.result.status !== "requires_confirmation",
-    })),
-    workflow: {
-      executionId: execution.id,
-      workflowId: execution.workflowId,
-      status: execution.status,
-    },
+    calls,
+    workflow,
     clock: { assumeReady: true },
     ...(result?.status === "awaiting_input" ? { question: result.question.text } : {}),
-  });
+  }, superseded);
   const root = trace.nodes.find((node) => node.kind === "workflow");
   const status =
     execution.status === "awaiting_input"
@@ -624,7 +700,7 @@ export function freezeWorkflowOutcome(database: DatabaseSync, execution: Workflo
       workflowId: execution.workflowId,
       status,
       requestMessageId: execution.requestMessageId,
-      findings: boundedFindings(receipts.flatMap(({ result }) => commandResultFindings(result))),
+      findings: boundedFindings(currentEvidence.flatMap(({ result }) => commandResultFindings(result))),
       ...(result?.status === "awaiting_input" ? { question: result.question } : {}),
       receiptIds: receipts.map((receipt) => receipt.id),
       uncertainReceiptIds: uncertain,
@@ -662,7 +738,7 @@ export type PresentationValidation = { ok: true; text: string } | { ok: false; c
 export function checkPresentation(
   outcome: VerifiedOutcome,
   candidate: unknown,
-  context?: { answeredQuestion?: string; originalPurpose?: string },
+  context?: { answeredQuestion?: string; originalPurpose?: string; directCommander?: boolean; projectRoot?: string },
 ): PresentationValidation {
   const parsed = presentationSchema.safeParse(candidate);
   if (!parsed.success) return { ok: false, code: "invalid_schema", reason: "Presentation did not match schema" };
@@ -680,7 +756,13 @@ export function checkPresentation(
     const missing = missingLookupFields(context.originalPurpose, text);
     if (missing.length) return { ok: false, code: "missing_requested_fields", reason: `Reply omitted ${missing.join(", ")}` };
   }
-  const grounded = checkGroundedReply(text, outcome.findings);
+  // A count can stand alone. Keep list and path requirements for explicit requests
+  // and keep citation, identifier and receipt checks for every answer.
+  const purpose = context?.originalPurpose ?? "";
+  const direct = context?.directCommander && outcome.workflowId === "commander";
+  const countOnly = Boolean(direct && /\b(how many|count|number of|total)\b/iu.test(purpose) &&
+    !/\b(list|names?|paths?|which|enumerate)\b/iu.test(purpose));
+  const grounded = checkGroundedReply(text, outcome.findings, countOnly);
   if (!grounded.ok) return grounded;
   if (/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i.test(text))
     return { ok: false, code: "leaked_uuid", reason: "Presentation leaked an internal UUID" };
@@ -702,6 +784,17 @@ export function checkPresentation(
     repeatsAnsweredQuestion(text, context.answeredQuestion)
   )
     return { ok: false, code: "repeated_answered_question", reason: "Presentation repeated an already settled question" };
+  // A code search returns references as well as definitions. An implementation answer
+  // can cite a file it actually opened using its full path or its project-relative path.
+  const prefix = context?.projectRoot?.replace(/\/?$/u, "/");
+  const citesInspectedSource = prefix && outcome.findings.some((finding) => {
+    const path = /^File content of (.+?) lines \d+-\d+(?:, truncated)?:\n/u.exec(finding)?.[1];
+    if (!path?.startsWith(prefix)) return false;
+    return [path, path.slice(prefix.length)].some((name) => {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      return new RegExp("(?:^|[\\s\\x60\\x22'(\\[])" + escaped + "(?=$|[\\s:.,\\x60\\x22')\\]])", "u").test(text);
+    });
+  });
   const replyWords = new Set(text.toLowerCase().match(/[a-z0-9-]+/gu) ?? []);
   for (const finding of outcome.findings) {
     const write = confirmedWrite(finding);
@@ -709,7 +802,7 @@ export function checkPresentation(
       return { ok: false, code: "omitted_written_path", reason: "Presentation omitted the canonical written path" };
     if (write?.content !== undefined && !text.includes(write.content))
       return { ok: false, code: "mismatched_written_content", reason: "Presentation did not preserve the exact written content" };
-    if (finding.startsWith(REGISTERED_PROJECTS)) {
+    if (!countOnly && finding.startsWith(REGISTERED_PROJECTS)) {
       const aliases = finding
         .slice(REGISTERED_PROJECTS.length)
         .split("\n")
@@ -718,7 +811,9 @@ export function checkPresentation(
       if (aliases.some((alias) => !replyWords.has(alias.toLowerCase())))
         return { ok: false, code: "omitted_project_alias", reason: "Presentation omitted a listed project alias" };
     }
-    if (!finding.startsWith(LISTED_PATHS)) continue;
+    if (!finding.startsWith(LISTED_PATHS) || citesInspectedSource) continue;
+    if (direct && !/\b(paths?|locations?|where|filenames?|file names?)\b/iu.test(purpose) &&
+        outcome.findings.some((entry) => entityInventory(entry))) continue;
     if (
       finding
         .slice(LISTED_PATHS.length)
@@ -775,6 +870,11 @@ export function readableReportInput(
 }
 
 export function deterministicPresentation(outcome: VerifiedOutcome): string {
+  if (
+    outcome.status === "failed" && !outcome.question && !outcome.uncertainReceiptIds.length &&
+    outcome.receiptIds.length === 1 && outcome.errors.length === 1 && outcome.errors[0]?.code === "web_upstream_failed"
+  )
+    return "I couldn't verify that online. None of the configured search engines returned usable pages. Please try again later.";
   const status = {
     completed: "The requested work completed.",
     awaiting_input: "The workflow is waiting for your input.",

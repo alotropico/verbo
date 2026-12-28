@@ -25,7 +25,7 @@ describe("trusted command cards", () => {
     expect(prepare({ capabilities: { mode: "replace", actions: ["files.search"] } }).task).toMatchObject({
       commandCards: [commandCards[1]],
     });
-    expect(prepare({ ceiling: { modules: [], actions: [] } }).task).toMatchObject({ commandCards: [] });
+    expect(prepare({ ceiling: { modules: [], actions: [] } }).task).not.toHaveProperty("commandCards");
   });
 
   it("admits suggested content lookup only within the final action policy", () => {

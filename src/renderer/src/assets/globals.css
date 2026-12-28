@@ -70,8 +70,9 @@
   --orb-highlight: #fff;
   --orb-tint: #9ce5c6;
   --orb-shadow: #294d40;
+  --shell-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 1746 1746' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
   --shell-backdrop:
-    url("data:image/svg+xml,%3Csvg viewBox='0 0 1746 1746' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E"),
+    var(--shell-grain),
     radial-gradient(
       circle at 0% 99%,
       hsla(192, 10%, 31%, 1) 0%,
@@ -185,12 +186,6 @@ button:disabled {
   scrollbar-width: thin;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes pulse {
   50% {
     opacity: 0.5;
@@ -203,15 +198,6 @@ button:disabled {
   }
   to {
     opacity: 1;
-  }
-}
-
-@keyframes shimmer-sweep {
-  from {
-    background-position: 150% 0;
-  }
-  to {
-    background-position: -100% 0;
   }
 }
 
@@ -246,26 +232,4 @@ button:disabled {
 [data-window-chrome] textarea,
 [data-window-chrome] [role="button"] {
   -webkit-app-region: no-drag;
-}
-
-.shimmer {
-  animation: shimmer-sweep 1.6s linear infinite;
-  background-image: linear-gradient(
-    90deg,
-    var(--muted-foreground) 0%,
-    var(--foreground) 50%,
-    var(--muted-foreground) 100%
-  );
-  background-size: 250% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .shimmer {
-    animation: none;
-    background-image: none;
-    color: var(--muted-foreground);
-  }
 }

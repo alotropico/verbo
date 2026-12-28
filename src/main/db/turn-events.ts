@@ -46,6 +46,7 @@ export type TurnEventKind =
   | "assistant_tools"
   | "tool_result"
   | "assistant_text"
+  | "model_fallback"
   | "backend_notice"
   | "finalization"
   | "stage";
@@ -144,6 +145,7 @@ function eventsToContext(events: readonly StoredEvent[]): ContextMessage[] {
   });
   for (const [index, event] of events.entries()) {
     if (
+      event.kind === "model_fallback" ||
       event.kind === "backend_notice" ||
       event.kind === "admission" ||
       event.kind === "finalization" ||
@@ -202,14 +204,17 @@ function isKind(value: string): value is TurnEventKind {
     value === "assistant_tools" ||
     value === "tool_result" ||
     value === "assistant_text" ||
+    value === "model_fallback" ||
     value === "backend_notice" ||
     value === "finalization" ||
     value === "stage"
   );
 }
 
+const fallbackSchema = z.object({ family: z.string().trim().min(1).max(32) });
 const recordedStageSchema = z.union([stageEventSchema, routingStageSchema]);
 function parsePayload(kind: TurnEventKind, payload: unknown): unknown {
+  if (kind === "model_fallback") return fallbackSchema.parse(payload);
   if (kind === "admission") return turnEnvelopeSchema.parse(payload);
   if (kind === "stage") return recordedStageSchema.parse(payload);
   if (kind === "finalization") return finalizationSchema.parse(payload);
@@ -221,6 +226,7 @@ function parsePayload(kind: TurnEventKind, payload: unknown): unknown {
 
 function safePayload(kind: TurnEventKind, payload: unknown): unknown {
   const schema =
+    kind === "model_fallback" ? fallbackSchema :
     kind === "admission"
       ? turnEnvelopeSchema
       : kind === "stage"

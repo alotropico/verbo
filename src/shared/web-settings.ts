@@ -10,6 +10,7 @@ export const webSettingsSchema = z
       .min(1)
       .max(6)
       .refine((arr) => new Set(arr).size === arr.length, "Engines must be unique"),
+    crossrefFallback: z.boolean().optional(),
     pageSize: z.number().int().min(1).max(10),
     maxSnippetChars: z.number().int().min(100).max(500),
     timeoutMs: z.number().int().min(2000).max(20000),
@@ -51,6 +52,7 @@ export function recoverWebSettings(raw: unknown): WebSettings {
     return {
       ...parsed.data,
       engines: [...parsed.data.engines],
+      ...(parsed.data.crossrefFallback ? { crossrefFallback: true } : {}),
     };
   }
   if (!isRecord(raw)) {
@@ -96,6 +98,7 @@ export function recoverWebSettings(raw: unknown): WebSettings {
 
 export function sameWebSettings(left: WebSettings, right: WebSettings): boolean {
   if (
+    Boolean(left.crossrefFallback) !== Boolean(right.crossrefFallback) ||
     left.pageSize !== right.pageSize ||
     left.maxSnippetChars !== right.maxSnippetChars ||
     left.timeoutMs !== right.timeoutMs ||

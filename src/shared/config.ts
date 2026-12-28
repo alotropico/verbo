@@ -1,7 +1,7 @@
-export const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+import { DEFAULT_MODEL } from "./models";
+export { ALTERNATE_MODEL, DEFAULT_MODEL } from "./models";
 
-export const DEFAULT_MODEL = "qwen3.5:4b-q4_K_M";
-export const ALTERNATE_MODEL = "qwen3.5-4b-32k:latest";
+export const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
 
 export type ChatSettings = {
   model: string;
@@ -9,6 +9,9 @@ export type ChatSettings = {
   temperature: number;
   numCtx: number;
   keepAlive: string;
+  solCoding?: boolean;
+  grokFallback?: boolean;
+  generateChatImages?: boolean;
   /** Persisted, extensible inference roles. Agent authority is validated separately by the runtime. */
   roles?: Record<string, InferenceRole>;
   rolePrompts?: import("./role-prompts").RolePrompts;

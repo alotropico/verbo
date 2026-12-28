@@ -30,7 +30,7 @@ export function openVerboDatabase(filePath: string): DatabaseSync {
         "This legacy profile needs the verified Alo cutover before opening. Its saved data has not been changed.",
       );
     if (
-      version > 24 ||
+      version > VERBO_MIGRATIONS.at(-1)!.version ||
       (version === 0 && tables.some((name) => name !== "schema_version"))
     )
       throw new Error("Unsupported Verbo app schema. No schema was changed.");
@@ -40,6 +40,8 @@ export function openVerboDatabase(filePath: string): DatabaseSync {
       (fromVersion) =>
         filePath + ".backup-v" + fromVersion + "-" + Date.now() + ".sqlite",
     );
+    // Frequent trace and workflow commits can append without recreating a rollback journal.
+    database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     return database;
   } catch (error) {
     database.close();

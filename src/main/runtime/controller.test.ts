@@ -73,6 +73,23 @@ function setup(
 }
 
 describe("Controller terminal ownership", () => {
+  it("rolls back the message and branch head together if admission fails", async () => {
+    const work = vi.fn<TurnWork>();
+    const { database, controller, envelope } = setup(work, vi.fn());
+    try {
+      database.exec(`CREATE TEMP TRIGGER fail_admission BEFORE INSERT ON turn_events
+        WHEN NEW.kind = 'admission' BEGIN SELECT RAISE(ABORT, 'admission unavailable'); END`);
+      const events: ChatEvent[] = [];
+      await controller.admitTurn(envelope, (event) => events.push(event)).completion;
+      expect(events).toContainEqual(expect.objectContaining({ type: "delta", text: "admission unavailable" }));
+      expect(work).not.toHaveBeenCalled();
+      expect(database.isTransaction).toBe(false);
+      expect(loadThreadHistory(database, envelope.threadId).messages).toEqual([]);
+      expect(database.prepare("SELECT head_id FROM threads").get()?.head_id).toBeNull();
+    } finally {
+      database.close();
+    }
+  });
   it("regenerates conversation but reuses operational receipts without another execution", async () => {
     for (const operational of [false, true]) {
       const work = vi.fn<TurnWork>(async ({ emit }) => {

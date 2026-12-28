@@ -1,0 +1,31 @@
+.details {
+  font-variant-numeric: tabular-nums;
+}
+
+.name {
+  overflow-wrap: anywhere;
+}
+
+.total {
+  background: var(--surface);
+  border: 1px solid var(--surface-edge);
+  border-radius: var(--mantine-radius-md);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.table :is(th, td):not(:first-child) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table :is(th, td):first-child {
+  min-width: rem(105px);
+}
+
+.table tfoot {
+  border-top: 1px solid var(--surface-edge);
+}

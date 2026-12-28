@@ -41,6 +41,11 @@ const assistantAI: AssistantAI = {
   },
 };
 
+const miniatureListeners = new Set<(id: string) => void>();
+ipcRenderer.on(IPC_CHANNELS.miniatureChanged, (_event, id: string) => {
+  for (const listener of miniatureListeners) listener(id);
+});
+
 const verbo = {
   diagnostics: {
     status: () => ipcRenderer.invoke(IPC_CHANNELS.diagnosticsStatus),
@@ -77,6 +82,7 @@ const verbo = {
   },
   window: {
     getState: () => ipcRenderer.invoke(IPC_CHANNELS.windowState),
+    reload: () => ipcRenderer.send(IPC_CHANNELS.windowReload),
     minimize: () => ipcRenderer.send(IPC_CHANNELS.windowMinimize),
     toggleMaximize: () => ipcRenderer.send(IPC_CHANNELS.windowToggleMaximize),
     close: () => ipcRenderer.send(IPC_CHANNELS.windowClose),
@@ -89,7 +95,17 @@ const verbo = {
     },
   } satisfies WindowControlsApi,
   storage: {
+    metadata: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatMetadata, threadId),
+    stats: (days: import("../shared/chat-stats").StatsRange) => ipcRenderer.invoke(IPC_CHANNELS.chatStats, days),
     list: () => ipcRenderer.invoke(IPC_CHANNELS.threadsList),
+    readMiniature: (threadId: string, size?: "thumbnail" | "original") => ipcRenderer.invoke(IPC_CHANNELS.miniatureRead, threadId, size),
+    generateMiniature: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.miniatureGenerate, threadId),
+    onMiniatureChanged(listener: (threadId: string) => void) {
+      miniatureListeners.add(listener);
+      return () => {
+        miniatureListeners.delete(listener);
+      };
+    },
     initialize: (localId: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsInitialize, localId),
     rename: (remoteId: string, title: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsRename, remoteId, title),
     archive: (remoteId: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsArchive, remoteId),
@@ -98,6 +114,7 @@ const verbo = {
     fetch: (remoteId: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsFetch, remoteId),
     generateTitle: (payload: { threadId: string; messages: { role: "user" | "assistant"; content: string }[] }) =>
       ipcRenderer.invoke(IPC_CHANNELS.threadsGenerateTitle, payload),
+    sentHistory: () => ipcRenderer.invoke(IPC_CHANNELS.sentHistory),
     loadMessages: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.messagesLoad, threadId),
     appendMessage: (payload: { threadId: string; parentId?: string; message: unknown }) =>
       ipcRenderer.invoke(IPC_CHANNELS.messagesAppend, payload),

@@ -124,31 +124,6 @@
   min-height: 0;
 }
 
-.divider {
-  border: 0;
-  border-block-start: rem(1px) solid var(--sidebar-border);
-  margin: rem(8px);
-}
-
-.trigger {
-  background: transparent;
-  border: rem(1px) solid var(--sidebar-border);
-  color: var(--muted-foreground);
-  height: rem(40px);
-}
-
-.trigger:hover {
-  background: color-mix(in oklab, var(--foreground) 4%, transparent);
-  color: var(--foreground);
-}
-
-.triggerIcon {
-  flex-shrink: 0;
-  height: rem(16px);
-  margin-inline-end: rem(8px);
-  width: rem(16px);
-}
-
 @media (max-width: em(600px)) {
   .panel {
     padding-inline: 0;

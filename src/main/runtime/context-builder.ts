@@ -2,7 +2,7 @@ import type { MemorySnapshot } from "../../shared/memory";
 import type { ContextManifest, ContextSectionEstimate } from "../../shared/model-exchange";
 import { estimateTokens } from "../services/history-trim";
 import { CORE_INSTRUCTIONS } from "../agents/text/compat";
-import { PERMANENT_OLLAMA_TOOLS } from "./ollama-wire";
+import { PERMANENT_OLLAMA_TOOLS, type OllamaTool } from "./ollama-wire";
 
 export { CORE_INSTRUCTIONS };
 
@@ -31,7 +31,7 @@ export type ContextToolMessage = {
 
 export type ContextMessage = (ContextTextMessage | ContextAssistantMessage | ContextToolMessage) & { messageId?: string };
 
-export type TurnContextInput = {
+export type TurnContextInput = WireOptions & {
   rendererSystem?: string;
   history: ContextMessage[];
   userText: string;
@@ -43,9 +43,6 @@ export type TurnContextInput = {
   includeUser?: boolean;
   /** Trusted main-owned role instructions; rendererSystem is never used. */
   instructions?: string;
-  tools?: boolean;
-  /** Structured-output contract sent in the request `format` field (counted as wire overhead). */
-  format?: Record<string, unknown>;
   /** Render automatic references against the history actually retained. */
   renderUserText?: (history: readonly ContextMessage[]) => string;
 };
@@ -77,15 +74,16 @@ export function composeSystemPrompt(memory?: MemorySnapshot): string {
 }
 
 /** What the inference request carries besides messages; the same options drive every fit decision. */
-export type WireOptions = { tools?: boolean; format?: Record<string, unknown> };
+export type WireOptions = { tools?: boolean; toolDefinitions?: OllamaTool[]; format?: Record<string, unknown> };
 
-let permanentToolTokens: number | undefined;
+const toolTokens = new WeakMap<OllamaTool[], number>();
 /** Estimated tokens of the wire `tools` array and `format` actually sent with a request. */
 export function wireOverheadTokens(wire: WireOptions): number {
   let total = 0;
   if (wire.tools) {
-    permanentToolTokens ??= estimateTokens(JSON.stringify(PERMANENT_OLLAMA_TOOLS));
-    total += permanentToolTokens;
+    const tools = wire.toolDefinitions ?? PERMANENT_OLLAMA_TOOLS;
+    total = toolTokens.get(tools) ?? estimateTokens(JSON.stringify(tools));
+    toolTokens.set(tools, total);
   }
   if (wire.format) total += estimateTokens(JSON.stringify(wire.format));
   return total;
@@ -321,7 +319,7 @@ export function buildTurnContext(input: TurnContextInput): TurnContext {
       history = kept;
     }
   }
-  const wireTokens = wireOverheadTokens({ tools: input.tools, format: input.format });
+  const wireTokens = wireOverheadTokens(input);
   const budget = Math.floor(input.numCtx * 0.75) - wireTokens;
   const core: ContextTextMessage = {
     role: "system",
@@ -384,7 +382,7 @@ export function buildTurnContext(input: TurnContextInput): TurnContext {
               label: "Wire schema & tool definitions",
               tokens: wireTokens,
               bytes:
-                (input.tools ? Buffer.byteLength(JSON.stringify(PERMANENT_OLLAMA_TOOLS)) : 0) +
+                (input.tools ? Buffer.byteLength(JSON.stringify(input.toolDefinitions ?? PERMANENT_OLLAMA_TOOLS)) : 0) +
                 (input.format ? Buffer.byteLength(JSON.stringify(input.format)) : 0),
             },
           ]

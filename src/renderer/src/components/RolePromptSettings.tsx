@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { useSettingsNavigation } from "./settings-navigation-context";
 import { MemorySettings } from "./MemorySettings";
 import { Stack, Tabs, Text, Textarea } from "@mantine/core";
 import { DEFAULT_ROLE_PROMPTS, ROLE_PROMPT_GROUPS, type RolePrompts } from "@shared/role-prompts";
@@ -18,7 +19,7 @@ export function RolePromptSettings(): ReactElement {
 }
 
 function PromptEditor({ initial }: { initial: RolePrompts }): ReactElement {
-  const [role, setRole] = useSettingsDraft("role-prompts/role", "conversational");
+  const { promptRole: role, selectPromptRole: setRole } = useSettingsNavigation();
   const [draft, setDraft] = useSettingsDraft("role-prompts/draft", initial);
   const autosave = useSettingsAutosave<RolePrompts>("role-prompts/save", async (rolePrompts) => {
     const saved = await window.verbo.settings.patch({ rolePrompts });

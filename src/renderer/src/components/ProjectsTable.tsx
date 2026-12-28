@@ -183,7 +183,7 @@ function ProjectRow({
           <Stack gap={4}>
             {autosave.state.status === "saving" ? (
               <Text size="xs" c="dimmed" aria-live="polite">
-                Saving…
+                <Loader size={12} color="currentColor" aria-hidden /> Saving…
               </Text>
             ) : null}
             <AutosaveStatus state={autosave.state} retry={() => autosave.controller.retry()} />

@@ -3,6 +3,7 @@ import { redactDiagnostics } from "@shared/diagnostic-redaction";
 import { ArrowLeftIcon, ChevronDownIcon, ChevronUpIcon, ClipboardListIcon, CopyIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import type { StoryInspectorCommandView, StoryInspectorModelView, StoryRow } from "@shared/execution-story";
+import { StatusMessage } from "@/components/StatusMessage";
 import { copyText } from "@/lib/clipboard";
 import {
   STORY_STATUS_LABEL,
@@ -22,8 +23,7 @@ import styles from "./story-inspector.module.css";
 const NOT_CAPTURED = "Not captured";
 const EXPIRED = "Expired (retention window elapsed)";
 
-function detailsNote(status: StoryInspectorModelView["detailsStatus"], loading: boolean): string | undefined {
-  if (loading) return "Loading recorded details…";
+function detailsNote(status: StoryInspectorModelView["detailsStatus"]): string | undefined {
   if (status === "expired") return `Detailed telemetry ${EXPIRED.toLowerCase()}.`;
   if (status === "not_captured") return "Detailed telemetry was not captured for this event.";
   return undefined;
@@ -91,11 +91,15 @@ function ModelPanels({
   onSelect: (rowId: string) => void;
 }) {
   const missing = view.detailsStatus === "expired" ? EXPIRED : NOT_CAPTURED;
-  const note = detailsNote(view.detailsStatus, loading);
+  const note = detailsNote(view.detailsStatus);
   return (
     <>
       <Tabs.Panel value="Overview" className={styles.panel}>
-        {note ? (
+        {loading ? (
+          <StatusMessage display="loading" size="xs" tone="info">
+            Loading recorded details…
+          </StatusMessage>
+        ) : note ? (
           <Text size="xs" c="dimmed">
             {note}
           </Text>

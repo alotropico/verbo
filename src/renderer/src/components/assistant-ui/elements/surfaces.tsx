@@ -1,6 +1,5 @@
 "use client";
 
-import type { ComponentProps } from "react";
 import { useRef, useState } from "react";
 import { cx } from "@/lib/cx";
 import { useIsomorphicLayoutEffect } from "./useIsomorphicLayoutEffect";
@@ -37,14 +36,6 @@ export const collapsePanel = styles.collapsePanel;
 export const live = styles.live;
 
 export const mono = styles.mono;
-
-export function ShimmerLabel({
-  active = true,
-  className,
-  ...props
-}: ComponentProps<"span"> & { active?: boolean }) {
-  return <span className={cx(active && "shimmer", className)} {...props} />;
-}
 
 /**
  * Scroll region for content that keeps its own whitespace. `whitespace-pre` in
