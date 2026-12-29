@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { globalAlo } from "./global-runtime.mjs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -30,8 +31,9 @@ function fixture(): { root: string; database: DatabaseSync } {
   databases.push(database);
   migrateDatabase(database, VERBO_MIGRATIONS);
   database.prepare("INSERT INTO threads(id,title,created_at,updated_at) VALUES('thread','Fixture',1,1)").run();
-  vi.stubEnv("VERBO_ALO_NODE", process.execPath);
-  vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
+  const runtime = globalAlo();
+  vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+  vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
   vi.stubEnv("VERBO_ALO_PROFILE", join(root, "alo.sqlite"));
   return { root, database };
 }

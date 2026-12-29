@@ -47,16 +47,14 @@ import { getDatabase } from "../db/database";
 import { createMemoryStore } from "../db/memory";
 import { createRootStore } from "../db/registered-roots";
 import { createScopeStore, type ScopeAddition } from "../db/scopes";
-import { DEFAULT_SCOPE_ALIAS, ensureProposedDefaultDirectory } from "../files/default-scope";
+import { aloClient, aliasFromFolderName, describeExistingPath, isProtectedLocation } from "../alo/local";
 import { performFileSurface } from "../files/file-surface";
 import { analyzeFolder, applyImportedProjectPreferences, importFolderProjects, updateFolderSettings } from "../files/folder-import";
 import { decideOperation, reviewOperation } from "../files/mutation-plan";
 import { operationSession } from "../files/mutation-ports";
-import { aliasFromFolderName, isProtectedLocation } from "../files/path-policy";
 import { setProjectWriteAccess } from "../files/project-access";
 import { consumePick, rememberPick } from "../files/picked-folders";
 import { routingInventoryForDatabase } from "../files/routing-inventory";
-import { describeExistingPath } from "../files/windows-containment";
 import { resolveApproval } from "../runtime/approval-wait";
 import { estimateContextMeters } from "../runtime/context-estimate";
 import { turnController } from "../runtime/controller-service";
@@ -501,9 +499,9 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     return {
       scopes,
       proposal: {
-        alias: DEFAULT_SCOPE_ALIAS,
+        alias: aloClient().DEFAULT_SCOPE_ALIAS,
         path,
-        saved: scopes.some((scope) => scope.aliases.includes(DEFAULT_SCOPE_ALIAS) || scope.path.toLowerCase() === path.toLowerCase()),
+        saved: scopes.some((scope) => scope.aliases.includes(aloClient().DEFAULT_SCOPE_ALIAS) || scope.path.toLowerCase() === path.toLowerCase()),
       },
     };
   });
@@ -583,12 +581,12 @@ export function registerIpc(mainWindow: BrowserWindow): void {
     );
     if (
       data.acceptDefault &&
-      !aliases.has(DEFAULT_SCOPE_ALIAS) &&
-      !additions.some((item) => splitScopeAliases(item.alias).includes(DEFAULT_SCOPE_ALIAS))
+      !aliases.has(aloClient().DEFAULT_SCOPE_ALIAS) &&
+      !additions.some((item) => splitScopeAliases(item.alias).includes(aloClient().DEFAULT_SCOPE_ALIAS))
     ) {
       additions.push({
-        alias: DEFAULT_SCOPE_ALIAS,
-        path: ensureProposedDefaultDirectory(app.getAppPath()),
+        alias: aloClient().DEFAULT_SCOPE_ALIAS,
+        path: aloClient().ensureProposedDefaultDirectory(app.getAppPath()),
         read: true,
         write: true,
         defaultSave: true,

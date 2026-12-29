@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { ATTACHMENT_LIMITS } from "../../shared/attachments";
-import { readImageMeta } from "../files/image-meta";
+import { readImageMeta } from "../alo/local";
 import { aloRuntime } from "./runtime";
 
 const run = promisify(execFile);
 
 // Only a verified, thread-owned upload reaches this boundary. Neither a user
 // filename nor a model-supplied path is ever passed to Alo.
-export async function rotateUpload(bytes: Buffer, degrees: number, signal: AbortSignal) {
+export async function rotateUpload(bytes: Buffer, degrees: number, signal: AbortSignal): Promise<{ name: string; bytes: Buffer; mediaType: string }> {
   const meta = readImageMeta(bytes);
   if (!meta || !["png", "jpeg", "webp"].includes(meta.format) ||
       meta.width * meta.height > 16_000_000 || bytes.length > ATTACHMENT_LIMITS.maxFileBytes)

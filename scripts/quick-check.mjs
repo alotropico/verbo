@@ -1,15 +1,15 @@
 // No inference, environment repair, owner rebuild or profile reuse. Run from any working directory.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { verifyAloBundle } from "./alo-bundle.mjs";
+import { globalAlo } from "../src/main/alo/global-runtime.mjs";
 import { evidenceStatus, scorecardMarkdown, sourceIdentity, summarizeVitest } from "./quick-check-results.mjs";
 import { assertNativeFixtures, createTestTemp } from "./test-environment.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const owner = resolve(root, "../alo");
+const identity = sourceIdentity(root);
 const output = join(root, ".tmp/records", `${new Date().toISOString().slice(0, 10)}-quick-check-${Date.now()}-${randomUUID().slice(0, 8)}`);
 mkdirSync(output, { recursive: true });
 let temp;
@@ -18,8 +18,8 @@ const report = {
   startedAt: new Date().toISOString(),
   scope: "quick deterministic verification",
   releaseAcceptance: "not-run",
-  identity: sourceIdentity(root, owner),
-  runtime: { node: process.execPath, ownerEntry: join(owner, "dist/cli/main.js") },
+  identity,
+  runtime: { node: identity.alo.node, ownerEntry: identity.alo.entry },
   status: "blocked",
   checks: [],
 };
@@ -41,18 +41,16 @@ const tests = [
 try {
   if (Number(process.versions.node.split(".")[0]) < 24 || process.versions.electron || process.platform !== "win32")
     throw new Error("Requires standalone Node >=24 on Windows.");
-  if (!existsSync(join(owner, "dist/cli/main.js")))
-    throw new Error("Missing sibling Alo owner entry; build it explicitly before running checks.");
+  if (globalAlo().entry !== identity.alo.entry) throw new Error("Global Alo changed or could not be verified.");
   if (["VERBO_ALO_NODE", "VERBO_ALO_ENTRY", "VERBO_ALO_PROFILE"].some((key) => process.env[key]))
     throw new Error("Clear Alo runtime/profile overrides before verification; fixtures select isolated profiles.");
-  verifyAloBundle({ bundle: join(root, "resources/alo"), owner });
   temp = createTestTemp();
   assertNativeFixtures(temp.directory);
   report.checks.push({
     name: "preflight",
     status: "pass",
     reason:
-      "Standalone runtime, native filesystem fixtures, owner entry and prepared bundle/dist agreement verified; source hashes retained separately.",
+      "Verified global Alo, standalone Node and native filesystem fixtures.",
   });
   const json = join(output, "vitest.json");
   const args = [
@@ -100,7 +98,7 @@ try {
     identity: report.identity,
   };
   check.observedStatus = check.status;
-  check.status = evidenceStatus(check, sourceIdentity(root, owner));
+  check.status = evidenceStatus(check, sourceIdentity(root));
   report.checks.push(check);
   report.status = check.status;
 } catch (error) {

@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   naivePrefixContains,
   resolveContainedPath,
-} from "./windows-containment";
+} from "../alo/local";
 
 const roots: string[] = [];
 

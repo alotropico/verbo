@@ -21,9 +21,9 @@ Important expectations established during recent work:
 
 | Reference                                   | Purpose                                                                   |
 | ------------------------------------------- | ------------------------------------------------------------------------- |
-| [README](../README.md)                      | Setup, product behavior, commands, and project layout                     |
+| [README](../README.md)                      | [Setup](setup.md), [usage](using-verbo.md) and [development](development.md)                     |
 | [Turn runtime](turn-runtime.md)             | Execution ownership, persistence, recovery, workflows, and authority      |
-| [Alo extraction](alo-extraction.md)         | Domain ownership, bundled runtime, profile split, and migration history   |
+| [Alo extraction](alo-extraction.md)         | Domain ownership, global runtime, profile split, and migration history   |
 | [UI styling](ui-styling.md)                 | Tokens, Mantine, CSS modules, settings lifecycle, and visual verification |
 | [Voice service](../voice-service/README.md) | Speech assets, Python environment, and local API                          |
 | [AGENTS.md](../AGENTS.md)                   | Repository rules and skill usage                                          |
@@ -95,7 +95,7 @@ Routing and Commander guidance now distinguish command discovery from searching 
 
 ### Excess attachments and Windows Explorer actions
 
-Recent work filtered lookup resources so broad scan inventories do not become the response's attachment set. Part of this work belongs to sibling Alo; inspect that checkout when changing query/resource behavior and rebuild the prepared bundle after owner changes.
+Recent work filtered lookup resources so broad scan inventories do not become the response's attachment set. Part of this work belongs to sibling Alo; inspect that checkout when changing query/resource behavior and update global Alo after owner changes.
 
 `src/main/files/file-surface.ts` normalizes verified final Windows paths for Open and Reveal via `displayFinalPath`. Keep containment/access checks before shell operations. Recheck current existence and permission; an old receipt does not guarantee that a file still exists or remains accessible.
 
@@ -130,11 +130,11 @@ Diagnostics default to redacted credentials and omitted images, with 7-day / 500
 
 ## Development commands
 
-Use the existing pnpm lockfile and documented install workflow. Standalone **Node.js 24+ on Windows** is required by current Alo preparation. The sibling Alo checkout needs its dependencies installed.
+Use the existing pnpm lockfile and documented install workflow. Install standalone **Node.js 24+ on Windows** and global Alo. Tests importing sibling Alo source need that checkout and its dependencies.
 
 ```powershell
 pnpm install
-pnpm alo:prepare
+pnpm alo:verify
 ollama pull qwen3.5:4b-q4_K_M
 pnpm start
 ```
@@ -150,18 +150,18 @@ pnpm start
 | `npm run lint`                                               | Repository-wide ESLint                                                            |
 | `npm run test -- <file> --pool=threads`                      | Focused Vitest run with the test launcher's isolated temp root                    |
 | `npm run verify:quick`                                       | Deterministic integration subset with prerequisite checks and retained scorecards |
-| `npm run alo:prepare`                                        | Build sibling Alo and publish its standalone bundled runtime                      |
-| `npm run build`                                              | Prepare Alo, type-check, and build Verbo                                          |
-| `node node_modules/electron-vite/bin/electron-vite.js build` | Bundle Verbo only; does not prepare Alo or run TypeScript checks                  |
+| `npm run alo:verify`                                         | Verify global Alo using a disposable profile                      |
+| `npm run build`                                              | Type-check and build Verbo                                          |
+| `node node_modules/electron-vite/bin/electron-vite.js build` | Bundle Verbo without running TypeScript checks                  |
 | `npm run build:win`                                          | Full build and Windows packaging                                                  |
-| `npm run runner:visual`                                      | Launch the visible runner using an existing build and prepared Alo bundle         |
+| `npm run runner:visual`                                      | Launch the visible runner using an existing build and global Alo         |
 | `npm run voice:start` / `npm run voice:test`                 | Launch speech / run its tests                                                     |
 
 In the recent sandboxed session, invoking pnpm triggered unavailable Corepack network access; `npm run` could execute the existing scripts. Vitest fork workers also hung there, while `--pool=threads` worked for focused tests. These are environment observations, not instructions to replace the package manager or change the default worker policy.
 
-`verify:quick` checks native atomic rename/junction support, the built sibling owner, and prepared-bundle agreement. It records evidence under `.tmp/records/`. Missing prerequisites mean blocked verification, not a passing check. It disables live-model gates and is not full release acceptance.
+`verify:quick` checks native atomic rename/junction support, and the global Alo runtime. It records evidence under `.tmp/records/`. Missing prerequisites mean blocked verification, not a passing check. It disables live-model gates and is not full release acceptance.
 
-The visible runner creates an isolated world under `.tmp/scratch/`, including app data, Alo profile, fixtures, and evidence. It copies model settings from the local settings file but does not copy personal conversations, scopes, or memories. It needs an existing build, matching prepared Alo bundle, and readable source settings.
+The visible runner creates an isolated world under `.tmp/scratch/`, including app data, Alo profile, fixtures, and evidence. It copies model settings from the local settings file but does not copy personal conversations, scopes, or memories. It needs an existing build, global Alo, and readable source settings.
 
 ## UI and implementation conventions
 
@@ -178,7 +178,7 @@ The save point spans runtime, agents, Alo adapters, diagnostics, runner tooling,
 
 The Alo extraction document records schema 24 and a completed partition of a real v23 profile. Treat that as migration history, not permission to repeat migration. Older or foreign profiles fail closed. Preserve backups, manifests, profile boundaries, and pending-operation evidence. Never use a personal profile as a disposable test fixture.
 
-`VERBO_ALO_NODE`, `VERBO_ALO_ENTRY`, and `VERBO_ALO_PROFILE` are an all-or-nothing set of absolute-path overrides for isolated development/testing. Normal runtime uses the prepared Node/Alo pair under `resources/alo`. After owner changes, rebuilding Verbo alone does not refresh that pair.
+`VERBO_ALO_NODE`, `VERBO_ALO_ENTRY`, and `VERBO_ALO_PROFILE` are an all-or-nothing set of absolute-path overrides for isolated development/testing. Packaged Verbo rejects overrides and uses [global Alo](alo-extraction.md).
 
 The catalog includes `web.search`, `web.next`, and `web.read`. Availability still depends on registration, workflow grants, settings and service readiness. `projects.cli` supports restricted inspection; its process-control tier deliberately refuses execution until a persistent, approval-gated owner is implemented.
 

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AgentId } from "../../shared/workflows";
 import { agentIdSchema } from "../../shared/workflows";
 import type { FileScopeRecord } from "../../shared/files";
-import { resolveFileReference } from "../files/path-policy";
+import { resolveFileReference } from "../alo/local";
 import { readBoundedGuidance, type ContextSource } from "./cts";
 
 const assignmentSchema = z

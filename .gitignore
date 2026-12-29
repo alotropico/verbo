@@ -57,7 +57,7 @@ web-service/**/__pycache__/
 
 node_modules/
 
-# Prepared standalone Alo bundle (recreated by alo:prepare)
+# Ignore legacy runtime output from older builds.
 resources/alo/
 resources/services/
 resources/alo-release-*/

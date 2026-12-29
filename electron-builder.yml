@@ -19,17 +19,11 @@ files:
   - &excludeSourceMaps "!**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,css,min}.map"
   - &excludeDeclarations "!**/*.d.{ts,mts,cts}"
   - "!scripts/voice-*.mjs"
-  - "!scripts/prepare-alo.mjs"
+  - "!scripts/global-runtime-check.mjs"
   - "!scripts/finalize-service-manifest.mjs"
 asarUnpack:
   - "resources/**"
 extraResources:
-  - from: resources/alo
-    to: alo
-    filter: &runtimeFiles
-      - "**/*"
-      - *excludeSourceMaps
-      - *excludeDeclarations
   - from: build/icon.ico
     to: icons/icon.ico
   - from: build/icon.png
@@ -38,7 +32,10 @@ win:
   extraResources:
     - from: resources/services
       to: services
-      filter: *runtimeFiles
+      filter:
+        - "**/*"
+        - *excludeSourceMaps
+        - *excludeDeclarations
   icon: build/icon.ico
   executableName: verbo
   target:

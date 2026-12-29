@@ -17,7 +17,9 @@ describe("versioned workflows (v1 and v2)", () => {
     expect(cmdLatest.version).toBe(2);
 
     const obsLatest = registry.get("obsidian");
-    expect(obsLatest.version).toBe(1);
+    expect(obsLatest.version).toBe(3);
+    const oldSave = registry.get("obsidian", 1).steps.find((step) => step.id === "save-new");
+    expect(oldSave?.type === "agent" && oldSave.capabilities?.actions).not.toContain("files.create");
 
     // Exact v1 lookups
     const convV1 = registry.get("conversational", 1);
@@ -53,7 +55,7 @@ describe("versioned workflows (v1 and v2)", () => {
 
     expect(cardMap.get("conversational")?.version).toBe(2);
     expect(cardMap.get("commander")?.version).toBe(2);
-    expect(cardMap.get("obsidian")?.version).toBe(1);
+    expect(cardMap.get("obsidian")?.version).toBe(3);
   });
 
   it("freezes v1 commander grants to prevent silent web acquisition", () => {

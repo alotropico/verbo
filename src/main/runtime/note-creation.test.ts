@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectNoteSection, bindReminderName, composeNewNote, explicitNoteCreation, explicitNoteReplacement, explicitNotePath, literalNoteBody, notePolicyQuery } from "./note-creation";
+import { invalidNoteDraft, selectNoteSection, bindReminderName, composeNewNote, explicitNoteCreation, explicitNoteReplacement, explicitNotePath, literalNoteBody, notePolicyQuery } from "./note-creation";
 import type { ResolvedNotePolicy } from "../../shared/note-policy";
 
 const policy: ResolvedNotePolicy = {
@@ -11,6 +11,18 @@ const policy: ResolvedNotePolicy = {
   template: "# {{title}}\n\n- [ ] {{body}}\n",
   origin: "saved",
 };
+describe("generated note validation", () => {
+  it("distinguishes a generated refusal from normal prose and preserves explicit literal content", () => {
+    const error = "I can’t access your Obsidian vault.";
+    expect(invalidNoteDraft("# Lunch\n\n" + error)).toBe(true);
+    expect(invalidNoteDraft("Sorry, I don't have permission to write files.")).toBe(true);
+    expect(invalidNoteDraft("")).toBe(true);
+    expect(invalidNoteDraft("Do not order from here again.")).toBe(false);
+    expect(invalidNoteDraft("I cannot recommend this restaurant.")).toBe(false);
+    expect(composeNewNote('Create a note with the text "' + error + '"', error, policy).content).toBe(error);
+  });
+});
+
 describe("section boundaries", () => {
   it("preserves front matter, fenced headings, child sections, Unicode, whitespace and mixed line endings", () => {
     const prefix = "\uFEFF---\n## RÉSUMÉ & scope\ntags: []\n---\n# Record\n~~~md\n## Résumé & scope\n~~~\n  ## Résumé & scope ###\r\n\r\n";

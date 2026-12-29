@@ -1,6 +1,7 @@
 /** Fixture-only owner access. Production Verbo never opens the Alo database. */
 import { createRequire } from "node:module";
-import { resolve, join } from "node:path";
+import { dirname, join } from "node:path";
+import { globalAlo } from "../alo/global-runtime.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { DatabaseSync } from "node:sqlite";
@@ -16,18 +17,19 @@ type Input = {
   resources: CommandResource[];
 };
 const owner = require(
-  resolve("../alo/dist/profile/stores/command-receipts.js"),
+  join(dirname(globalAlo().entry), "../profile/stores/command-receipts.js"),
 ) as {
   persistCommandReceipt(database: DatabaseSync, input: Input): ActionResult;
 };
-const profile = require(resolve("../alo/dist/profile/database.js")) as {
+const profile = require(join(dirname(globalAlo().entry), "../profile/database.js")) as {
   openProfile(path: string): DatabaseSync;
 };
 let directory: string;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "verbo-owner-fixture-"));
-  vi.stubEnv("VERBO_ALO_NODE", process.execPath);
-  vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
+  const runtime = globalAlo();
+  vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+  vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
   vi.stubEnv("VERBO_ALO_PROFILE", join(directory, "alo.sqlite"));
   vi.stubEnv("ALO_USAGE_DIR", join(directory, "usage"));
 });

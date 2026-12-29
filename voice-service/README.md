@@ -64,7 +64,7 @@ From the repository root:
 pnpm voice:start
 ```
 
-That writes `%LOCALAPPDATA%\Verbo\voice-token` when the file is missing, then starts `voice-service/.venv/Scripts/python.exe -m voice_service` on `http://127.0.0.1:8765` when the port is free. If a compatible service is already there, this command leaves it running and exits. `pnpm start` and the Electron app start the voice service with the app. A compatible process already on the port is adopted and stopped when the app exits. An incompatible occupant is left running. Typed chat still works when voice cannot start.
+That writes `%LOCALAPPDATA%\Verbo\voice-token` when the file is missing, then starts `voice-service/.venv/Scripts/python.exe -m voice_service` on `http://127.0.0.1:8765` when the port is free. If a compatible service is already there, this command leaves it running and exits. The Electron app starts voice on the first voice request or when you choose **Voice → Start**. Typed chat leaves voice idle. On exit, Verbo stops the voice process it started. An incompatible occupant is left running. Typed chat still works when voice cannot start.
 
 Manual start:
 

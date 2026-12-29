@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { globalAlo } from "../alo/global-runtime.mjs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { DEFAULT_CHAT_SETTINGS } from "../../shared/config";
@@ -33,7 +34,7 @@ vi.mock("./token-path", () => ({ webTokenPath: () => state.tokenPath, readWebTok
 import { productionWebBindingResolver } from "./compose";
 
 // Genuine network evidence: the real service with real engines, started on demand through the production
-// lifecycle and resolver, queried through the real bundled Alo command runtime. Opt in with VERBO_WEB_LIVE=1.
+// lifecycle and resolver, queried through the global Alo command runtime. Opt in with VERBO_WEB_LIVE=1.
 describe.skipIf(!pythonAvailable || process.env.VERBO_WEB_LIVE !== "1")("live native web search through the production path", () => {
   let host: PythonWebHost | undefined;
   const cleanup: (() => void)[] = [];
@@ -46,10 +47,7 @@ describe.skipIf(!pythonAvailable || process.env.VERBO_WEB_LIVE !== "1")("live na
   it("returns real, instance-bound results for an admitted web.search", async () => {
     // The global test fixture selects sibling Alo source by default. This release gate must use
     // the installed command owner that the packaged app actually launches.
-    const runtime = {
-      node: resolve("resources/alo/node.exe"),
-      entry: resolve("resources/alo/app/node_modules/alo/dist/cli/main.js"),
-    };
+    const runtime = globalAlo();
     vi.stubEnv("VERBO_ALO_NODE", runtime.node);
     vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
     state.manager = createServiceManager({
@@ -62,7 +60,7 @@ describe.skipIf(!pythonAvailable || process.env.VERBO_WEB_LIVE !== "1")("live na
       ensureWeb: async () => {
         host = await startPythonWebHost({ live: true });
         state.tokenPath = host.tokenPath;
-        state.client = createWebClient({ baseUrl: host.baseUrl, token: host.token, getSettings: () => state.settings as never });
+        state.client = createWebClient({ baseUrl: host.baseUrl, token: host.token });
         process.env.VERBO_WEB_BASE_URL = host.baseUrl;
         return { mode: "started", detail: "Web search service started.", pid: host.port, owned: true };
       },

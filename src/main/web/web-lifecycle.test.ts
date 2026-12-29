@@ -62,7 +62,6 @@ describe.skipIf(!pythonAvailable)("production web lifecycle: on-demand start thr
         state.client = createWebClient({
           baseUrl: host.baseUrl,
           token: host.token,
-          getSettings: () => state.settings as never,
         });
         process.env.VERBO_WEB_BASE_URL = host.baseUrl;
         return { mode: "started", detail: "Web search service started.", pid: host.port, owned: true };

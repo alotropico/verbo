@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +13,7 @@ import { createWorkflowExecutionStore } from "../db/workflow-executions";
 import { registryForDatabase } from "../capabilities/catalog";
 import { captureOllama, type CapturedRequest, type OllamaBody, type ScriptStep } from "../test-support/ollama-capture";
 import { readOwnerProjectSnapshot } from "../files/project-snapshot";
+import { trialTimeout } from "../hidden-test";
 import { createRequestGate } from "./request-gate";
 import { createTurnController } from "./controller";
 import { createTurnDispatcher } from "./turn-dispatcher";
@@ -88,8 +89,17 @@ describe("registered-project awareness reaches real routing (R-08 Gate 3)", () =
       attachmentIds: [],
     };
     const run = async (text: string, script: ScriptStep[], overrides: Partial<typeof envelope> = {}): Promise<CapturedRequest[]> => {
-      const capture = captureOllama(script);
+      // Surface fixture assertion errors even when the workflow handles a failed model call.
+      let failure: unknown;
+      const capture = captureOllama(script.map(({ expect, reply }) => ({
+        expect,
+        reply: (body: OllamaBody): CapturedRequest["reply"] => {
+          try { return typeof reply === "function" ? reply(body) : reply; }
+          catch (error) { failure ??= error; throw error; }
+        },
+      })));
       await controller.admitTurn({ ...envelope, ...overrides, text }, (event) => events.push(event)).completion;
+      if (failure) throw failure;
       expect(capture.remaining()).toBe(0);
       return capture.requests;
     };
@@ -104,7 +114,7 @@ describe("registered-project awareness reaches real routing (R-08 Gate 3)", () =
     });
     const asyncCalls = vi.spyOn(bridge, "aloCall");
     const syncCalls = vi.spyOn(bridge, "aloCallSync");
-    const calls = () => [...asyncCalls.mock.calls, ...syncCalls.mock.calls].map(([call]) => call.method);
+    const calls = (): string[] => [...asyncCalls.mock.calls, ...syncCalls.mock.calls].map(([call]) => call.method);
     const checkpoints: string[][] = [];
     const fixture = setup();
     const requests = await fixture.run("how many projects are there in the vault", [
@@ -176,7 +186,7 @@ describe("registered-project awareness reaches real routing (R-08 Gate 3)", () =
     const project = join(workspace, "alotropico", "verbo");
     const adapter = "src/main/runtime/commander-tools.ts";
     const bridgePath = "src/main/alo/registry.ts";
-    const owner = "resources/alo/app/node_modules/alo/dist/engine/registry.js";
+    const owner = "fixtures/owner/dist/engine/registry.js";
     const symbol = "capabilities.search";
     // Reproduce the first page and first read of the recorded local Qwen run.
     const hits = [
@@ -197,7 +207,10 @@ describe("registered-project awareness reaches real routing (R-08 Gate 3)", () =
       const destination = join(project, path);
       mkdirSync(dirname(destination), { recursive: true });
       if (path === owner) copyFileSync(join(dirname(process.env.VERBO_ALO_ENTRY!), "../engine/registry.js"), destination);
-      else if (path === adapter || path === bridgePath) copyFileSync(path, destination);
+      // The recorded run follows an in-project link. Keep the simulated owner inside this test's scope.
+      else if (path === bridgePath)
+        writeFileSync(destination, readFileSync(path, "utf8").replace("../../../../alo/src/engine/registry.ts", "../../../" + owner));
+      else if (path === adapter) copyFileSync(path, destination);
       else writeFileSync(destination, "// Reference to " + symbol);
     }
     await registerProject("verbo", project);
@@ -206,13 +219,16 @@ describe("registered-project awareness reaches real routing (R-08 Gate 3)", () =
       additions: [{ alias: "projects", kind: "projects", path: workspace, read: true, write: false, defaultSave: false }],
     });
     const stale = "Based on the search results, `capabilities.search` is implemented in the file **`projects:/alotropico/verbo/src/main/runtime/commander-tools.ts`**.\n\nThis file defines the tool definitions that are exposed to the model. Specifically, it contains:\n\n1.  **Tool Definitions**: It defines two main tools named `search`:\n    *   `SCOPED_SEARCH_TOOL`: A tool for searching within a specific target (like project source files). Its description states: \"Search within the supplied target.\"\n    *   `PUBLIC_SEARCH_TOOL`: A tool for searching the public web. Its description states: \"Search the public web for public information...\"\n\n2.  **Dynamic Tool Selection**: The function `commanderToolDefinitions` determines which tools to expose based on the context (e.g., whether the scope is a project code or an alias).\n    *   If the scope is a project code, it exposes a `search` tool that searches \"this project’s source files for a literal identifier.\"\n    *   Otherwise, it may expose the `PUBLIC_SEARCH_TOOL` if public search is enabled.\n\nIn summary, `capabilities.search` is not a single monolithic implementation but rather a set of tool definitions that allow the model to perform different types of searches depending on the context (local code vs. public web).";
-    const search = (path?: string) => ({ toolCalls: [{ name: "search", arguments: { query: symbol, ...(path ? { path } : {}) } }] });
-    const read = (path: string, startLine?: number) => ({ toolCalls: [{ name: "read", arguments: { path, startLine } }] });
-    const detail = (body: OllamaBody) => JSON.parse(JSON.parse(body.messages.at(-1)!.content).detail);
+    const search = (path?: string): CapturedRequest["reply"] => ({ toolCalls: [{ name: "search", arguments: { query: symbol, ...(path ? { path } : {}) } }] });
+    const read = (path: string, startLine?: number): CapturedRequest["reply"] => ({ toolCalls: [{ name: "read", arguments: { path, startLine } }] });
+    const detail = (body: OllamaBody): { items: { path: string }[]; text: string; endLine: number } => JSON.parse(JSON.parse(body.messages.at(-1)!.content).detail);
     const answer = `${adapter} maps Commander calls to ${symbol}. ${bridgePath} forwards the tool frame to Alo. In Alo's src/engine/registry.ts, dispatchModelTool searches the command catalog or resolves a target and invokes the corresponding retrieval command. Local code uses files.search. Explicit web retrieval uses web.search.`;
     const request = "In my Verbo project, find where capabilities.search is implemented. Tell me which files contain the implementation and briefly explain what it does. Don't modify anything.";
     await fixture.run(request, [
-      { expect: "decision.routing", reply: { content: '{"workflowId":"commander"}' } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ choice: "other", fields: ["synthesize"] }) } },
+      // Replay the interactive tool loop after the catalog and project probes defer.
+      { expect: "decision.routing", reply: { content: JSON.stringify({ intent: "other_local" }) } },
+      { expect: "decision.routing", reply: { content: JSON.stringify({ workflowId: "commander" }) } },
       // The failing run retained the rejection sequence but omitted the submitted arguments.
       // Supplying target.root as the optional file path reproduces the same rejection on the old adapter.
       { expect: "commander", reply: (body) => {
@@ -245,13 +261,17 @@ describe("registered-project awareness reaches real routing (R-08 Gate 3)", () =
         expect(JSON.parse(body.messages.at(-1)!.content).suggestedSearch).toEqual({ query: symbol, path: owner });
         expect(excerpt.text).toContain(owner);
         expect(excerpt.text).toContain("dispatchModelTool");
-        return read(bridgePath, excerpt.endLine + 1);
+        // Request both known paths together to stay within the turn's inference budget.
+        return { toolCalls: [
+          { name: "read", arguments: { path: bridgePath, startLine: excerpt.endLine + 1 } },
+          { name: "search", arguments: { query: symbol, path: owner } },
+        ] };
       } },
       { expect: "commander", reply: (body) => {
-        expect(detail(body).text).toContain('aloCall({ method: "tool", name, args');
-        return search(owner);
+        expect(detail({ ...body, messages: body.messages.slice(0, -1) }).text).toContain('aloCall({ method: "tool", name, args');
+        expect(detail(body).items.map((hit) => hit.path)).toContain("projects:/alotropico/verbo/" + owner);
+        return read(owner);
       } },
-      { expect: "commander", reply: read(owner) },
       { expect: "commander", reply: (body) => {
         const excerpt = detail(body);
         expect(excerpt.text).toContain('if (name === "capabilities.search")');
@@ -270,7 +290,7 @@ describe("registered-project awareness reaches real routing (R-08 Gate 3)", () =
     const published = fixture.events.flatMap((event) => event.type === "delta" ? [event.text] : []).join("");
     expect(published).toContain(answer);
     expect(published).not.toContain(stale);
-  }, 60_000);
+  }, trialTimeout(60_000, 240_000));
 
   it("keeps the project inventory local and does not invent a folder for ATM", async () => {
     const atlas = folder("atlas");

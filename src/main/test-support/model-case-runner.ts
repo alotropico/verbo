@@ -207,7 +207,7 @@ export async function runModelCase(
           detail: stopped ? "Web search is stopped." : "Web search service started.",
         }),
         status: (signal) =>
-          createWebClient({ baseUrl: host!.baseUrl, token: host!.token, getSettings: () => getDefaultWebSettings() as never }).status(
+          createWebClient({ baseUrl: host!.baseUrl, token: host!.token }).status(
             signal,
           ),
         loadSettings: () => ({ ...getDefaultWebSettings(), engines: options.webEngines ?? ["duckduckgo"] }),

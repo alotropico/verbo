@@ -9,7 +9,7 @@ import { prepareInvocation, type PreparedPackage } from "./preparation";
 import type { ProjectRoutingProjection } from "./preparation/project-projector";
 import type { ChatSettings } from "../../shared/config";
 import type { ExecutionSummary } from "../../shared/workflows";
-import { isSemanticVaultAlias, type FolderCard, type RoutingInventory } from "../files/routing-inventory";
+import { isSemanticVaultAlias, matchScopes, selectVault, type FolderCard, type RoutingInventory } from "../files/routing-inventory";
 import type { CapabilityRegistry } from "../capabilities/registry";
 import type { RequestGate } from "../runtime/request-gate";
 import type { createWorkflowRegistry } from "../workflows/registry";
@@ -44,14 +44,11 @@ export function bindVaultRouting(
   const named = vaults.filter((vault) =>
     [vault.id, ...vault.aliases].some((alias) => !isSemanticVaultAlias(alias) && mentions(request, alias)),
   );
-  if (named.length === 1) return { ...value, targetHint: named[0]!.id };
-  // Only a backend-resolved selection on this branch can ground a contextual destination.
-  if (named.length === 0 && selectedVaultId && VAULT_CONTEXT_REFERENCE.test(request)) {
-    const selected = vaults.find((vault) => vault.id === selectedVaultId && vault.available);
-    if (selected) return { ...value, targetHint: selected.id };
-  }
-  if (vaults.length === 1) return { ...value, targetHint: vaults[0]!.id };
-  if (vaults.length < 2) return value;
+  const contextId = selectedVaultId && VAULT_CONTEXT_REFERENCE.test(request) &&
+    vaults.some(vault => vault.id === selectedVaultId && vault.available) ? selectedVaultId : undefined;
+  const { scope, matches } = selectVault(vaults, named.map(vault => vault.id), contextId);
+  if (scope) return { ...value, targetHint: scope.id };
+  if (!matches.length) return value;
   return {
     kind: "clarify",
     question: `Which vault should I use? Available vaults: ${vaults.map((vault) => vault.aliases[0] ?? vault.id).join(", ")}.`,
@@ -94,15 +91,8 @@ function foldersNamedByDirectories(text: string, folders: readonly FolderCard[])
 
 export function resolveFolderHint(hint: string, folders: readonly FolderCard[]): string | undefined {
   const text = hint.trim().toLowerCase().replace(/:$/u, "");
-  const exact = folders.filter(
-    (folder) => folder.id.toLowerCase() === text || folder.aliases.some((alias) => alias.toLowerCase() === text),
-  );
-  if (exact.length === 1) return exact[0]!.id;
-  if (exact.length > 1) return undefined;
-  if (isSemanticVaultAlias(text)) {
-    const vaults = folders.filter((folder) => folder.kind === "obsidian");
-    return vaults.length === 1 ? vaults[0]!.id : undefined;
-  }
+  const { scope, matches } = matchScopes(folders, text);
+  if (matches.length || isSemanticVaultAlias(text)) return scope?.id;
   if (isSemanticDefaultFolderAlias(text)) {
     const defaults = folders.filter((folder) => folder.defaultSave);
     return defaults.length === 1 ? defaults[0]!.id : undefined;
@@ -207,6 +197,15 @@ export function bindResumeAnswer(
   const question = pending.find((entry) => entry.id === value.executionId)?.question;
   if (!question) return value;
   const spoken = request.trim();
+  // A vault declaration can request a choice or literal data, never a model-authored value.
+  if (question.binding === "entityVariant" || question.binding.startsWith("entityField_")) {
+    const answer = question.expected.type === "enum"
+      ? question.expected.values.find((option) => option.toLowerCase() === spoken.toLowerCase())
+      : spoken;
+    if (!answer || (question.expected.type === "text" && answer.length > question.expected.maxLength))
+      return { kind: "clarify", question: question.text };
+    return { ...value, answer };
+  }
   const candidate = value.answer ?? spoken;
   if (question.expected.type === "boolean") {
     if (typeof candidate === "boolean") return { ...value, answer: candidate };
@@ -259,18 +258,13 @@ export function bindFolderDecision(
     if (resolved) output = { ...output, targetHint: resolved };
     else {
       const hintText = output.targetHint.trim().toLowerCase().replace(/:$/u, "");
-      if (isSemanticVaultAlias(hintText)) {
-        const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
-        if (vaults.length > 1) {
-          return {
-            kind: "clarify",
-            question: `Which vault should I use? Available vaults: ${vaults.map((vault) => vault.aliases[0] ?? vault.id).join(", ")}.`,
-          };
-        }
+      const { matches, resolvedBy } = matchScopes(inventory.folders, hintText);
+      if (matches.length > 1 && resolvedBy === "unique-kind") {
+        return {
+          kind: "clarify",
+          question: `Which vault should I use? Available vaults: ${matches.map((vault) => vault.aliases[0] ?? vault.id).join(", ")}.`,
+        };
       }
-      const matches = inventory.folders.filter(
-        (folder) => folder.id.toLowerCase() === hintText || folder.aliases.some((alias) => alias.toLowerCase() === hintText),
-      );
       if (matches.length > 1) {
         return {
           kind: "clarify",
@@ -350,9 +344,9 @@ function bindLocalIntent(
     const result = bindVaultRouting({ kind: "new", workflowId: "commander", hints: { kind: "retrieve", target: "note", scope: "my vault" } },
       request, inventory, selectedVaultId);
     if (result.kind !== "new" || result.targetHint) return result;
-    const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian" && folder.available && folder.read);
-    if (vaults.length !== 1) return { kind: "clarify", question: "Which readable vault should I use?" };
-    return { ...result, targetHint: vaults[0]!.id };
+    const { scope } = selectVault(inventory.folders.filter(folder => folder.available && folder.read), []);
+    if (!scope) return { kind: "clarify", question: "Which readable vault should I use?" };
+    return { ...result, targetHint: scope.id };
   }
   if (plan.intent === "create_files") {
     const named = foldersNamedByAliases(request, inventory.folders);
@@ -428,7 +422,7 @@ export async function routeGlobalRequest(input: {
   const namedProjects = (targets ?? input).projects?.candidates.filter(p =>
     p.registered && p.relevant && mentions(input.request, p.alias)) ?? [];
   const namesProject = namedProjects.length > 0;
-  const infer = <T>(prepared: PreparedPackage<T>) => invokeAgent<T>({
+  const infer = <T>(prepared: PreparedPackage<T>): ReturnType<typeof invokeAgent<T>> => invokeAgent<T>({
     prepared,
     configured: input.configured,
     registry: input.registry,
@@ -499,7 +493,7 @@ export async function routeGlobalRequest(input: {
   const classified = await constrainedDecision<GlobalDecision>({
     schema: globalDecisionSchema,
     invoke: async (correction) => {
-      const classify = (probe: boolean) => {
+      const classify = (probe: boolean): ReturnType<typeof invokeAgent<RoutingResult>> => {
         const prepared = prepareInvocation({
           purpose: "routing",
           allowDraft: input.allowDraft,
@@ -580,15 +574,15 @@ export async function routeGlobalRequest(input: {
     selectedVaultId: input.selectedVaultId,
   });
   if (/\b(?:where should (?:we|i) save notes like (?:that|this) one|obsidian\.policy)\b/iu.test(input.request)) {
-    const vaults = inventory.folders.filter((folder) => folder.kind === "obsidian");
     const target = folderBound.kind === "new" ? (folderBound.targetHint ?? input.selectedVaultId) : input.selectedVaultId;
-    if (!target && vaults.length > 1 && folderBound.kind === "clarify") return { value: folderBound, corrections };
+    const { scope, matches } = matchScopes(inventory.folders.filter(folder => folder.kind === "obsidian"), target);
+    if (!target && matches.length > 1 && folderBound.kind === "clarify") return { value: folderBound, corrections };
     return {
       corrections,
       value: {
         kind: "new",
         workflowId: "conversational",
-        ...(target || vaults.length === 1 ? { targetHint: target ?? vaults[0]!.id } : {}),
+        ...(target || scope ? { targetHint: target ?? scope?.id } : {}),
         hints: { kind: "answer", target: "note" },
       },
     };

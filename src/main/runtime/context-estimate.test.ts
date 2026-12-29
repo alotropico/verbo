@@ -30,10 +30,12 @@ describe("context meter preview", { timeout: 20_000 }, () => {
     }
   });
   it.skipIf(!["baseline", "candidate"].includes(process.env.VERBO_CONTEXT_TIMING ?? ""))(
-    "measures empty and small chat preview responsiveness with the prepared owner",
+    "measures empty and small chat preview responsiveness with global Alo",
     async () => {
-      vi.stubEnv("VERBO_ALO_NODE", resolve("resources/alo/node.exe"));
-      vi.stubEnv("VERBO_ALO_ENTRY", resolve("resources/alo/app/node_modules/alo/dist/cli/main.js"));
+      const { globalAlo } = await import("../alo/global-runtime.mjs");
+      const runtime = globalAlo();
+      vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+      vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
       const database = new DatabaseSync(":memory:");
       migrateDatabase(database, VERBO_MIGRATIONS);
       const threadId = randomUUID();

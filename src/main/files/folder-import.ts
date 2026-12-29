@@ -13,9 +13,8 @@ import {
   saveProjectPreferences,
 } from "../db/application-registration";
 import { createRootStore } from "../db/registered-roots";
-import { aliasFromFolderName, isProtectedLocation } from "./path-policy";
+import { aliasFromFolderName, isProtectedLocation, describeExistingPath, windowsFileFlags } from "../alo/local";
 import { setProjectWriteAccess } from "./project-access";
-import { describeExistingPath, windowsFileFlags } from "./windows-containment";
 
 const EXCLUDED = new Set([
   ".git",

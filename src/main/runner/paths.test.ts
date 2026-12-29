@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { visualRunnerPaths } from "./paths";
+
+vi.mock("../alo/global-runtime.mjs", () => ({
+  globalAlo: () => ({ node: process.execPath, entry: join(tmpdir(), "global-alo/dist/cli/main.js") }),
+}));
 
 function fixture(): { workspace: string; root: string; env: Record<string, string>; packaged: boolean } {
   const workspace = mkdtempSync(join(tmpdir(), "verbo-runner-paths-"));
@@ -15,8 +19,8 @@ function fixture(): { workspace: string; root: string; env: Record<string, strin
   );
   const env = {
     VERBO_VISIBLE_RUNNER_ROOT: root,
-    VERBO_ALO_NODE: join(workspace, "resources/alo/node.exe"),
-    VERBO_ALO_ENTRY: join(workspace, "resources/alo/app/node_modules/alo/dist/cli/main.js"),
+    VERBO_ALO_NODE: process.execPath,
+    VERBO_ALO_ENTRY: join(tmpdir(), "global-alo/dist/cli/main.js"),
     VERBO_ALO_PROFILE: join(root, "alo-profile/alo.sqlite"),
   };
   return { workspace, root, env, packaged: false };

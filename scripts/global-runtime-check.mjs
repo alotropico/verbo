@@ -1,20 +1,14 @@
-// Drives the real prepared command runtime (resources/alo/node.exe + its installed CLI) through the bridge with an
-// isolated profile. It proves discovery, policy/admission, a web action, an owner receipt read, bridge-version
-// rejection, stale-bundle rejection and rollback on a failed publication. Exit code 0 only when every check passes.
+// Test the global CLI against a disposable profile. No personal data, network or inference.
+import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { publishAloBundle, verifyAloBundle } from "./alo-bundle.mjs";
+import { join } from "node:path";
+import { globalAlo } from "../src/main/alo/global-runtime.mjs";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
-const bundle = join(root, "resources/alo");
-const owner = resolve(root, "../alo");
-const node = join(bundle, "node.exe");
-const entry = join(bundle, "app/node_modules/alo/dist/cli/main.js");
-const scratch = mkdtempSync(join(realpathSync(tmpdir()), "verbo-prepared-runtime-"));
+const { node, entry } = globalAlo();
+const scratch = mkdtempSync(join(realpathSync(tmpdir()), "verbo-global-runtime-"));
 const profile = join(scratch, "profile.sqlite");
 const results = [];
 
@@ -50,15 +44,16 @@ const policy = (actions) => ({
 const modelContext = (threadId, actions, extra = {}) => ({ actor: "model", threadId, policy: policy(actions), ...extra });
 
 try {
-  // Source identity: the installed command runtime matches the Alo sources that built it.
-  verifyAloBundle({ bundle, owner });
-  check("bundle matches Alo dist digest", true);
-  const nodeVersion = spawnSync(node, ["--version"], { encoding: "utf8" }).stdout.trim().replace(/^v/u, "");
-  const declared = JSON.parse(readFileSync(join(bundle, "runtime.json"), "utf8"));
-  check("runtime.json matches bundled node and bridge version 2", declared.nodeVersion === nodeVersion && declared.bridgeVersion === 2, {
-    declared,
-    node: nodeVersion,
-  });
+  const nodeVersion = spawnSync(node, ["--version"], { encoding: "utf8", windowsHide: true }).stdout.trim().replace(/^v/u, "");
+  check("global Node.js is version 24 or newer", Number(nodeVersion.split(".")[0]) >= 24, { nodeVersion, entry });
+  const api = createRequire(entry)("../client.js");
+  check("global Alo exposes client API v1", api.clientVersion === 1 && [
+    "matchScopes", "selectVault", "createRoutingInventory", "resolveFileReference", "resolveContainedPath", "readImageMeta", "extractPdfText",
+  ].every((key) => typeof api[key] === "function"));
+  const entities = call({ version: 2, id: "global-entities", method: "entities.resolve",
+    args: { root: "unregistered", action: "list", candidates: [{ kind: "example" }] },
+    context: { actor: "ui", threadId: "check" } });
+  check("global Alo supports entity requests and requires a readable scope", entities.response?.ok && entities.response.result?.status === "denied");
 
   // Real discovery through the catalog.
   const discovery = call({
@@ -75,7 +70,7 @@ try {
   });
 
   // Policy and admission: only the granted action runs; an ungranted one is refused without effect.
-  const thread = "prepared-runtime";
+  const thread = "global-runtime";
   const receiptId = randomUUID();
   const granted = call({
     version: 2,
@@ -138,54 +133,6 @@ try {
   });
   check("incompatible bridge version is rejected", old.response?.ok !== true, old.response);
 
-  // A stale or incomplete bundle is rejected before packaging.
-  const fakeOwner = join(scratch, "owner");
-  const fakeBundle = join(scratch, "fake-bundle");
-  mkdirSync(join(fakeOwner, "dist/cli"), { recursive: true });
-  writeFileSync(join(fakeOwner, "dist/cli/main.js"), "owner build");
-  mkdirSync(join(fakeBundle, "app/node_modules/alo/dist/cli"), { recursive: true });
-  writeFileSync(join(fakeBundle, "app/node_modules/alo/dist/cli/main.js"), "older build");
-  writeFileSync(join(fakeBundle, "node.exe"), "x");
-  let rejected = "";
-  try {
-    verifyAloBundle({ bundle: fakeBundle, owner: fakeOwner });
-  } catch (error) {
-    rejected = String(error.message);
-  }
-  check("stale bundle is rejected", /stale/u.test(rejected), rejected);
-
-  // A failed publication restores the previous verified bundle.
-  const live = join(scratch, "live");
-  cpSync(bundle, live, { recursive: true });
-  const prepared = join(scratch, "prepared");
-  mkdirSync(prepared);
-  let failed = false;
-  let calls = 0;
-  try {
-    publishAloBundle({
-      prepared,
-      bundle: live,
-      backup: join(scratch, "backup"),
-      rename: (from, to) => {
-        calls += 1;
-        if (calls === 2) throw new Error("simulated publish failure");
-        cpSync(from, to, { recursive: true });
-        rmSync(from, { recursive: true, force: true });
-      },
-    });
-  } catch {
-    failed = true;
-  }
-  let restored = true;
-  try {
-    verifyAloBundle({ bundle: live, owner });
-  } catch {
-    restored = false;
-  }
-  check("failed publication preserves the previous verified bundle", failed && restored && existsSync(join(live, "node.exe")), {
-    failed,
-    restored,
-  });
 } catch (error) {
   check("check harness completed", false, String(error?.stack ?? error));
 } finally {

@@ -22,6 +22,8 @@ import { visualRunnerPaths, type VisualRunnerPaths } from "./runner/paths";
 import { bootstrapVisualRunner } from "./runner/bootstrap";
 import { getVisualRunner } from "./runner/session";
 import { createProjectProcessOwner } from "./platform/project-process-owner";
+import { aloClient } from "./alo/local";
+import { aloRuntime } from "./alo/runtime";
 import { startAloBridge, stopAloBridge } from "./alo/client";
 import { configureProcessOwner } from "./alo/process-owner-binding";
 import { registerVisualRunnerIpc } from "./runner/ipc";
@@ -182,6 +184,8 @@ app.whenReady().then(async () => {
   });
 
   try {
+    aloRuntime();
+    aloClient();
     const database = getDatabase();
     stopDiagnosticMaintenance = startDiagnosticMaintenance(database);
 

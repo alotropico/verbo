@@ -327,7 +327,7 @@ export function createAloRegistry(
       // Unified public retrieval uses the same lazy service binding as an explicit web action.
       // Admission happens first so discovery cannot start a service outside the step's grants.
       // The tool frame goes to dispatchModelTool in Alo's src/engine/registry.ts.
-      // @see [src/engine/registry.ts](../../../resources/alo/app/node_modules/alo/dist/engine/registry.js)
+      // @see [src/engine/registry.ts](../../../../alo/src/engine/registry.ts)
       if (
         name === "capabilities.search" &&
         args &&

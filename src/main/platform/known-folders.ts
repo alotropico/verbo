@@ -1,7 +1,6 @@
 import { homedir, tmpdir } from "node:os";
 import { displayFinalPath } from "../../shared/files";
-import { isProtectedLocation } from "../files/path-policy";
-import { describeExistingPath } from "../files/windows-containment";
+import { isProtectedLocation, describeExistingPath } from "../alo/local";
 import { readRegistryString } from "./win-registry";
 
 const SHELL =

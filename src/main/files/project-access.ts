@@ -1,7 +1,7 @@
 import type { RegisteredRoot } from "../../shared/projects";
 import { displayFinalPath, type FileScopeRecord } from "../../shared/files";
 import type { ScopeStore } from "../db/scopes";
-import { isFinalPathInside } from "./windows-containment";
+import { isFinalPathInside } from "../alo/local";
 
 function samePath(left: string, right: string): boolean {
   return isFinalPathInside(left, right) && isFinalPathInside(right, left);

@@ -273,7 +273,7 @@ describe.skipIf(!pythonAvailable)("verified sources reach the final published re
         host = await startPythonWebHost({ results: ROWS, failures: state.failures });
         spawned.push(host);
         state.tokenPath = host.tokenPath;
-        state.client = createWebClient({ baseUrl: host.baseUrl, token: host.token, getSettings: () => state.settings as never });
+        state.client = createWebClient({ baseUrl: host.baseUrl, token: host.token });
         process.env.VERBO_WEB_BASE_URL = host.baseUrl;
         return { mode: "started", detail: "Web search service started.", pid: host.port, owned: true };
       },

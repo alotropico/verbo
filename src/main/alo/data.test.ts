@@ -2,7 +2,8 @@ import { recentActionAudits, recordActionAudit } from "../db/action-audit";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { globalAlo } from "./global-runtime.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatEvent } from "../../shared/chat-ipc";
@@ -58,8 +59,9 @@ function fixture(): { database: DatabaseSync; root: string } {
       return typeof value === "function" ? (value.bind(target) as unknown) : value;
     },
   });
-  vi.stubEnv("VERBO_ALO_NODE", process.execPath);
-  vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
+  const runtime = globalAlo();
+  vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+  vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
   vi.stubEnv("VERBO_ALO_PROFILE", join(directory, "alo.sqlite"));
   cleanup.push(() => {
     actual.close();

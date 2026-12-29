@@ -6,7 +6,7 @@ import type {
 } from "../../shared/file-surface";
 import { FILE_MUTATION_LIMITS } from "../../shared/file-mutation";
 import { displayFinalPath, type FileGrantRecord, type FileScopeRecord } from "../../shared/files";
-import { resolveFileReference } from "./path-policy";
+import { resolveFileReference } from "../alo/local";
 
 const actor: ActorKind = "ui";
 

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, platform } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { globalAlo } from "../alo/global-runtime.mjs";
 import { COMMAND_COVERAGE_MAP } from "./coverage-map";
 import { COVERAGE_CASES, EXECUTABLE_CASES, createCaseEnv, observedCaseActions } from "./coverage-cases";
 import { validateCoverageJoin, validateCoverageSemantics } from "./coverage-join";
@@ -28,8 +29,9 @@ function setupAloSubprocess(): {
   const scopeDir = join(directory, "vault");
   mkdirSync(scopeDir, { recursive: true });
 
-  vi.stubEnv("VERBO_ALO_NODE", process.execPath);
-  vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
+  const runtime = globalAlo();
+  vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+  vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
   vi.stubEnv("VERBO_ALO_PROFILE", profilePath);
 
   // Register a writable scope

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { globalAlo } from "../alo/global-runtime.mjs";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createProductionRegistry } from "../capabilities/catalog";
@@ -24,8 +25,9 @@ describe("compatibility process authority (R-01)", () => {
     directory = mkdtempSync(join(tmpdir(), "verbo-compat-authority-"));
     directories.push(directory);
     profile = join(directory, "alo.sqlite");
-    vi.stubEnv("VERBO_ALO_NODE", process.execPath);
-    vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
+    const runtime = globalAlo();
+    vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+    vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
     vi.stubEnv("VERBO_ALO_PROFILE", profile);
   });
 

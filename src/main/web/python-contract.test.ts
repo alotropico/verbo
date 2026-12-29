@@ -67,7 +67,6 @@ describe("Alo web.search against the real Python HTTP host (I-01 / R-02 / R-07)"
     const client = createWebClient({
       baseUrl: host.baseUrl,
       token: host.token,
-      getSettings: () => ({ engines: ["duckduckgo"], pageSize: 5, maxSnippetChars: 240, timeoutMs: 4000 }),
     });
     const status = await client.status();
     expect(status.ok && status.instanceId).toBe(host.instanceId);
@@ -81,13 +80,11 @@ describe("Alo web.search against the real Python HTTP host (I-01 / R-02 / R-07)"
     const wrongToken = createWebClient({
       baseUrl: host.baseUrl,
       token: "x".repeat(40),
-      getSettings: () => ({ engines: ["duckduckgo"], pageSize: 5, maxSnippetChars: 240, timeoutMs: 4000 }),
     });
     expect(await wrongToken.status()).toMatchObject({ ok: false, code: "unauthorized" });
     const legacy = createWebClient({
       baseUrl: host.baseUrl,
       token: host.token,
-      getSettings: () => ({ engines: ["duckduckgo"], pageSize: 5, maxSnippetChars: 240, timeoutMs: 4000 }),
       fetchImpl: async () =>
         new Response(JSON.stringify({ identity: "verbo-web", apiVersion: "1", ready: true, engines: [] }), { status: 200 }),
     });

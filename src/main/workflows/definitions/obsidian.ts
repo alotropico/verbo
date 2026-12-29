@@ -189,3 +189,33 @@ export const obsidianWorkflow: WorkflowDefinition = {
     },
   ],
 } satisfies WorkflowDefinition;
+
+// V1 executions retain their original grants and hash. Only the host can supply
+// the single files.create command for a declared note with missing parents.
+export const obsidianWorkflowV2: WorkflowDefinition = {
+  ...obsidianWorkflow,
+  version: 2,
+  steps: obsidianWorkflow.steps.map((step) => step.id === "save-new" && step.type === "agent" ? {
+    ...step,
+    capabilities: { mode: "replace", actions: ["obsidian.create", "obsidian.read", "files.create"] },
+  } : step),
+};
+
+export const obsidianWorkflowV3: WorkflowDefinition = {
+  ...obsidianWorkflowV2,
+  version: 3,
+  steps: [
+    ...obsidianWorkflowV2.steps.map((step): WorkflowDefinition["steps"][number] => {
+      if (step.type === "decide" && step.id === "operation")
+        return { ...step, choices: [...step.choices, "lookup"], outputSchemaId: "obsidian.operation.v3" };
+      if (step.type === "branch" && step.id === "route")
+        return { ...step, cases: [...step.cases, { when: "lookup", goto: "entity-lookup" }] };
+      return step;
+    }),
+    {
+      id: "entity-lookup", type: "agent", agentId: "commander", modelProfileId: "commander",
+      input: { request, target }, inputSchemaId: "request.v1", outputSchemaId: "commander.output.v1",
+      capabilities: { mode: "replace", actions: ["files.search"] }, end: true,
+    },
+  ],
+};

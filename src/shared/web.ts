@@ -60,52 +60,6 @@ export const serviceSearchOutputSchema = z
   .strict();
 export type ServiceSearchOutput = z.infer<typeof serviceSearchOutputSchema>;
 
-export type SearchInput = {
-  query: string;
-  pageSize?: number;
-  category?: Category;
-  signal?: AbortSignal;
-};
-
-export type NextInput = {
-  cursor: string;
-  pageSize?: number;
-  signal?: AbortSignal;
-};
-
-export type SearchPage = {
-  ok: true;
-  query: string;
-  results: OrganicResult[];
-  returnedCount: number;
-  totalCached: number;
-  hasMore: boolean;
-  nextCursor?: string;
-  enginesUsed: EngineId[];
-  unresponsiveEngines: EngineFailure[];
-};
-
-export type WebFailureCode =
-  | "invalid_request"
-  | "offline"
-  | "unauthorized"
-  | "incompatible"
-  | "not_ready"
-  | "busy"
-  | "timeout"
-  | "cancelled"
-  | "bad_response"
-  | "upstream_error"
-  | "cursor_expired";
-
-export type WebFailure = {
-  ok: false;
-  code: WebFailureCode;
-  detail: string;
-};
-
-export type WebSearchResult = SearchPage | WebFailure;
-
 export type WebStatus =
   | {
       ok: true;

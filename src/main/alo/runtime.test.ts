@@ -1,68 +1,86 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-const state = vi.hoisted(() => ({ root: "", packaged: false, appData: "" }));
+import { aloRuntime } from "./runtime";
+import { aloCall, stopAloBridge } from "./client";
+
+const state = vi.hoisted(() => ({ packaged: false, appData: "" }));
 vi.mock("electron", () => ({
   app: {
     get isPackaged() {
       return state.packaged;
     },
-    getAppPath: () => state.root,
     getPath: () => state.appData,
   },
 }));
-import { aloRuntime } from "./runtime";
+
 let directory: string;
-const resourcesDescriptor = Object.getOwnPropertyDescriptor(
-  process,
-  "resourcesPath",
-);
+let link: string;
 beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), "verbo-runtime-"));
-  state.root = join(directory, "app");
+  directory = mkdtempSync(join(tmpdir(), "verbo-global-alo-"));
   state.appData = join(directory, "profiles");
   state.packaged = false;
-  vi.stubEnv("VERBO_ALO_NODE", "");
-  vi.stubEnv("VERBO_ALO_ENTRY", "");
-  vi.stubEnv("VERBO_ALO_PROFILE", "");
+  link = join(state.appData, "npm/node_modules/alo");
+  mkdirSync(join(state.appData, "npm/node_modules"), { recursive: true });
+  for (const key of ["VERBO_ALO_NODE", "VERBO_ALO_ENTRY", "VERBO_ALO_PROFILE", "npm_config_prefix"]) vi.stubEnv(key, "");
 });
-afterEach(() => {
+afterEach(async () => {
+  await stopAloBridge();
   vi.unstubAllEnvs();
-  if (resourcesDescriptor)
-    Object.defineProperty(process, "resourcesPath", resourcesDescriptor);
-  else delete (process as unknown as Record<string, unknown>).resourcesPath;
   rmSync(directory, { recursive: true, force: true });
 });
-function fixture(root: string): void {
-  const entry = join(root, "app/node_modules/alo/dist/cli");
-  mkdirSync(entry, { recursive: true });
-  writeFileSync(join(root, "node.exe"), "fixture");
-  writeFileSync(join(entry, "main.js"), "fixture");
+
+function release(label: string): string {
+  const root = join(directory, label);
+  mkdirSync(join(root, "dist/cli"), { recursive: true });
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "alo", bin: { alo: "dist/cli/main.js" } }));
+  writeFileSync(
+    join(root, "dist/cli/main.js"),
+    `
+    require("node:readline").createInterface({input: process.stdin}).on("line", line => {
+      const {id} = JSON.parse(line);
+      console.log(JSON.stringify({version:2,id,ok:true,result:{label:${JSON.stringify(label)},profile:process.argv.at(-1)}}));
+    });
+  `,
+  );
+  symlinkSync(root, link, "junction");
+  return join(realpathSync.native(root), "dist/cli/main.js");
 }
-it("resolves its prepared development bundle independently of the shell working directory", () => {
-  const root = join(state.root, "resources/alo");
-  fixture(root);
-  expect(aloRuntime()).toEqual({
-    node: join(root, "node.exe"),
-    entry: join(root, "app/node_modules/alo/dist/cli/main.js"),
-    profile: join(state.appData, "alo/alo.sqlite"),
-  });
-});
-it("resolves the packaged pair outside asar without an adjacent checkout", () => {
-  const resources = join(directory, "resources");
-  Object.defineProperty(process, "resourcesPath", {
-    configurable: true,
-    value: resources,
-  });
+
+it("uses the global installation and the same profile in development and packaged builds", () => {
+  const entry = release("first");
+  const runtime = aloRuntime();
+  expect(runtime.entry).toBe(entry);
+  expect(runtime.profile).toBe(join(state.appData, "alo/alo.sqlite"));
   state.packaged = true;
-  fixture(join(resources, "alo"));
-  expect(aloRuntime().node).toBe(join(resources, "alo/node.exe"));
-  expect(aloRuntime().entry.startsWith(state.root)).toBe(false);
+  expect(aloRuntime()).toEqual(runtime);
 });
-it("fails closed for an incomplete override or missing bundle", () => {
+
+it("switches the running bridge to the new global release on the next request", async () => {
+  state.packaged = true;
+  release("first");
+  const input = { method: "settings.read" as const, context: { actor: "ui" as const, threadId: "t" } };
+  const profile = join(state.appData, "alo/alo.sqlite");
+  await expect(aloCall(input)).resolves.toEqual({ label: "first", profile });
+  unlinkSync(link);
+  release("second");
+  await expect(aloCall(input)).resolves.toEqual({ label: "second", profile });
+}, 30000);
+
+it("rejects an unrelated package and a missing global installation", () => {
+  expect(() => aloRuntime()).toThrow(/global Alo installation/);
+  release("wrong");
+  writeFileSync(join(link, "package.json"), JSON.stringify({ name: "other" }));
+  expect(() => aloRuntime()).toThrow(/global Alo installation/);
+});
+
+it("keeps explicit development overrides isolated from packaged sessions", () => {
   vi.stubEnv("VERBO_ALO_NODE", process.execPath);
   expect(() => aloRuntime()).toThrow(/three absolute/);
-  vi.stubEnv("VERBO_ALO_NODE", "");
-  expect(() => aloRuntime()).toThrow(/bundled Alo runtime is missing/);
+  vi.stubEnv("VERBO_ALO_ENTRY", join(directory, "fixture.js"));
+  vi.stubEnv("VERBO_ALO_PROFILE", join(directory, "fixture.sqlite"));
+  expect(aloRuntime().node).toBe(process.execPath);
+  state.packaged = true;
+  expect(() => aloRuntime()).toThrow(/global Alo/);
 });

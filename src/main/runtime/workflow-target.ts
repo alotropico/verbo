@@ -1,6 +1,6 @@
 import type { FileScopeRecord } from "../../shared/files";
 import type { PendingQuestion } from "../../shared/workflows";
-import { isSemanticVaultAlias } from "../files/routing-inventory";
+import { matchScopes } from "../files/routing-inventory";
 
 export type TargetResolutionProvenance =
   | "explicit"
@@ -76,37 +76,12 @@ export function resolveWorkflowTarget(input: {
   const hint = typeof input.answer === "string" ? input.answer : input.target;
   if (!input.vault && !hint) return {};
 
-  let scope: FileScopeRecord | undefined;
-  let resolvedBy: TargetResolutionProvenance | undefined;
-  if (hint) {
-    const text = hint.trim().toLowerCase().replace(/:$/u, "");
-    const matching = candidates.filter(
-      (entry) =>
-        entry.id.toLowerCase() === text ||
-        entry.aliases.some((alias) => alias.toLowerCase() === text),
-    );
-    if (matching.length > 1) {
-      return question(
-        `The ${input.vault ? "vault" : "folder"} name '${hint}' is ambiguous. Choose between: ${matching.map((e) => e.alias).join(", ")}.`,
-      );
-    }
-    if (matching.length === 1) {
-      scope = matching[0];
-      resolvedBy =
-        scope && scope.id.toLowerCase() === text ? "explicit" : "alias";
-    } else if (isSemanticVaultAlias(text)) {
-      const vaults = candidates.filter((entry) => entry.kind === "obsidian");
-      if (vaults.length > 1) {
-        return question(
-          `Which vault should I use: ${vaults.map((e) => e.alias).join(", ")}?`,
-        );
-      }
-      scope = vaults[0];
-      if (scope) resolvedBy = "unique-kind";
-    }
-  } else if (candidates.length === 1) {
-    scope = candidates[0];
-    resolvedBy = "unique-kind";
+  const { scope, matches, resolvedBy } = matchScopes(candidates, hint);
+  if (matches.length > 1) {
+    const names = matches.map((entry) => entry.alias).join(", ");
+    return question(resolvedBy === "unique-kind"
+      ? `Which vault should I use: ${names}?`
+      : `The ${input.vault ? "vault" : "folder"} name '${hint}' is ambiguous. Choose between: ${names}.`);
   }
 
   if (!scope) {

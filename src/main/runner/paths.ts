@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
+import { globalAlo } from "../alo/global-runtime.mjs";
 import { hiddenTestPaths, type HiddenTestPaths } from "../hidden-test";
 
 export type VisualRunnerPaths = HiddenTestPaths & { sessionId: string; fixtures: string; evidence: string };
@@ -30,14 +31,10 @@ export function visualRunnerPaths(input: { env: NodeJS.ProcessEnv; packaged: boo
   if (!suffix || suffix.startsWith("..") || isAbsolute(suffix))
     throw new Error("Runner world must be inside the workspace .tmp directory.");
   const paths = hiddenTestPaths({ ...input.env, VERBO_HIDDEN_TEST_ROOT: root }, false)!;
-  for (const [key, expected] of [
-    ["VERBO_ALO_NODE", join(input.workspace, "resources/alo/node.exe")],
-    ["VERBO_ALO_ENTRY", join(input.workspace, "resources/alo/app/node_modules/alo/dist/cli/main.js")],
-  ] as const) {
-    if (resolve(input.env[key]!).toLowerCase() !== resolve(expected).toLowerCase())
-      throw new Error("The runner requires the prepared Alo runtime.");
-    assertRunnerPath(resolve(input.workspace, "resources"), expected);
-  }
+  const alo = globalAlo();
+  if (resolve(input.env.VERBO_ALO_NODE!).toLowerCase() !== alo.node.toLowerCase() ||
+      resolve(input.env.VERBO_ALO_ENTRY!).toLowerCase() !== alo.entry.toLowerCase())
+    throw new Error("The runner requires global Alo.");
   const owned = { ...paths, fixtures: join(root, "fixtures"), evidence: join(root, "evidence") };
   for (const path of [owned.userData, owned.sessionData, owned.aloProfile, owned.fixtures, owned.evidence, join(root, "runner-world.json")])
     assertRunnerPath(root, path);

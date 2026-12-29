@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { verifyAloBundle } from "./alo-bundle.mjs";
+import { globalAlo } from "../src/main/alo/global-runtime.mjs";
 
 const workspace = fileURLToPath(new URL("..", import.meta.url));
 if (process.argv.length !== 2) throw new Error("Usage: npm run runner:visual (no scenario files or script arguments).");
-verifyAloBundle({ bundle: join(workspace, "resources/alo"), owner: resolve(workspace, "../alo") });
+const alo = globalAlo();
 if (!existsSync(join(workspace, "out/main/index.js"))) throw new Error("Build Verbo before launching its visible runner.");
 const scratch = join(workspace, ".tmp/scratch");
 mkdirSync(scratch, { recursive: true });
@@ -24,8 +24,8 @@ writeFileSync(join(world, "user-data/settings.json"), JSON.stringify(settings, n
 const env = {
   ...process.env,
   VERBO_VISIBLE_RUNNER_ROOT: world,
-  VERBO_ALO_NODE: join(workspace, "resources/alo/node.exe"),
-  VERBO_ALO_ENTRY: join(workspace, "resources/alo/app/node_modules/alo/dist/cli/main.js"),
+  VERBO_ALO_NODE: alo.node,
+  VERBO_ALO_ENTRY: alo.entry,
   VERBO_ALO_PROFILE: join(world, "alo-profile/alo.sqlite"),
 };
 delete env.ELECTRON_RUN_AS_NODE;

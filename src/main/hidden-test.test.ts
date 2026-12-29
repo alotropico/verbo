@@ -5,8 +5,8 @@ import { hiddenTestPaths, trialTimeout } from "./hidden-test";
 const root = resolve(".tmp/scratch/isolated-hidden-fixture");
 const env = {
   VERBO_HIDDEN_TEST_ROOT: root,
-  VERBO_ALO_NODE: resolve("resources/alo/node.exe"),
-  VERBO_ALO_ENTRY: resolve("resources/alo/app/node_modules/alo/dist/cli/main.js"),
+  VERBO_ALO_NODE: process.execPath,
+  VERBO_ALO_ENTRY: resolve("fixture/cli/main.js"),
   VERBO_ALO_PROFILE: join(root, "alo-profile", "alo.sqlite"),
 };
 

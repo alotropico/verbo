@@ -84,6 +84,7 @@ export function createSchemaRegistry(entries: Record<string, z.ZodType> = {}): {
       "commander.input.v1": commanderInputSchema,
       "commander.output.v1": commanderOutputSchema,
       "obsidian.operation.v1": operationOutputSchema,
+      "obsidian.operation.v3": operationOutputSchema.extend({ value: z.enum([...operationOutputSchema.shape.value.options, "lookup"]) }),
       "conversation.assess.v1": conversationAssessSchema,
       "lookup.output.v1": lookupOutputSchema,
       "synthesize.input.v1": synthesizeInputSchema,

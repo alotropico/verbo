@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, platform } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join } from "node:path";
+import { globalAlo } from "./global-runtime.mjs";
 import { createRequire } from "node:module";
 import { createProductionRegistry } from "../capabilities/catalog";
 import { dispatchModelTool } from "../capabilities/registry";
@@ -27,8 +28,9 @@ function fixture(): {
 } {
   const directory = mkdtempSync(join(tmpdir(), "verbo-alo-"));
   directories.push(directory);
-  vi.stubEnv("VERBO_ALO_NODE", process.execPath);
-  vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
+  const runtime = globalAlo();
+  vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+  vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
   vi.stubEnv("VERBO_ALO_PROFILE", join(directory, "alo.sqlite"));
   const policy = createInvocationPolicy({
     id: "slice",
@@ -167,7 +169,7 @@ describe("Alo subprocess extraction slice", () => {
   it("preserves the exact four Ollama declarations", () => {
     fixture();
     const load = createRequire(import.meta.url);
-    const extracted = load(resolve("../alo/dist/contracts/model-tools.js")) as {
+    const extracted = load(join(dirname(globalAlo().entry), "../contracts/model-tools.js")) as {
       PERMANENT_OLLAMA_TOOLS: unknown;
     };
     expect(extracted.PERMANENT_OLLAMA_TOOLS).toEqual(PERMANENT_OLLAMA_TOOLS);
@@ -337,7 +339,7 @@ describe("Alo subprocess extraction slice", () => {
   it("returns an error without running the local platform handler when Alo disappears", async () => {
     const context = fixture();
     const registry = createProductionRegistry();
-    vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/missing.js"));
+    vi.stubEnv("VERBO_ALO_ENTRY", join(dirname(globalAlo().entry), "missing.js"));
     const result = await dispatchModelTool(
       registry,
       "actions.invoke",

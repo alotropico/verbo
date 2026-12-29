@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +28,7 @@ function fixture(ownTree?: (pid: number) => () => void): {
   const input: ProjectProcessRequest = {
     phase: "prepare",
     project: { id: "project", alias: "fixture", path: root },
-    configured: [{ name: "dev", executable: resolve("resources/alo/node.exe"), argv: ["dev.cjs"] }],
+    configured: [{ name: "dev", executable: process.execPath, argv: ["dev.cjs"] }],
     action: "start",
     script: "dev",
     threadId: "thread",

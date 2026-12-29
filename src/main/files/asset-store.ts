@@ -21,8 +21,7 @@ import { type CommandResource } from "../../shared/command-receipts";
 import { TEXT_EXTENSIONS } from "../../shared/file-query";
 import { FILE_READER_LIMITS } from "../../shared/file-readers";
 import { aloData, aloDataAsync } from "../alo/data-client";
-import { readImageMeta } from "./image-meta";
-import { extractPdfText } from "./pdf-text";
+import { readImageMeta, extractPdfText } from "../alo/local";
 
 const TEXT = new Set<string>(TEXT_EXTENSIONS);
 

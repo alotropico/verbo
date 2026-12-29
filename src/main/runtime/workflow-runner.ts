@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
+import { aloEntities, type EntityCommand } from "../alo/entities";
+import { entityQuery, captureCandidates, lookupCandidates, entitySummary, entityRequest } from "./entity-language";
 import { rotateUpload } from "../alo/rotate-upload";
 import { win32 } from "node:path";
 import { displayFinalPath } from "../../shared/files";
@@ -26,7 +29,17 @@ import { aloDataAsync, aloExecutionReceiptsAsync } from "../alo/data-client";
 import { notePolicyResolutionSchema, type NotePolicyResolution, type ResolvedNotePolicy } from "../../shared/note-policy";
 import { suggestTurnTitle } from "./turn-session";
 import { sectionIssue } from "../services/resolution";
-import { selectNoteSection, bindReminderName, composeNewNote, explicitNoteCreation, explicitNotePath, explicitNoteReplacement, literalNoteBody, notePolicyQuery } from "./note-creation";
+import {
+  bindReminderName,
+  composeNewNote,
+  explicitNoteCreation,
+  explicitNotePath,
+  explicitNoteReplacement,
+  invalidNoteDraft,
+  literalNoteBody,
+  notePolicyQuery,
+  selectNoteSection,
+} from "./note-creation";
 import type { ResolveWebBinding, WebBindingFailureCode } from "../web/binding";
 import type { CapabilityRegistry } from "../capabilities/registry";
 import { loadThreadHistory } from "../db/history";
@@ -245,9 +258,10 @@ async function runWorkflowTurnInner(
           execution.status === "suspended" && executionOnBranch(database, execution.id, envelope.threadId, envelope.branchAnchor),
       );
   }
-  const note = !input.route && !pending.length && !queuedInterruption && !envelope.attachmentIds.length
-    ? explicitNoteCreation(envelope.text)
-    : undefined;
+  const standaloneNote = !input.route && !pending.length && !queuedInterruption && !envelope.attachmentIds.length;
+  const note = standaloneNote ? explicitNoteCreation(envelope.text) : undefined;
+  const newEntity = standaloneNote && !note ? entityRequest(envelope.text) : undefined;
+  let lookup = standaloneNote && !note && !newEntity ? entityQuery(envelope.text) : undefined;
   const routingInvocationId = randomUUID();
   const routingStartedAt = Date.now();
   let pendingRoutingStart: Extract<ChatEvent, { type: "routing_stage" }>["stage"] | undefined;
@@ -375,9 +389,31 @@ async function runWorkflowTurnInner(
       gate: input.gate,
       budget,
     });
+    if (lookup && !lookup.namedVault && (!selectedVaultId || lookup.change)) lookup = undefined;
+    if (lookup) {
+      const { scopes } = await getSnapshot();
+      const { scope } = resolveWorkflowTarget({ scopes, target: lookup.namedVault ? lookup.vault ?? null : selectedVaultId, vault: true });
+      if (scope) {
+        if (!lookup.namedVault) lookup.vault = scope.alias;
+        try {
+          const match = await aloEntities({ root: scope.id, action: "match", candidates: lookupCandidates(lookup) },
+            envelope.threadId, budget.signal);
+          if (match.status === "absent" || (match.status === "unknown" && !lookup.change) ||
+              (!lookup.namedVault && (match.status !== "matched" || !match.typed || !/\bmy\b/iu.test(envelope.text))))
+            lookup = undefined;
+        } catch {
+          budget.signal.throwIfAborted();
+          if (!lookup?.namedVault) lookup = undefined;
+        }
+      } else if (!lookup.namedVault) lookup = undefined;
+    }
     routed = directNote
       ? { value: { kind: "new", workflowId: "obsidian", targetHint: directNote.target }, corrections: 0 }
-      : await classify();
+      : newEntity
+        ? { value: { kind: "new", workflowId: "obsidian", targetHint: newEntity.vault }, corrections: 0 }
+        : lookup
+          ? { value: { kind: "new", workflowId: "obsidian", targetHint: lookup.vault }, corrections: 0 }
+          : await classify();
   } catch (error) {
     const reasonCode =
       error instanceof AgentInvocationError
@@ -427,7 +463,7 @@ async function runWorkflowTurnInner(
     if (
       outcome.workflowId === "obsidian" &&
       outcome.status === "awaiting_input" &&
-      outcome.question?.binding === "notePolicy" &&
+      (outcome.question?.binding === "notePolicy" || outcome.question?.binding.startsWith("entity")) &&
       !outcome.findings.length &&
       !outcome.receiptIds.length &&
       !outcome.uncertainReceiptIds.length &&
@@ -652,6 +688,8 @@ async function runWorkflowTurnInner(
                 ?.id ?? decision.targetHint)
             : null,
           ...(decision.hints ? { hints: decision.hints } : {}),
+          ...(newEntity ? { entityCapture: true } : {}),
+          ...(lookup ? { entityLookup: true } : {}),
           ...(decision.projectId ? { projectId: decision.projectId } : {}),
           contentRefs: contentRefs.map((ref) => ref.messageId),
           attachmentIds: envelope.attachmentIds,
@@ -701,6 +739,13 @@ async function runWorkflowTurnInner(
   const attachmentIds = Array.isArray(execution.parameters.attachmentIds)
     ? execution.parameters.attachmentIds.filter((id): id is string => typeof id === "string")
     : [];
+  // A vault clarification resumes against the original request, never the answer text.
+  const entity = execution.workflowId === "obsidian" && execution.definitionVersion >= 2 &&
+    execution.parameters.entityCapture === true && !attachmentIds.length ? entityRequest(request) : undefined;
+  if (execution.parameters.entityCapture && !entity) throw Error("The original entity request is no longer available.");
+  const query = execution.workflowId === "obsidian" && execution.definitionVersion === 3 &&
+    execution.parameters.entityLookup === true && !attachmentIds.length ? entityQuery(request) : undefined;
+  if (execution.parameters.entityLookup && !query) throw Error("The original lookup request is unavailable.");
   const imagePayloads = local?.intent === "rotate_image" ? [] : input.assets.imagePayloads(envelope.threadId, attachmentIds);
   const images = imagePayloads.length && (await refreshModelVision(input.settings.model)) ? imagePayloads : [];
   let selectedTarget: string | null = typeof execution.parameters.target === "string" ? execution.parameters.target : null;
@@ -986,7 +1031,9 @@ async function runWorkflowTurnInner(
           const operation = local.intent === "note_create" ? "write" : local.intent.slice("note_".length);
           if (step.choices.includes(operation)) return { status: "succeeded", output: { value: operation } };
         }
-        if ((directNote || reminder) && step.type === "decide" && step.id === "operation" && step.choices.includes("write"))
+        if (query && step.type === "decide" && step.id === "operation")
+          return { status: "succeeded", output: { value: query.change ? "edit" : "lookup" } };
+        if ((directNote || reminder || entity) && step.type === "decide" && step.id === "operation" && step.choices.includes("write"))
           return { status: "succeeded", output: { value: "write" } };
         // No model consumes role memory for an already resolved decision.
         if (step.type === "decide" && (local?.intent === "explain_or_advise" || local?.intent === "write_code") && !selectedTarget &&
@@ -999,6 +1046,54 @@ async function runWorkflowTurnInner(
         const savingNew = execution.workflowId === "obsidian" && step.id === "save-new";
         const savingEdit = execution.workflowId === "obsidian" && step.id === "save-edit";
         const vault = chosen.scope?.alias ?? selectedTarget;
+        let entityPath: string | undefined;
+        let entityCommand: EntityCommand | undefined;
+        if (step.id === "entity-lookup" || (query && (readingNote || savingEdit))) {
+          if (!query || !chosen.scope || (input.actionCeiling && !input.actionCeiling.includes("files.search")))
+            return { status: "blocked", code: "entity_read_denied", summary: "A scoped entity lookup is unavailable." };
+          try {
+            const root = chosen.scope.id;
+            if (savingEdit) {
+              const edit = parametersRecord(bound);
+              if (typeof edit.path !== "string" || typeof edit.revision !== "string" || typeof edit.contentRef !== "string" ||
+                  edit.path !== execution.targets.entityPath || edit.revision !== execution.targets.entityRevision ||
+                  edit.contentRef !== execution.targets.entityDraft)
+                return { status: "blocked", code: "entity_changed", summary: "The edit target changed. No note was changed." };
+              const check = await aloEntities({
+                root, action: "check", expected: String(execution.targets.entitySchema),
+                draft: { path: edit.path, revision: edit.revision, contentRef: edit.contentRef },
+              }, envelope.threadId, budget.signal);
+              if (check.status !== "checked" || check.digest !== execution.targets.entitySchema || check.command?.name !== "obsidian.edit")
+                return { status: "blocked", code: "entity_changed", summary: "The entity rules or target changed. No note was changed." };
+              entityCommand = check.command;
+            } else {
+              if (query.change && input.actionCeiling && !input.actionCeiling.includes("obsidian.read"))
+                return { status: "blocked", code: "entity_read_denied", summary: "Reading the selected entity is unavailable." };
+              const result = await aloEntities({
+                root, action: query.change ? "edit" : query.list ? "list" : "find",
+                candidates: lookupCandidates(query), change: query.change,
+              }, envelope.threadId, budget.signal);
+              if (!query.change && result.status === "results") {
+                const summary = entitySummary(result, chosen.scope.alias, query.count);
+                return { status: "succeeded", output: { findings: [], receiptIds: [], contentRef: saveContent(summary, "entity-results.md") } };
+              }
+              if (result.status === "ambiguous")
+                return { status: "blocked", code: "entity_ambiguous", summary: result.partial
+                  ? "The lookup was incomplete. No note was changed." : "I need one exact entity name or ID. No note was changed." };
+              if (!query.change || result.status !== "edit")
+                return { status: "blocked", code: "entity_unresolved", summary: "Specify a declared type and exact name or ID." };
+              entityPath = result.path;
+              execution = store.update(execution.id, execution.revision, {
+                status: "running", checkpoint: execution.checkpoint,
+                targets: { ...execution.targets, entitySchema: result.digest, entityPath, entityRevision: result.revision,
+                  entityDraft: saveContent(result.content, "workflow-draft.md") },
+              });
+            }
+          } catch {
+            budget.signal.throwIfAborted();
+            return { status: "blocked", code: "entity_unavailable", summary: "I couldn't read the vault's entity registry or declared folder. No note was changed." };
+          }
+        }
         const trustedInstructions = readingNote
           ? `Call actions.invoke with name="obsidian.read" and args {vault: ${JSON.stringify(vault)}, path: <exact note path>}. For a follow-up, use the note identified by the preceding exchange. If the path is ambiguous, ask which note. The replacement text is not a search query.`
           : savingEdit
@@ -1015,6 +1110,52 @@ async function runWorkflowTurnInner(
         const boundData = parametersRecord(bound);
         let creationPolicy: ResolvedNotePolicy | undefined;
         if (execution.workflowId === "obsidian" && step.id === "write-body" && chosen.scope) {
+          if (entity) {
+            let plan: Awaited<ReturnType<typeof aloEntities>>;
+            const fields = Object.fromEntries(Object.entries(answers).flatMap(([key, value]) =>
+              key.startsWith("entityField_") && typeof value === "string" ? [[key.slice("entityField_".length), value]] : []));
+            try {
+              plan = await aloEntities({
+                root: chosen.scope.id, action: "create", candidates: captureCandidates(entity), fields,
+                variant: typeof answers.entityVariant === "string" ? answers.entityVariant : undefined,
+                expected: typeof execution.targets.entitySchema === "string" ? execution.targets.entitySchema : undefined,
+              }, envelope.threadId, budget.signal);
+            } catch {
+              budget.signal.throwIfAborted();
+              return { status: "blocked", code: "entity_schema_unavailable",
+                summary: "Alo couldn't prepare the entity from the selected registry. No note was written." };
+            }
+            if (plan.status === "changed")
+              return { status: "blocked", code: "entity_schema_changed", summary: "The entity rules changed. Please repeat the request." };
+            if (plan.status === "field" || plan.status === "variant") {
+              execution = store.update(execution.id, execution.revision, {
+                status: "running", checkpoint: execution.checkpoint,
+                targets: { ...execution.targets, entitySchema: plan.digest },
+              });
+              const question: PendingQuestion = plan.status === "variant" ? {
+                binding: "entityVariant", required: true, expected: { type: "enum", values: plan.choices },
+                text: "Which kind of " + plan.type + " is “" + plan.name + "”? Choose " + plan.choices.join(", ") + ".",
+              } : {
+                binding: "entityField_" + plan.field, required: true, expected: { type: "text", maxLength: 500 },
+                text: "What value should I use for " + plan.field + " on “" + plan.name + "”?",
+              };
+              return { status: "awaiting_input", question };
+            }
+            if (plan.status === "destination") return { status: "blocked", code: "entity_destination_missing",
+              summary: "The declared folder is unavailable and cannot be created. No note was written." };
+            if (plan.status === "policy") return { status: "blocked", code: "note_policy_mismatch",
+              summary: "The vault policy or custom template conflicts with the entity declaration. No note was written." };
+            if (plan.status !== "create")
+              return { status: "blocked", code: "entity_unresolved", summary: "Alo couldn't match this entity in the registry. No note was written." };
+            execution = store.update(execution.id, execution.revision, {
+              status: "running", checkpoint: execution.checkpoint,
+              targets: { ...execution.targets, entitySchema: plan.digest, entityParents: plan.createParents },
+            });
+            return { status: "succeeded", output: {
+              path: plan.path, contentRef: saveContent(plan.content, "workflow-draft.md"),
+              notePolicy: { folder: plan.folder, templateId: "alo:entities", templateHash: plan.digest, literal: false },
+            } };
+          }
           const policyQuery = notePolicyQuery(request, chosen.scope.id);
           if (reminder) {
             policyQuery.reminder = true;
@@ -1072,6 +1213,13 @@ async function runWorkflowTurnInner(
             summary: "The retained original note body is unavailable. Read it again explicitly; it will not be recreated from intent.",
           };
         if (execution.workflowId === "obsidian" && step.id === "edit-body" && typeof source === "string") {
+          if (query?.change) {
+            const draft = execution.targets.entityDraft;
+            if (typeof draft !== "string" || boundData.path !== execution.targets.entityPath ||
+                boundData.revision !== execution.targets.entityRevision)
+              return { status: "blocked", code: "entity_changed", summary: "The entity changed after lookup. No note was changed." };
+            return { status: "succeeded", output: { contentRef: draft } };
+          }
           const replacement = explicitNoteReplacement(request);
           if (replacement !== undefined) {
             const { body } = writerBodySchema.parse({ body: replacement });
@@ -1106,7 +1254,9 @@ async function runWorkflowTurnInner(
           ...(input.resolveWebBinding ? { resolveWebBinding: input.resolveWebBinding } : {}),
         };
         if (step.type === "decide") {
-          if (typeof answers.operation === "string" && step.choices.includes(answers.operation))
+          // Only a host-resolved registry request can take the lookup branch.
+          const choices = execution.workflowId === "obsidian" ? step.choices.filter((choice) => choice !== "lookup") : step.choices;
+          if (typeof answers.operation === "string" && choices.includes(answers.operation))
             return {
               status: "succeeded",
               output: { value: answers.operation },
@@ -1155,7 +1305,7 @@ async function runWorkflowTurnInner(
               };
             }
           }
-          const schema = localDecisionSchema(step.choices);
+          const schema = localDecisionSchema(choices);
           const result = await constrainedDecision({
             schema,
             invoke: async (correction) =>
@@ -1165,7 +1315,7 @@ async function runWorkflowTurnInner(
                     purpose: "decision",
                     ...preparation,
                     request: stepRequest,
-                    choices: step.choices,
+                    choices,
                     target: typeof boundData.target === "string" ? boundData.target : undefined,
                     correction,
                   }),
@@ -1185,7 +1335,7 @@ async function runWorkflowTurnInner(
                 question: {
                   text: result.value.question,
                   required: true,
-                  expected: { type: "enum", values: step.choices.map(String) },
+                  expected: { type: "enum", values: choices.map(String) },
                   binding: "operation",
                 },
               };
@@ -1268,7 +1418,7 @@ async function runWorkflowTurnInner(
                     ? {
                         trustedInstructions: creationPolicy.templateId === "builtin:reminder-v1"
                           ? "Write a short Markdown heading and one plain imperative task line. Exclude note placement, filenames and checkboxes. Preserve requested timing. Never add a deadline. Example body for a reminder about renewing a passport in the vault root: # Passport renewal\\n\\nRenew passport"
-                          : "Begin with a Markdown # heading on its own line. Copy the entire requested title verbatim. Literal text takes precedence.",
+                          : "Draft only the note. The host handles saving it. Omit permission and tool commentary. Begin with a Markdown # heading on its own line. Copy the entire requested title verbatim. Literal text takes precedence.",
                       }
                     : {}),
                   contentRefs,
@@ -1292,6 +1442,11 @@ async function runWorkflowTurnInner(
               });
           // Always validate before creating a draft asset, even if fallback
           // is disabled, unavailable or exhausted for this turn.
+          if (execution.workflowId === "obsidian" && !(creationPolicy && literalNoteBody(request) !== undefined) &&
+              invalidNoteDraft(result.output.body)) return {
+            status: "blocked", code: "note_draft_invalid",
+            summary: "The writer returned no usable note content. No note was changed.",
+          };
           if (sectionEdit && sectionIssue(result.output.body, sectionEdit)) return {
             status: "blocked", code: "section_edit_invalid",
             summary: "The draft did not fit the requested section edit. No note was changed.",
@@ -1376,7 +1531,28 @@ async function runWorkflowTurnInner(
             typeof boundData.contentRef !== "string" || !boundData.contentRef))
           return { status: "blocked", code: "note_policy_mismatch", summary: "The resolved note destination or draft is missing." };
         // A generated filename may be numbered during planning. An explicit path is binding.
-        const disambiguate = savingNew && explicitNotePath(request) === undefined;
+        const disambiguate = savingNew && !entity && explicitNotePath(request) === undefined;
+        if (savingNew && entity && chosen.scope) {
+          if (input.actionCeiling && !input.actionCeiling.includes("obsidian.create"))
+            return { status: "blocked", code: "note_policy_mismatch", summary: "Vault creation is unavailable for this turn." };
+          const createParents = execution.targets.entityParents === true;
+          const contentRef = String(boundData.contentRef);
+          const content = createParents ? await input.assets.textAsync(envelope.threadId, contentRef) : undefined;
+          if (createParents && !content)
+            return { status: "blocked", code: "content_unavailable", summary: "The prepared entity is unavailable." };
+          try {
+            const check = await aloEntities({
+              root: chosen.scope.id, action: "check", expected: String(execution.targets.entitySchema),
+              draft: { path: String(boundData.path), contentRef, createParents, content: content ?? undefined },
+            }, envelope.threadId, budget.signal);
+            if (check.status === "checked" && check.digest === execution.targets.entitySchema &&
+                check.digest === parametersRecord(boundData.notePolicy).templateHash &&
+                check.command?.name === (createParents ? "files.create" : "obsidian.create"))
+              entityCommand = check.command;
+          } catch { budget.signal.throwIfAborted(); }
+          if (!entityCommand)
+            return { status: "blocked", code: "entity_schema_changed", summary: "The entity rules changed. No note was written." };
+        }
         const initialSearch = standalone && !resuming && !chosen.scope && !selectedTarget && !requestedQuestion &&
           !guidance.sources.length && !retainedReceipts.length && input.resolveWebBinding
           ? routed.search : undefined;
@@ -1398,15 +1574,19 @@ async function runWorkflowTurnInner(
           if (applications.length && applications.length <= 20)
             initialRead = { name: "software.resolve", args: { applications } };
         }
-        const boundNote = chosen.scope && !guidance.sources.length && (readingNote || step.id === "move-note")
+        const boundNote = entityPath ? { name: "obsidian.read", args: { vault, path: entityPath } }
+          : chosen.scope && !guidance.sources.length && (readingNote || step.id === "move-note")
           ? noteBinding(local, request, localSubject, chosen.scope.alias) : undefined;
         if (!boundNote && !guidance.sources.length &&
             ((local?.intent === "note_move" && step.id === "move-note") || (local?.intent === "note_edit" && readingNote)))
           return { status: "blocked", code: "note_target_missing", summary: "Please specify the exact note path and any destination folder." };
-        const edit = savingEdit && local?.intent === "note_edit" && !guidance.sources.length &&
+        const edit = savingEdit && query?.change ? entityCommand :
+          savingEdit && local?.intent === "note_edit" && !guidance.sources.length &&
           [boundData.revision, boundData.path, boundData.contentRef].every((value) => typeof value === "string" && value)
           ? { name: "obsidian.edit", args: { vault, path: boundData.path, revision: boundData.revision, contentRef: boundData.contentRef } }
           : undefined;
+        if (query?.change && savingEdit && !edit)
+          return { status: "blocked", code: "entity_identity_missing", summary: "The exact edit target and revision are required." };
         const applicationChoice = resuming && resumedInput?.question.binding.startsWith("application_") &&
           resumedInput.question.expected.type === "enum" && retainedReceipts.some(({ result }) =>
             actionResultSchema.safeParse(result).data?.action === "software.resolve")
@@ -1444,7 +1624,7 @@ async function runWorkflowTurnInner(
           initialSearch,
           purpose: "commander",
           preparedCommand: savingNew
-            ? {
+            ? entityCommand ?? {
                 name: "obsidian.create",
                 args: { vault, path: boundData.path, contentRef: boundData.contentRef, ...(disambiguate ? { disambiguate } : {}) },
               }
@@ -1464,7 +1644,9 @@ async function runWorkflowTurnInner(
           ...preparation,
           ...(!standalone && !savingNew && !boundNote && !edit
             ? { sources: [...(await notes(agentId)), ...guidance.sources] } : {}),
-          capabilities: step.capabilities,
+          capabilities: savingNew && execution.definitionVersion >= 2
+            ? { mode: "replace", actions: [entityCommand?.name ?? "obsidian.create"] }
+            : step.capabilities,
           actionCeiling: projectCode ? ["files.search", "files.read"].filter((id) => !input.actionCeiling || input.actionCeiling.includes(id)) : input.actionCeiling,
           ceiling: {
             modules: standalone && input.registry.modelModules
@@ -1489,6 +1671,11 @@ async function runWorkflowTurnInner(
             return {
               ...ledger,
               before: (action, args, kind, canonical) => {
+                if (query?.change && (readingNote || savingEdit)) {
+                  const expected = readingNote ? boundNote : edit;
+                  if (!expected || action !== expected.name || !isDeepStrictEqual(args, expected.args))
+                    throw Object.assign(new Error("The entity command must match the verified note and revision."), { code: "entity_changed" });
+                }
                 if (action === "obsidian.create" && !savingNew)
                   throw Object.assign(
                     new Error("Note creation must resolve vault placement and template policy through the notes workflow before saving."),
@@ -1497,7 +1684,9 @@ async function runWorkflowTurnInner(
                 if (
                   savingNew &&
                   kind === "mutation" &&
-                  (action !== "obsidian.create" ||
+                  (entityCommand
+                    ? action !== entityCommand.name || !isDeepStrictEqual(args, entityCommand.args)
+                    : action !== "obsidian.create" ||
                     args.path !== boundData.path ||
                     (args.disambiguate === true) !== disambiguate ||
                     args.contentRef !== boundData.contentRef ||
@@ -1534,7 +1723,7 @@ async function runWorkflowTurnInner(
             const blocked = invocationBlock(result);
             if (blocked) return { findings: [blocked.summary], receiptIds: result.receiptId ? [result.receiptId] : [] };
             if (execution.workflowId === "obsidian") {
-              const expectedAction = `obsidian.${boundData.operation === "write" ? "create" : String(boundData.operation)}`;
+              const expectedAction = entityCommand?.name ?? `obsidian.${boundData.operation === "write" ? "create" : String(boundData.operation)}`;
               return result.status === "not_supported" ||
                 ["effect_uncertain", "receipt_failed"].includes(result.code ?? "") ||
                 (result.action === expectedAction && ["success", "partial"].includes(result.status))
@@ -1783,6 +1972,15 @@ async function runWorkflowTurnInner(
     });
   }
   emit({ type: "execution", execution: executionSummary(execution) });
+  if (query && !query.change && finalState.status === "completed") {
+    const ref = parametersRecord(finalState.outputs["entity-lookup"]).contentRef;
+    const summary = typeof ref === "string" ? await input.assets.textAsync(envelope.threadId, ref) : undefined;
+    if (!summary) throw Error("The saved entity lookup is unavailable.");
+    emit({ type: "trace_clock", reporting: false, stop: "completed", replyProducer: "controller" });
+    persist("assistant_text", { content: summary });
+    emit({ type: "delta", text: summary });
+    return { stop: "completed" };
+  }
   if (execution.workflowId === "conversational" && finalState.status === "completed") {
     // The final content comes from the step that actually terminated this execution: an executed,
     // tool-free conversational step marked `end`. Assessment text and lookup planning are never final content.

@@ -794,7 +794,7 @@ None. Normalization ensures byte-identical determinism across runs.
           detail: "Web search service started.",
         }),
         status: (signal) =>
-          createWebClient({ baseUrl: host.baseUrl, token: host.token, getSettings: () => getDefaultWebSettings() as never }).status(signal),
+          createWebClient({ baseUrl: host.baseUrl, token: host.token }).status(signal),
         loadSettings: () => ({ ...getDefaultWebSettings(), engines: ["duckduckgo"] }),
         tokenPath: () => host.tokenPath,
         baseUrl: host.baseUrl,

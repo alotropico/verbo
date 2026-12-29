@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { globalAlo } from "../src/main/alo/global-runtime.mjs";
 import { spawnSync } from "node:child_process";
 
 export function digestFiles(root, paths) {
@@ -35,7 +36,15 @@ export function digestFiles(root, paths) {
   return hash.digest("hex");
 }
 
-export function sourceIdentity(root, owner) {
+export function sourceIdentity(root) {
+  let alo;
+  try {
+    const { entry, node } = globalAlo();
+    const owner = resolve(entry, "../../..");
+    alo = { entry, node, dist: digestFiles(owner, ["package.json", "dist"]) };
+  } catch {
+    alo = { entry: "unavailable", node: "unavailable", dist: "unavailable" };
+  }
   function commit(cwd) {
     const child = spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8", windowsHide: true, shell: false, timeout: 5000 });
     return child.status === 0 ? child.stdout.trim() : "unavailable";
@@ -53,12 +62,7 @@ export function sourceIdentity(root, owner) {
         "tsconfig.web.json",
       ]),
     },
-    alo: {
-      commit: commit(owner),
-      source: digestFiles(owner, ["src", "scripts", "test", "package.json", "pnpm-lock.yaml", "tsconfig.json", "vitest.config.mjs"]),
-      dist: digestFiles(owner, ["dist"]),
-    },
-    bundle: digestFiles(join(root, "resources/alo/app/node_modules/alo"), ["dist"]),
+    alo,
     node: process.versions.node,
   };
 }
@@ -116,8 +120,8 @@ export function scorecardMarkdown(report) {
     `Status: **${report.status}**. Scope: deterministic integration/state checks only; full release acceptance: **not-run**.`,
     "",
     `Verbo: ${report.identity.verbo.commit} / source ${report.identity.verbo.source}`,
-    `Alo: ${report.identity.alo.commit} / source ${report.identity.alo.source} / dist ${report.identity.alo.dist}`,
-    `Bundle: ${report.identity.bundle}; Node: ${report.identity.node}`,
+    `Global Alo: ${report.identity.alo.entry} / dist ${report.identity.alo.dist}`,
+    `Node: ${report.identity.alo.node} / test runner ${report.identity.node}`,
     "",
     "| Check | Status | Counts / reason | Command | Evidence |",
     "| --- | --- | --- | --- | --- |",

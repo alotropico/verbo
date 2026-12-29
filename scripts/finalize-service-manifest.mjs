@@ -1,8 +1,11 @@
+import { existsSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { verifyServiceBundle } from "./service-bundle.mjs";
 
 export default async function finalizeServiceManifest(context) {
+  if (existsSync(join(context.appOutDir, "resources", "alo")))
+    throw new Error("Verbo uses global Alo. Remove the unexpected private runtime from the package.");
   if (context.electronPlatformName !== "win32") return;
 
   // beforePack verifies the complete source bundle. Preserve its hashes for every shipped file.

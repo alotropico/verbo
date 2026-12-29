@@ -2,12 +2,14 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { globalAlo } from "../alo/global-runtime.mjs";
 let directory: string;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "verbo-alo-test-"));
-  vi.stubEnv("VERBO_ALO_NODE", process.execPath);
-  vi.stubEnv("VERBO_ALO_ENTRY", resolve("../alo/dist/cli/main.js"));
+  const runtime = globalAlo();
+  vi.stubEnv("VERBO_ALO_NODE", runtime.node);
+  vi.stubEnv("VERBO_ALO_ENTRY", runtime.entry);
   vi.stubEnv("VERBO_ALO_PROFILE", join(directory, "alo.sqlite"));
   vi.stubEnv("ALO_USAGE_DIR", join(directory, "usage"));
 });

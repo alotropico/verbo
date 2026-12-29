@@ -1,6 +1,6 @@
 import { conversationalWorkflowV1, conversationalWorkflowV2 } from "./definitions/conversational";
 import { commanderWorkflowV1, commanderWorkflowV2 } from "./definitions/commander";
-import { obsidianWorkflow } from "./definitions/obsidian";
+import { obsidianWorkflow, obsidianWorkflowV2, obsidianWorkflowV3 } from "./definitions/obsidian";
 import { validateWorkflow } from "./validate";
 import { createSchemaRegistry, type SchemaRegistry } from "./schemas";
 import { computeWorkflowDefinitionHash, type WorkflowDefinition } from "./definition";
@@ -13,6 +13,8 @@ export function createWorkflowRegistry(
     commanderWorkflowV1,
     commanderWorkflowV2,
     obsidianWorkflow,
+    obsidianWorkflowV2,
+    obsidianWorkflowV3,
   ],
   schemas: SchemaRegistry = createSchemaRegistry(),
   modelProfileIds: string[] = Object.keys(MODEL_PROFILES),

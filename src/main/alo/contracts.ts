@@ -91,6 +91,7 @@ export const bridgeRequestSchema = z
       "settings.ags-check.save",
       "settings.ags-check.clear",
       "settings.obsidian.read",
+      "entities.resolve",
       "settings.note-policy.resolve",
       "settings.note-policy.save",
       "settings.obsidian.save",

@@ -3,6 +3,18 @@ import { posix } from "node:path";
 import { notePathSchema } from "../../shared/obsidian";
 import type { ResolvedNotePolicy } from "../../shared/note-policy";
 
+/** Reject operational responses in generated prose before retaining a draft.
+ * User-provided literal text is handled separately. */
+export function invalidNoteDraft(body: string): boolean {
+  const text = body.trim();
+  if (!text) return true;
+  const refusal = /^(?:(?:i['’]m +)?sorry[,!. ]+)?(?:i(?:['’]m)? +)?(?:can(?:not|['’]t)|(?:am )?unable to|do(?: not|n['’]t) have (?:the )?(?:permission|access)|lack (?:the )?(?:permission|access)|permission denied)\b/iu;
+  const operational = /\b(?:vault|obsidian|permissions?|shell|powershell|files?|filesystem|notes?|tools?)\b/iu;
+  const lead = text.slice(0, 500).replace(/^[#>*\s-]+/u, "");
+  const prose = text.match(/^# [^\r\n]+\r?\n\s*([^\r\n]+)/u)?.[1]?.replace(/^[>*\s-]+/u, "");
+  return [lead, prose].some((line) => line && refusal.test(line) && operational.test(line.slice(0, 400)));
+}
+
 export function explicitNotePath(request: string): string | undefined {
   request = withoutLiteralBody(request);
   // Source URLs are content references, never vault-relative destinations.
@@ -164,7 +176,7 @@ export function composeNewNote(
 
 export type SectionEdit = { text: string; shorten: boolean };
 
-function labelWords(value: string) {
+function labelWords(value: string): string {
   return value.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu)?.join(" ") ?? "";
 }
 
@@ -172,7 +184,7 @@ type Heading = { label: string; start: number; end: number; level: number };
 
 // Keep source offsets instead of serializing Markdown again. Skip front matter
 // and fenced examples, but never splice through a code block.
-function sectionBoundaries(source: string) {
+function sectionBoundaries(source: string): { headings: Heading[]; protectedLines: number[] } {
   const headings: Heading[] = [];
   const protectedLines: number[] = [];
   let fence: string | undefined;

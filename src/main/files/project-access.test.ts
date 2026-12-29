@@ -6,7 +6,7 @@ import type { FileScopeRecord } from "../../shared/files";
 import type { RegisteredRoot } from "../../shared/projects";
 import type { ScopeStore } from "../db/scopes";
 import { effectiveProjectScope, setProjectWriteAccess } from "./project-access";
-import { resolveFileReference } from "./path-policy";
+import { resolveFileReference } from "../alo/local";
 
 const root = "C:\\Cosmos\\projects";
 const project: RegisteredRoot = {
